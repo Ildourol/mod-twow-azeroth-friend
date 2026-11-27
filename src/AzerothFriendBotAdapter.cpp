@@ -1,0 +1,507 @@
+#include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendActionDispatcher.h"
+#include "AzerothFriendActionRegistry.h"
+#include "AzerothFriendBotController.h"
+
+#include "Group/Group.h"
+#include "ObjectAccessor.h"
+#include "Objects/Player.h"
+#include "ScriptMgr.h"
+#include "WorldSession.h"
+
+#include <algorithm>
+#include <cctype>
+#include <unordered_set>
+
+#ifndef HAVE_TORTOISEBOTS
+#define HAVE_TORTOISEBOTS 0
+#endif
+
+#if HAVE_TORTOISEBOTS
+#include "ai/playerbot/BotState.h"
+#include "ai/playerbot/PlayerbotAI.h"
+#include "ai/playerbot/RandomBotFacade.h"
+#include "runtime/BotActivityLease.h"
+#include "runtime/BotManager.h"
+#include "runtime/HireLifecycle.h"
+#include "runtime/PlayerbotAIStorage.h"
+#endif
+
+namespace AzerothFriendBotAdapter
+{
+
+namespace
+{
+
+std::string ToLowerAscii(std::string const& value)
+{
+    std::string out = value;
+    for (char& ch : out)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+bool ValidateIssuer(Player* issuer, std::string& denyReason)
+{
+    if (!issuer || !issuer->IsInWorld())
+    {
+        denyReason = "Issuer must be an active in-world player.";
+        return false;
+    }
+
+    WorldSession* session = issuer->GetSession();
+    if (!session || session->IsHeadless() || !session->HasNetworkTransport())
+    {
+        denyReason = "Issuer must have an active network human session.";
+        return false;
+    }
+
+    if (sScriptMgr.IsBotManaged(issuer))
+    {
+        denyReason = "Bot-managed sessions cannot control bots.";
+        return false;
+    }
+
+    return true;
+}
+
+#if HAVE_TORTOISEBOTS
+bool IsSafeStrategyArg(std::string const& arg)
+{
+    if (arg.empty() || arg.size() > 64)
+        return false;
+
+    for (unsigned char ch : arg)
+    {
+        if (std::isalnum(ch) || ch == '_' || ch == ' ' || ch == '+' || ch == '-' || ch == ',' || ch == '~')
+            continue;
+        return false;
+    }
+    return true;
+}
+
+bool IsStrictUnsignedInt(std::string const& value)
+{
+    if (value.empty() || value.size() > 10)
+        return false;
+    for (unsigned char ch : value)
+    {
+        if (!std::isdigit(ch))
+            return false;
+    }
+    return true;
+}
+
+std::string EscapeJsonString(std::string const& input)
+{
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char ch : input)
+    {
+        switch (ch)
+        {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (ch >= 0x20)
+                    out += static_cast<char>(ch);
+                break;
+        }
+    }
+    return out;
+}
+#endif
+
+} // namespace
+
+bool IsBotSupportCompiled()
+{
+#if HAVE_TORTOISEBOTS
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason)
+{
+#if !HAVE_TORTOISEBOTS
+    (void)issuer;
+    (void)bot;
+    denyReason = "TortoiseBots support not compiled.";
+    return false;
+#else
+    if (!ValidateIssuer(issuer, denyReason))
+        return false;
+
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
+    {
+        denyReason = "Target bot is not in world or is teleporting.";
+        return false;
+    }
+
+    WorldSession* botSession = bot->GetSession();
+    if (!botSession || !botSession->IsHeadless())
+    {
+        denyReason = "Target is not a headless bot session.";
+        return false;
+    }
+
+    auto& botMgr = TortoiseBots::BotManager::Instance();
+    if (!botMgr.IsControllableBot(bot))
+    {
+        denyReason = "Target bot is not controllable.";
+        return false;
+    }
+
+    ObjectGuid const botGuid = bot->GetObjectGuid();
+    TortoiseBots::BotRecord const* rec = botMgr.FindBot(botGuid);
+    if (!rec || rec->lifecycle != TortoiseBots::BotLifecycle::InWorld || rec->random)
+    {
+        denyReason = "Target bot is not an active owned BotRecord.";
+        return false;
+    }
+
+    PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
+    if (!ai || !ai->IsOwnedBot())
+    {
+        denyReason = "Target bot has no owned PlayerbotAI.";
+        return false;
+    }
+
+    if (sRandomBotFacade.IsFreeBot(bot))
+    {
+        denyReason = "Free/random bots cannot be controlled.";
+        return false;
+    }
+
+    auto const activity = TortoiseBots::BotActivityLeaseManager::Instance().GetActivity(botGuid.GetCounter());
+    if (activity != TortoiseBots::BotActivity::PlayerMaster)
+    {
+        denyReason = "Target bot is not leased to PlayerMaster.";
+        return false;
+    }
+
+    ObjectGuid const issuerGuid = issuer->GetObjectGuid();
+    if (rec->masterGuid != issuerGuid)
+    {
+        denyReason = "BotRecord master does not match issuer.";
+        return false;
+    }
+
+    if (ai->GetLiveMaster() != issuer || !ai->HasActivePlayerMaster())
+    {
+        denyReason = "Live PlayerbotAI master does not match active issuer.";
+        return false;
+    }
+
+    auto& hireLifecycle = TortoiseBots::HireLifecycle::Instance();
+    if (hireLifecycle.IsHired(botGuid) && hireLifecycle.GetMaster(botGuid) != issuerGuid)
+    {
+        denyReason = "Hired bot master does not match issuer.";
+        return false;
+    }
+
+    denyReason.clear();
+    return true;
+#endif
+}
+
+std::vector<OwnedBotSummary> ListOwnedBots(Player* issuer)
+{
+    std::vector<OwnedBotSummary> results;
+#if !HAVE_TORTOISEBOTS
+    (void)issuer;
+    return results;
+#else
+    std::string denyReason;
+    if (!ValidateIssuer(issuer, denyReason))
+        return results;
+
+    std::unordered_set<uint64_t> seen;
+    auto tryAppend = [&](Player* candidate)
+    {
+        if (!candidate)
+            return;
+        uint64_t const raw = candidate->GetObjectGuid().GetRawValue();
+        if (!seen.insert(raw).second)
+            return;
+
+        std::string reason;
+        if (!VerifyOwnedBot(issuer, candidate, reason))
+            return;
+
+        OwnedBotSummary summary;
+        summary.guid = candidate->GetObjectGuid();
+        summary.name = candidate->GetName();
+        summary.alive = candidate->IsAlive();
+        summary.inCombat = candidate->IsInCombat();
+        results.push_back(std::move(summary));
+    };
+
+    if (Group const* group = issuer->GetGroup())
+    {
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            tryAppend(sObjectAccessor.FindPlayer(slot.guid));
+    }
+
+    for (Player* managedBot : TortoiseBots::BotManager::Instance().GetBotsForMaster(issuer->GetObjectGuid()))
+        tryAppend(managedBot);
+
+    return results;
+#endif
+}
+
+Player* FindOwnedBotByName(Player* issuer, std::string const& name, std::string& denyReason)
+{
+#if !HAVE_TORTOISEBOTS
+    (void)issuer;
+    (void)name;
+    denyReason = "TortoiseBots support not compiled.";
+    return nullptr;
+#else
+    if (!ValidateIssuer(issuer, denyReason))
+        return nullptr;
+
+    if (name.empty())
+    {
+        denyReason = "Bot name is required.";
+        return nullptr;
+    }
+
+    std::string const targetLower = ToLowerAscii(name);
+    for (OwnedBotSummary const& summary : ListOwnedBots(issuer))
+    {
+        if (ToLowerAscii(summary.name) == targetLower)
+        {
+            Player* bot = sObjectAccessor.FindPlayer(summary.guid);
+            if (VerifyOwnedBot(issuer, bot, denyReason))
+                return bot;
+            return nullptr;
+        }
+    }
+
+    denyReason = "Owned bot not found.";
+    return nullptr;
+#endif
+}
+
+bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, std::string const& arg, std::string& resultMessage)
+{
+#if !HAVE_TORTOISEBOTS
+    (void)issuer;
+    (void)bot;
+    (void)action;
+    (void)arg;
+    resultMessage = "TortoiseBots support not compiled.";
+    return false;
+#else
+    if (!VerifyOwnedBot(issuer, bot, resultMessage))
+        return false;
+
+    PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
+    if (!ai)
+    {
+        resultMessage = "Target bot AI is unavailable.";
+        return false;
+    }
+
+    std::string const cmd = ToLowerAscii(action);
+    if (cmd == "status")
+    {
+        resultMessage = std::string(bot->GetName()) + ": " +
+            (bot->IsAlive() ? "alive" : "dead") + ", " +
+            (bot->IsInCombat() ? "in-combat" : "idle") + ".";
+        return true;
+    }
+
+    if (!bot->IsAlive() && cmd != "revive" && cmd != "release")
+    {
+        resultMessage = "Target bot is dead.";
+        return false;
+    }
+
+    if (cmd == "follow")
+    {
+        ai->ChangeStrategy("+follow,-stay", BotState::BOT_STATE_NON_COMBAT);
+        resultMessage = std::string(bot->GetName()) + ": strategy set to follow.";
+        return true;
+    }
+
+    if (cmd == "stay")
+    {
+        ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_NON_COMBAT);
+        resultMessage = std::string(bot->GetName()) + ": strategy set to stay.";
+        return true;
+    }
+
+    if (cmd == "attack")
+    {
+        if (!arg.empty())
+        {
+            if (!IsStrictUnsignedInt(arg))
+            {
+                resultMessage = "Invalid target GUID.";
+                return false;
+            }
+            return sAFDispatcher->ExecuteManualAction(bot, "attack", "{\"guid\":" + arg + "}", resultMessage);
+        }
+        bool const ok = ai->DoSpecificAction("attack my target");
+        resultMessage = ok
+            ? (std::string(bot->GetName()) + ": attack my target executed.")
+            : (std::string(bot->GetName()) + ": attack my target could not execute.");
+        return ok;
+    }
+
+    if (cmd == "stop")
+    {
+        ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_NON_COMBAT);
+        ai->DoSpecificAction("stay");
+        resultMessage = std::string(bot->GetName()) + ": stopped and set to stay.";
+        return true;
+    }
+
+    if (cmd == "strategy")
+    {
+        if (!IsSafeStrategyArg(arg))
+        {
+            resultMessage = "Invalid strategy argument.";
+            return false;
+        }
+        ai->ChangeStrategy(arg, BotState::BOT_STATE_ALL);
+        resultMessage = std::string(bot->GetName()) + ": strategy updated (" + arg + ").";
+        return true;
+    }
+
+    if (cmd == "campfire_cook")
+    {
+        bool const ok = AzerothFriendBotController::CampfireCook(bot);
+        resultMessage = std::string(bot->GetName()) + (ok ? ": campfire_cook dispatched." : ": campfire_cook failed.");
+        return ok;
+    }
+
+    if (cmd == "racial")
+    {
+        bool const ok = AzerothFriendBotController::UseRacial(bot);
+        resultMessage = std::string(bot->GetName()) + (ok ? ": racial dispatched." : ": racial failed.");
+        return ok;
+    }
+
+    auto extractParamStr = [&](char const* key) -> std::string
+    {
+        if (arg.empty())
+            return "";
+        if (arg.front() != '{')
+            return arg;
+        std::string const pat = std::string("\"") + key + "\"";
+        size_t pos = arg.find(pat);
+        if (pos == std::string::npos)
+            return "";
+        pos = arg.find(':', pos + pat.size());
+        if (pos == std::string::npos)
+            return "";
+        size_t q1 = arg.find('"', pos + 1);
+        if (q1 == std::string::npos)
+            return "";
+        size_t q2 = arg.find('"', q1 + 1);
+        if (q2 == std::string::npos)
+            return "";
+        return arg.substr(q1 + 1, q2 - q1 - 1);
+    };
+
+    if (cmd == "goto_service")
+        return AzerothFriendBotController::GotoService(bot, extractParamStr("service"), resultMessage);
+    if (cmd == "goto_npc")
+        return AzerothFriendBotController::GotoNpc(bot, extractParamStr("name"), resultMessage);
+    if (cmd == "goto_player")
+        return AzerothFriendBotController::GotoPlayer(bot, extractParamStr("name"), resultMessage);
+    if (cmd == "goto_zone")
+        return AzerothFriendBotController::GotoZone(bot, extractParamStr("zone"), resultMessage);
+    if (cmd == "goto_hunt")
+        return AzerothFriendBotController::GotoHunt(bot, resultMessage);
+    if (cmd == "goto_mailbox")
+        return AzerothFriendBotController::GotoMailbox(bot, resultMessage);
+    if (cmd == "quest_do")
+    {
+        uint32 qid = 0;
+        if (!arg.empty() && arg.front() != '{' && IsStrictUnsignedInt(arg))
+        {
+            qid = static_cast<uint32>(std::stoul(arg));
+        }
+        else if (!arg.empty() && arg.front() == '{')
+        {
+            size_t pos = arg.find("\"quest_id\"");
+            if (pos != std::string::npos)
+            {
+                pos = arg.find(':', pos + 10);
+                if (pos != std::string::npos)
+                {
+                    while (pos + 1 < arg.size() && !std::isdigit(static_cast<unsigned char>(arg[pos + 1])))
+                        ++pos;
+                    size_t start = pos + 1;
+                    size_t end = start;
+                    while (end < arg.size() && std::isdigit(static_cast<unsigned char>(arg[end])))
+                        ++end;
+                    if (end > start && IsStrictUnsignedInt(arg.substr(start, end - start)))
+                        qid = static_cast<uint32>(std::stoul(arg.substr(start, end - start)));
+                }
+            }
+        }
+        return AzerothFriendBotController::QuestDo(bot, qid, resultMessage);
+    }
+
+    if (AzerothFriendActionRegistry::IsCurated(cmd))
+    {
+        std::string paramsJson = "{}";
+        if (!arg.empty())
+        {
+            if (arg.front() == '{')
+            {
+                paramsJson = arg;
+            }
+            else if (cmd == "accept_quest" || cmd == "turn_in_quest" || cmd == "interact" || cmd == "duel_start" || cmd == "wait")
+            {
+                if (!IsStrictUnsignedInt(arg))
+                {
+                    resultMessage = "Invalid numeric argument.";
+                    return false;
+                }
+                std::string const key = (cmd == "wait") ? "seconds"
+                    : ((cmd == "accept_quest" || cmd == "turn_in_quest") ? "id" : "guid");
+                paramsJson = "{\"" + key + "\":" + arg + "}";
+            }
+            else
+            {
+                std::string const escaped = EscapeJsonString(arg);
+                if (cmd == "cast")
+                    paramsJson = "{\"spell\":\"" + escaped + "\"}";
+                else if (cmd == "emote")
+                    paramsJson = "{\"emote\":\"" + escaped + "\"}";
+                else if (cmd == "say")
+                    paramsJson = "{\"text\":\"" + escaped + "\"}";
+                else if (cmd == "set_action_mode")
+                    paramsJson = "{\"mode\":\"" + escaped + "\"}";
+                else if (cmd == "playerbot_action")
+                    paramsJson = "{\"action\":\"" + escaped + "\"}";
+                else if (cmd == "playerbot_command")
+                    paramsJson = "{\"command\":\"" + escaped + "\"}";
+                else if (cmd == "strategy")
+                    paramsJson = "{\"spec\":\"" + escaped + "\"}";
+                else
+                    paramsJson = "{\"item\":\"" + escaped + "\"}";
+            }
+        }
+        return sAFDispatcher->ExecuteManualAction(bot, cmd, paramsJson, resultMessage);
+    }
+
+    resultMessage = "Unsupported bot action.";
+    return false;
+#endif
+}
+
+} // namespace AzerothFriendBotAdapter

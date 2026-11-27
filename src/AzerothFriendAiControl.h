@@ -1,0 +1,43 @@
+#ifndef MOD_AZEROTH_FRIEND_AI_CONTROL_H
+#define MOD_AZEROTH_FRIEND_AI_CONTROL_H
+
+#include "Common.h"
+#include "Objects/Player.h"
+#include <ctime>
+#include <string>
+#include <vector>
+
+namespace AzerothFriendAiControl
+{
+    struct LeaseInfo
+    {
+        bool leased = false;
+        time_t expires = 0;
+        uint32 durationSeconds = 0;
+        std::string mode = "hold";
+        std::vector<std::string> nonCombat;
+        std::vector<std::string> combat;
+        std::vector<std::string> dead;
+    };
+
+    bool Acquire(Player* bot, uint32 durationSeconds, std::string* reason = nullptr);
+    bool ApplyMode(Player* bot, std::string const& mode, std::string* reason = nullptr);
+    void Release(Player* bot, std::string const& reason = "", bool retainStrategies = false);
+
+    bool IsLeased(Player* bot);
+    bool IsLeasedGuid(uint32 botGuid);
+    std::string GetMode(Player* bot);
+
+    std::string Describe(Player* bot);
+
+    bool IsInCombatSupremacy(Player* bot);
+    bool CheckOwnerTether(Player* bot, float maxDistance = 35.0f);
+
+    uint8 GetDowntimeRoutine(Player* bot);
+    void NotifyMasterMoved(uint32 masterGuid);
+
+    void ReleaseExpired();
+    void ReleaseAll();
+}
+
+#endif // MOD_AZEROTH_FRIEND_AI_CONTROL_H

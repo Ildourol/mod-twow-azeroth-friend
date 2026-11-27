@@ -1,0 +1,11 @@
+## Interface: 11200
+## Title: |cFF00BFFFAzerothFriend|r UI
+## Notes: Companion HUD with live state, cognition, action pipeline, Autopilot Monitor, and Playerbot Semantic Bot API v1 inspection (Turtle WoW 1.18.1).
+## Author: mod-azeroth-friend
+## Version: 1.3.1
+## SavedVariables: AzerothFriendUIDB
+AzerothFriendProtocol.lua
+AzerothFriendMonitor.lua
+AzerothFriendUI.lua
+AzerothFriendUI.xml
+AzerothFriendGoals.lua
