@@ -1,7 +1,5 @@
 # Azeroth Friend
 
-![Fantasy adventurers and equipment around a campfire](readme-cover.png)
-
 Adds a companion HUD, bot status and goals, and owner-scoped commands for eligible TortoiseBots companions. Bot control requires static TortoiseBots integration.
 
 ## Install
