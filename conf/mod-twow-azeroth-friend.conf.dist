@@ -44,9 +44,9 @@ AzerothFriend.ActionQueue.MaxInFlight = 4
 #
 #   AzerothFriend.BotControl.Enable
 #       Enable or disable TortoiseBots control commands when compiled with HAVE_TORTOISEBOTS=1
-#       Default: 0 (disabled)
+#       Default: 1
 #
-AzerothFriend.BotControl.Enable = 0
+AzerothFriend.BotControl.Enable = 1
 
 #
 #   AzerothFriend.QueueMaxPerPlayer
@@ -58,9 +58,9 @@ AzerothFriend.QueueMaxPerPlayer = 8
 #
 #   AzerothFriend.Debug
 #       Enable verbose debug logging for actions, sensor snapshots, and SQL
-#       Default: 0 (disabled)
+#       Default: 1
 #
-AzerothFriend.Debug = 0
+AzerothFriend.Debug = 1
 
 #
 #   AzerothFriend.ControlledBots
@@ -377,9 +377,9 @@ AzerothFriend.Mindset.Enable = 1
 #       events will not derail the bot's goal.
 #       Emergency events (player_command, combat_enter, health_critical) immediately
 #       preempt and break the commitment window.
-#       Default: 15
+#       Default: 20
 #
-AzerothFriend.Mindset.CommitmentSeconds = 15
+AzerothFriend.Mindset.CommitmentSeconds = 20
 
 #
 #   AzerothFriend.Mindset.AllowOpportunistic
@@ -441,7 +441,9 @@ AzerothFriend.LLM.BaseUrl = "https://api.openai.com/v1"
 
 #
 #   AzerothFriend.LLM.ApiKey
-#       API key for provider (or "ollama" for local Ollama)
+#       API key for the endpoint above, or env:NAME to read an environment variable.
+#       Native mode treats YOUR_API_KEY_HERE as unset. It only inherits the
+#       AiPlayerbot key when the configured endpoints match.
 #
 AzerothFriend.LLM.ApiKey = "YOUR_API_KEY_HERE"
 
@@ -955,9 +957,9 @@ AzerothFriend.Rollout.Stage = 3
 #   AzerothFriend.Rpc.Enable
 #       Enable the loopback JSON-RPC 2.0 server in the Python bridge for external CLI tools,
 #       health checks, inspection, and remote control.
-#       Default: 1 (enabled)
+#       Default: 0 (disabled)
 #
-AzerothFriend.Rpc.Enable = 1
+AzerothFriend.Rpc.Enable = 0
 
 #
 #   AzerothFriend.Rpc.Host
@@ -976,9 +978,9 @@ AzerothFriend.Rpc.Port = 8378
 #
 #   AzerothFriend.Plugins.Enable
 #       Enable dynamic loading of modular plugins located in `tools/plugins/`.
-#       Default: 1 (enabled)
+#       Default: 0 (disabled)
 #
-AzerothFriend.Plugins.Enable = 1
+AzerothFriend.Plugins.Enable = 0
 
 ###############################################################################
 # AMBIENT NEARBY MOB GRINDING & ROAMING
@@ -1012,16 +1014,16 @@ AzerothFriend.Grind.MaxLeashRadiusYards = 90.0
 #
 #   AzerothFriend.Autopilot.Enable
 #       Enable or disable autonomous autopilot operations.
-#       Default: 0 (Safe opt-in)
+#       Default: 1
 #
-AzerothFriend.Autopilot.Enable = 0
+AzerothFriend.Autopilot.Enable = 1
 
 #
 #   AzerothFriend.Autopilot.Debug
 #       Verbose autopilot debug logging.
-#       Default: 0
+#       Default: 1
 #
-AzerothFriend.Autopilot.Debug = 0
+AzerothFriend.Autopilot.Debug = 1
 
 #
 #   AzerothFriend.Autopilot.AllowMasterEnroll
@@ -1202,7 +1204,8 @@ AzerothFriend.Autopilot.RequireRealPlayer = 0
 
 #
 #   AzerothFriend.Buff.Enable
-#       Enable passer-by buffing from learned spellbook.
+#       Enable passer-by buffs from the learned spellbook outside the bot's party.
+#       TortoiseBots handles routine party buffs.
 #       Default: 1
 #
 AzerothFriend.Buff.Enable = 1
@@ -1271,9 +1274,19 @@ AzerothFriend.Autopilot.Travel.FlightMinYards = 700
 AzerothFriend.Autopilot.Travel.BoatWaitMinutes = 20
 AzerothFriend.Autopilot.Travel.RideMaxMinutes = 40
 AzerothFriend.Autopilot.Travel.StuckSeconds = 45
+AzerothFriend.Autopilot.Travel.LegTimeoutSeconds = 180
+AzerothFriend.Autopilot.Errand.TimeoutSeconds = 240
 AzerothFriend.Autopilot.QuestHuntMinutes = 20
 AzerothFriend.Autopilot.CommandReference = ""
 AzerothFriend.Autopilot.DeniedCommands = "logout,reset,destroy,teleport,summon,cheat,debug,cdebug,wipe,sendmail,mail,hire,give leader,guild remove,guild demote,guild promote,guild leave,log,d,do,release,leave,rpg"
+
+###############################################################################
+# NPC INTERACTION & APPROACH
+###############################################################################
+
+AzerothFriend.NpcInteract.ApproachDistance = 2.2
+AzerothFriend.NpcInteract.HoldSeconds = 12
+AzerothFriend.NpcInteract.ApproachTimeoutSeconds = 20
 
 ###############################################################################
 # NATIVE STANDALONE PROVIDER MODE (DEFAULT ON; PYTHON BRIDGE OPTIONAL)
@@ -1287,6 +1300,7 @@ AzerothFriend.Autopilot.DeniedCommands = "logout,reset,destroy,teleport,summon,c
 #       Default: 1 (enabled)
 #
 AzerothFriend.NativeMode.Enable = 1
-AzerothFriend.NativeMode.PlanIntervalSeconds = 15
+# Minimum cadence between accepted native plans. Active steps can extend it.
+AzerothFriend.NativeMode.PlanIntervalSeconds = 30
 AzerothFriend.NativeMode.MaxPlanSteps = 3
 AzerothFriend.NativeMode.MaxResponseBytes = 65536

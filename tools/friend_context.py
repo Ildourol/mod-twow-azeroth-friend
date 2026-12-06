@@ -3,7 +3,7 @@
 Replaces the historical "replay the whole conversation plus every subsystem
 section" prompt with one self-contained, bounded context:
 
-  1. current owner instruction, control revision, short/long term goals
+  1. current owner instruction, control revision, and Memory & Log Summary
   2. fresh bot, owner and relevant surrounding state
   3. active plan progress, blockers and newly observed outcomes
   4. relevant recent chat and a small historical summary
@@ -169,7 +169,7 @@ class ContextBuilder:
         chat_lines: Optional[Sequence[str]] = None,
         encounter: Optional[Dict[str, Any]] = None,
         companion_speech: bool = False,
-        goal_directive: str = "",
+        tactics_context: str = "",
     ) -> PlanningContext:
         bot_guid = int(bot_info.get("bot_guid") or 0)
         env = environment_of(state)
@@ -182,27 +182,23 @@ class ContextBuilder:
         optional_outcomes: List[str] = []
         dropped: List[str] = []
 
-        # --- 1. Owner instruction, revision and goals (never trimmed) ---------
+        # --- 1. Owner instruction, revision and Memory & Log Summary (never trimmed)
         mandatory.append("### CONTROL")
         revision = state.get("control_revision", bot_info.get("control_revision"))
         action_mode = str(state.get("action_mode") or control.get("action_mode") or bot_info.get("action_mode") or "travel").lower()
         mandatory.append(
-            "Control revision: %s | Action mode: %s | Autonomy: %s | Goal status: %s"
+            "Control revision: %s | Action mode: %s | Autonomy: %s"
             % (
                 _fmt_num(revision, "n/a"),
                 action_mode.upper(),
                 "ON" if (state.get("autonomy_enabled", bot_info.get("autonomy_enabled")) in (1, True, "1", "true")) else "OFF",
-                str(state.get("goal_status") or control.get("goal_status") or bot_info.get("goal_status") or "unknown"),
             )
         )
-        short_goal = str(state.get("current_goal") or control.get("current_goal") or bot_info.get("current_goal") or "").strip()
-        long_goal = str(state.get("long_term_goal") or control.get("long_term_goal") or bot_info.get("long_term_goal") or "").strip()
-        if short_goal:
-            mandatory.append("Short-term goal: " + short_goal)
-        if long_goal:
-            mandatory.append("Long-term goal: " + long_goal)
-        if goal_directive:
-            mandatory.append(goal_directive)
+        memory_summary = str(state.get("memory_summary") or control.get("memory_summary") or bot_info.get("memory_summary") or "").strip()
+        if not memory_summary and memory is not None and hasattr(memory, "get_memory_summary"):
+            memory_summary = str(memory.get_memory_summary(bot_guid) or "").strip()
+        if memory_summary:
+            mandatory.append("Memory & Log Summary: " + memory_summary)
 
         mandatory.append("")
         mandatory.append("### CURRENT INSTRUCTION")
@@ -240,9 +236,16 @@ class ContextBuilder:
         if blocker:
             mandatory.append("Blocker on active goal: " + str(blocker))
 
+        if memory is not None and hasattr(memory, "get_correlated_outcomes"):
+            correlated = list(memory.get_correlated_outcomes(bot_guid))[-self.max_outcomes:]
+            if correlated:
+                from friend_summaries import format_correlated_outcomes
+                optional_outcomes.extend(format_correlated_outcomes(correlated, limit=self.max_outcomes))
         if memory is not None and hasattr(memory, "get_outcomes"):
             for outcome in list(memory.get_outcomes(bot_guid))[-self.max_outcomes:]:
-                optional_outcomes.append(str(outcome))
+                line = str(outcome)
+                if line not in optional_outcomes:
+                    optional_outcomes.append(line)
 
         # --- 4. Chat and historical summary (optional) ------------------------
         lines = list(chat_lines or [])
@@ -259,15 +262,21 @@ class ContextBuilder:
         mandatory.append("")
         mandatory.append("### ACTIONS")
         mandatory.append(catalog_text.strip() or "(no live catalogue exported yet)")
-        mandatory.append("Respond with valid JSON: thought, mindset, plan[] (1-5 steps), optional goal_update.")
+        mandatory.append("Respond with valid JSON: thought, mindset, plan[] (1-5 steps).")
         if companion_speech:
             mandatory.append("Also include one short in-character speech field (max 140 chars).")
 
         mandatory_text = "\n".join(mandatory).strip()
+        tactics_lines = (
+            ["Tactics data (advisory, bound to typed actions only): " + tactics_context.strip()[:400]]
+            if tactics_context and tactics_context.strip()
+            else []
+        )
         optional_blocks: List[Tuple[str, List[str]]] = [
             # Listed first so the native/expanded catalogue is the last optional
             # block dropped: history, chat and outcomes go before it.
             ("native_catalog", [extended_catalog_text.strip()] if extended_catalog_text.strip() else []),
+            ("tactics", tactics_lines),
             ("outcomes", optional_outcomes),
             ("history", optional_history),
             ("chat", optional_chat),
@@ -366,6 +375,10 @@ class ContextBuilder:
         zone = env.get("zone_name")
         if zone:
             lines.append("Zone: %s (%s)" % (zone, env.get("area_name") or "?"))
+        control = _as_dict(state.get("control"))
+        personality = str(state.get("personality") or control.get("personality") or bot_info.get("personality") or "").strip()
+        if personality:
+            lines.append("Personality: " + personality[:255])
         target = state.get("target") or env.get("target")
         if isinstance(target, dict) and target.get("name"):
             lines.append("Own target: %s (HP %s%%)" % (target.get("name"), _fmt_num(target.get("hp_pct"), "?")))
@@ -421,6 +434,47 @@ class ContextBuilder:
             lines.append("- " + _render_entity(entity))
         if not entities:
             lines.append("- (nothing relevant in line of sight)")
+        nav = env.get("nav")
+        if isinstance(nav, dict) and nav.get("nav_epoch") and isinstance(nav.get("candidates"), list):
+            cands = []
+            for c in nav["candidates"]:
+                if not isinstance(c, dict):
+                    continue
+                cid = c.get("candidate_id")
+                if not cid:
+                    continue
+                if c.get("can_move") and not c.get("temporarily_blocked"):
+                    cands.append(f"{cid}({c.get('direction', '?')},{c.get('distance', 0)}y)")
+            if cands:
+                lines.append(f"Nav Hops (epoch={nav['nav_epoch']}): " + ", ".join(cands))
+        active_quests = env.get("active_quests")
+        if isinstance(active_quests, list) and active_quests:
+            q_parts = []
+            for q in active_quests[:6]:
+                if not isinstance(q, dict):
+                    continue
+                qid = q.get("id")
+                if not qid:
+                    continue
+                title = str(q.get("title") or "").strip()
+                status = "complete" if q.get("complete") else str(q.get("status") or "incomplete")
+                if q.get("needs_reward_choice") and status == "complete":
+                    status += ",needs_reward_choice"
+                objs = []
+                raw_objs = q.get("objectives")
+                if isinstance(raw_objs, list):
+                    for obj in raw_objs[:4]:
+                        if not isinstance(obj, dict):
+                            continue
+                        kind = str(obj.get("kind") or "obj")
+                        label = str(obj.get("name") or obj.get("entry") or "").strip()
+                        cur = _fmt_num(obj.get("current"), "0")
+                        req = _fmt_num(obj.get("required"), "0")
+                        objs.append(f"{kind}:{label} {cur}/{req}" if label else f"{kind} {cur}/{req}")
+                head = f"#{qid} {title} [{status}]" if title else f"#{qid} [{status}]"
+                q_parts.append(f"{head} ({'; '.join(objs)})" if objs else head)
+            if q_parts:
+                lines.append("Active Quests: " + " | ".join(q_parts))
         return lines
 
     def _render_active_plan(self, memory: Optional[Any], bot_guid: int) -> List[str]:

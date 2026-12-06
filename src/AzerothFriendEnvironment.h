@@ -6,6 +6,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 struct BotEnvironmentState
 {
@@ -25,6 +26,8 @@ struct BotEnvironmentState
     time_t lastCapabilityPublishTime = 0;
     time_t lastControlPublishTime = 0;
     uint32 lastPublishedRevision = 0;
+    std::string lastPublishedEffectiveMode;
+    std::string lastPublishedModeReason;
     uint32 lastGoalControlRevision = 0;
     uint32 lastGoalOwnerGuid = 0;
     bool hasPublishedGoal = false;
@@ -33,6 +36,11 @@ struct BotEnvironmentState
     uint64 lastOutcomeSeq = 0;
     bool checkpointDirty = false;
     std::string lastSentThought;
+    std::unordered_set<uint32> notifiedCompletedQuests;
+    bool seededCompletedQuests = false;
+    time_t lastLowDurabilityNotifyTime = 0;
+    time_t lastFullBagsNotifyTime = 0;
+    time_t lastMaintenanceCheckTime = 0;
 };
 
 class AzerothFriendEnvironment
@@ -41,7 +49,9 @@ public:
     static AzerothFriendEnvironment* instance();
 
     void UpdateBotEnvironment(Player* bot, Player* verifiedOwner = nullptr);
+    void ClearBot(uint32 botGuid);
     void BroadcastGoalTelemetry(Player* bot, Player* targetPlayer);
+    void BroadcastNativeSuggestions(Player* bot, Player* owner, std::string const& scope);
     void BroadcastTelemetry(Player* bot, Player* targetPlayer = nullptr);
     std::string BuildLightEnvironmentJson(Player* bot);
     void PublishLiveState(Player* bot);

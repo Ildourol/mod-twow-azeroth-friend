@@ -8,8 +8,10 @@
 #include "Objects/GameObject.h"
 #include <string>
 #include <string_view>
+#include <vector>
 
 class Map;
+class WorldObject;
 
 namespace AzerothFriendShared
 {
@@ -20,8 +22,23 @@ namespace AzerothFriendShared
     std::string EscapeJsonString(std::string const& input);
     std::string EscapeSqlString(std::string const& input);
     Creature* FindCreatureByCounter(Map* map, uint32 lowGuid);
+    Creature* FindCreatureByCounter(WorldObject const* origin, uint32 lowGuid, float range = 120.0f);
     GameObject* FindGameObjectByCounter(Map* map, uint32 lowGuid);
+    GameObject* FindGameObjectByCounter(WorldObject const* origin, uint32 lowGuid, float range = 120.0f);
     Player* FindPlayerByCounter(uint32 lowGuid);
+
+    struct DiagnosticEntry
+    {
+        uint64 timestamp = 0;
+        std::string level;
+        std::string category;
+        uint32 botGuid = 0;
+        std::string message;
+    };
+
+    void RecordDiagnostic(std::string const& level, std::string const& category, uint32 botGuid, std::string const& message);
+    std::vector<DiagnosticEntry> GetRecentDiagnostics(uint32 limit = 25, uint32 botGuidFilter = 0);
+    void ClearDiagnostics();
     void QueueEvent(uint32 botGuid, std::string const& eventType, uint8 priority,
                     uint32 sourceGuid, std::string const& sourceName, std::string const& payloadJson);
     void SendTelemetry(Player* bot, std::string const& tag, std::string const& payload, Player* targetPlayer = nullptr);

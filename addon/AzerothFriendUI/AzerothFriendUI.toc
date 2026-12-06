@@ -7,5 +7,7 @@
 AzerothFriendProtocol.lua
 AzerothFriendMonitor.lua
 AzerothFriendUI.lua
+AzerothFriendFavorites.lua
 AzerothFriendUI.xml
 AzerothFriendGoals.lua
+AzerothFriendInspector.lua

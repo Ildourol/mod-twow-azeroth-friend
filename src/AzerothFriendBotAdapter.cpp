@@ -1,7 +1,10 @@
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendAiControl.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendActionRegistry.h"
 #include "AzerothFriendBotController.h"
+#include "AzerothFriendHunt.h"
+#include "AzerothFriendLiveState.h"
 
 #include "Group/Group.h"
 #include "ObjectAccessor.h"
@@ -21,6 +24,7 @@
 #include "ai/playerbot/BotState.h"
 #include "ai/playerbot/PlayerbotAI.h"
 #include "ai/playerbot/RandomBotFacade.h"
+#include "ai/playerbot/strategy/values/PositionValue.h"
 #include "runtime/BotActivityLease.h"
 #include "runtime/BotManager.h"
 #include "runtime/HireLifecycle.h"
@@ -146,7 +150,7 @@ bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason)
     }
 
     WorldSession* botSession = bot->GetSession();
-    if (!botSession || !botSession->IsHeadless())
+    if (!botSession || !botSession->IsHeadless() || botSession->HasNetworkTransport())
     {
         denyReason = "Target is not a headless bot session.";
         return false;
@@ -159,52 +163,74 @@ bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason)
         return false;
     }
 
+    ObjectGuid const issuerGuid = issuer->GetObjectGuid();
     ObjectGuid const botGuid = bot->GetObjectGuid();
+    WorldSession* issuerSession = issuer->GetSession();
+    uint32 const issuerAccountId = issuerSession ? issuerSession->GetAccountId() : 0;
+    auto& hireLifecycle = TortoiseBots::HireLifecycle::Instance();
+    bool const isHired = hireLifecycle.IsHired(botGuid);
+    bool const isHiredByIssuer = isHired && hireLifecycle.GetMaster(botGuid) == issuerGuid;
+    if (isHired && !isHiredByIssuer)
+    {
+        denyReason = "Hired bot master does not match issuer.";
+        return false;
+    }
+
     TortoiseBots::BotRecord const* rec = botMgr.FindBot(botGuid);
-    if (!rec || rec->lifecycle != TortoiseBots::BotLifecycle::InWorld || rec->random)
+    if (!rec || rec->lifecycle != TortoiseBots::BotLifecycle::InWorld)
     {
         denyReason = "Target bot is not an active owned BotRecord.";
         return false;
     }
 
     PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
-    if (!ai || !ai->IsOwnedBot())
+    if (!ai)
     {
-        denyReason = "Target bot has no owned PlayerbotAI.";
+        denyReason = "Target bot has no PlayerbotAI.";
         return false;
     }
 
-    if (sRandomBotFacade.IsFreeBot(bot))
+    bool const isInIssuerGroup = bot->IsInSameGroupWith(issuer) &&
+        (ai->GetLiveMaster() == issuer || ai->GetGroupMaster() == issuer);
+    bool const isOwnedAccountBot = !rec->random && ai->IsOwnedBot() &&
+        (rec->masterGuid == issuerGuid ||
+         (issuerAccountId != 0 && (rec->ownerAccountId == issuerAccountId || rec->accountId == issuerAccountId)));
+
+    if (!isHiredByIssuer && !isOwnedAccountBot && !isInIssuerGroup)
     {
-        denyReason = "Free/random bots cannot be controlled.";
+        if (rec->random)
+            denyReason = "Target is a free random-pool bot not hired or grouped with you.";
+        else
+            denyReason = "Target bot is not owned by or grouped with issuer.";
         return false;
     }
 
-    auto const activity = TortoiseBots::BotActivityLeaseManager::Instance().GetActivity(botGuid.GetCounter());
-    if (activity != TortoiseBots::BotActivity::PlayerMaster)
+    if (!isHiredByIssuer && !isInIssuerGroup && sRandomBotFacade.IsFreeBot(bot))
     {
-        denyReason = "Target bot is not leased to PlayerMaster.";
+        denyReason = "Free/random bots cannot be controlled unless hired or in your group.";
         return false;
     }
 
-    ObjectGuid const issuerGuid = issuer->GetObjectGuid();
-    if (rec->masterGuid != issuerGuid)
+    if (!isInIssuerGroup)
     {
-        denyReason = "BotRecord master does not match issuer.";
-        return false;
-    }
+        auto const activity = TortoiseBots::BotActivityLeaseManager::Instance().GetActivity(botGuid.GetCounter());
+        if (activity != TortoiseBots::BotActivity::PlayerMaster)
+        {
+            denyReason = "Target bot is not leased to PlayerMaster.";
+            return false;
+        }
 
-    if (ai->GetLiveMaster() != issuer || !ai->HasActivePlayerMaster())
-    {
-        denyReason = "Live PlayerbotAI master does not match active issuer.";
-        return false;
-    }
+        if (rec->masterGuid != issuerGuid && !isOwnedAccountBot)
+        {
+            denyReason = "BotRecord master does not match issuer.";
+            return false;
+        }
 
-    auto& hireLifecycle = TortoiseBots::HireLifecycle::Instance();
-    if (hireLifecycle.IsHired(botGuid) && hireLifecycle.GetMaster(botGuid) != issuerGuid)
-    {
-        denyReason = "Hired bot master does not match issuer.";
-        return false;
+        if (ai->GetLiveMaster() != issuer || !ai->HasActivePlayerMaster())
+        {
+            denyReason = "Live PlayerbotAI master does not match active issuer.";
+            return false;
+        }
     }
 
     denyReason.clear();
@@ -253,6 +279,15 @@ std::vector<OwnedBotSummary> ListOwnedBots(Player* issuer)
     for (Player* managedBot : TortoiseBots::BotManager::Instance().GetBotsForMaster(issuer->GetObjectGuid()))
         tryAppend(managedBot);
 
+    if (sAFLiveState)
+    {
+        for (auto const& control : sAFLiveState->GetControlledBots())
+        {
+            if (control.masterGuid == issuer->GetObjectGuid().GetCounter())
+                tryAppend(sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, control.botGuid)));
+        }
+    }
+
     return results;
 #endif
 }
@@ -275,18 +310,85 @@ Player* FindOwnedBotByName(Player* issuer, std::string const& name, std::string&
     }
 
     std::string const targetLower = ToLowerAscii(name);
-    for (OwnedBotSummary const& summary : ListOwnedBots(issuer))
+    ObjectGuid const issuerGuid = issuer->GetObjectGuid();
+    WorldSession* issuerSession = issuer->GetSession();
+    uint32 const issuerAccountId = issuerSession ? issuerSession->GetAccountId() : 0;
+
+    auto& botMgr = TortoiseBots::BotManager::Instance();
+    auto& hireLifecycle = TortoiseBots::HireLifecycle::Instance();
+
+    std::unordered_set<uint64_t> seen;
+    std::string firstDenyReason;
+    auto checkCandidate = [&](Player* candidate) -> Player*
     {
-        if (ToLowerAscii(summary.name) == targetLower)
-        {
-            Player* bot = sObjectAccessor.FindPlayer(summary.guid);
-            if (VerifyOwnedBot(issuer, bot, denyReason))
-                return bot;
+        if (!candidate)
             return nullptr;
+        ObjectGuid const guid = candidate->GetObjectGuid();
+        if (guid == issuerGuid)
+            return nullptr;
+        if (!seen.insert(guid.GetRawValue()).second)
+            return nullptr;
+        if (ToLowerAscii(candidate->GetName()) != targetLower)
+            return nullptr;
+
+        std::string reason;
+        if (VerifyOwnedBot(issuer, candidate, reason))
+        {
+            denyReason.clear();
+            return candidate;
+        }
+        if (firstDenyReason.empty() && !reason.empty())
+            firstDenyReason = std::move(reason);
+        return nullptr;
+    };
+
+    for (Player* managedBot : botMgr.GetBotsForMaster(issuerGuid))
+    {
+        if (Player* match = checkCandidate(managedBot))
+            return match;
+    }
+
+    if (Group const* group = issuer->GetGroup())
+    {
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        {
+            if (Player* match = checkCandidate(sObjectAccessor.FindPlayer(slot.guid)))
+                return match;
         }
     }
 
-    denyReason = "Owned bot not found.";
+    for (Player* liveBot : botMgr.GetAllBots())
+    {
+        if (!liveBot)
+            continue;
+        ObjectGuid const botGuid = liveBot->GetObjectGuid();
+        TortoiseBots::BotRecord const* rec = botMgr.FindBot(botGuid);
+        bool const associated =
+            (rec && rec->masterGuid == issuerGuid) ||
+            (hireLifecycle.IsHired(botGuid) && hireLifecycle.GetMaster(botGuid) == issuerGuid) ||
+            (rec && issuerAccountId != 0 &&
+                (rec->ownerAccountId == issuerAccountId || (!rec->random && rec->accountId == issuerAccountId)));
+        if (!associated)
+            continue;
+        if (Player* match = checkCandidate(liveBot))
+            return match;
+    }
+
+    if (sAFLiveState)
+    {
+        for (auto const& control : sAFLiveState->GetControlledBots())
+        {
+            if (control.masterGuid != issuerGuid.GetCounter() || ToLowerAscii(control.botName) != targetLower)
+                continue;
+            Player* candidate = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, control.botGuid));
+            if (Player* match = checkCandidate(candidate))
+                return match;
+            if (!candidate && firstDenyReason.empty())
+                firstDenyReason = "The registered companion is not online.";
+        }
+    }
+
+    denyReason = firstDenyReason.empty() ? "Owned bot not found." : firstDenyReason;
     return nullptr;
 #endif
 }
@@ -328,14 +430,33 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
 
     if (cmd == "follow")
     {
-        ai->ChangeStrategy("+follow,-stay", BotState::BOT_STATE_NON_COMBAT);
+        AzerothFriendBotController::CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
+        AzerothFriendAiControl::ClearNpcHold(bot, "follow");
+        AzerothFriendHunt::CancelHuntForOrder(bot, "follow order", false);
+        ai->SetMovementStrategy("follow");
         resultMessage = std::string(bot->GetName()) + ": strategy set to follow.";
         return true;
     }
 
+    auto applyStayMode = [&]()
+    {
+        ai->SetMovementStrategy("stay");
+        if (ai::AiObjectContext* ctx = ai->GetAiObjectContext())
+        {
+            if (auto* posVal = ctx->GetValue<ai::PositionMap&>("position"))
+            {
+                ai::PositionMap& posMap = posVal->Get();
+                posMap["stay"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                posMap["return"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                posMap["random"].Reset();
+            }
+        }
+    };
+
     if (cmd == "stay")
     {
-        ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_NON_COMBAT);
+        AzerothFriendHunt::CancelHuntForOrder(bot, "stay order", false);
+        applyStayMode();
         resultMessage = std::string(bot->GetName()) + ": strategy set to stay.";
         return true;
     }
@@ -360,7 +481,12 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
 
     if (cmd == "stop")
     {
-        ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_NON_COMBAT);
+        AzerothFriendBotController::CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
+        AzerothFriendAiControl::ClearNpcHold(bot, "stop");
+        AzerothFriendHunt::CancelHuntForOrder(bot, "stop order", false);
+        ai->DropQueuedMovementOrders();
+        applyStayMode();
+        ai->StopMoving();
         ai->DoSpecificAction("stay");
         resultMessage = std::string(bot->GetName()) + ": stopped and set to stay.";
         return true;
@@ -458,13 +584,36 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
     if (AzerothFriendActionRegistry::IsCurated(cmd))
     {
         std::string paramsJson = "{}";
-        if (!arg.empty())
+        if (cmd == "talk_to")
+        {
+            if (!arg.empty())
+            {
+                if (arg.front() == '{')
+                    paramsJson = arg;
+                else if (IsStrictUnsignedInt(arg))
+                    paramsJson = "{\"guid\":" + arg + "}";
+                else
+                    paramsJson = "{\"target\":\"" + EscapeJsonString(arg) + "\"}";
+            }
+        }
+        else if (cmd == "accept_quest")
+        {
+            if (arg.empty())
+                paramsJson = "{\"selected\":true}";
+            else if (arg.front() == '{')
+                paramsJson = arg;
+            else if (IsStrictUnsignedInt(arg))
+                paramsJson = "{\"id\":" + arg + "}";
+            else
+                paramsJson = "{\"query\":\"" + EscapeJsonString(arg) + "\"}";
+        }
+        else if (!arg.empty())
         {
             if (arg.front() == '{')
             {
                 paramsJson = arg;
             }
-            else if (cmd == "accept_quest" || cmd == "turn_in_quest" || cmd == "interact" || cmd == "duel_start" || cmd == "wait")
+            else if (cmd == "turn_in_quest" || cmd == "interact" || cmd == "duel_start" || cmd == "wait")
             {
                 if (!IsStrictUnsignedInt(arg))
                 {
@@ -472,7 +621,7 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
                     return false;
                 }
                 std::string const key = (cmd == "wait") ? "seconds"
-                    : ((cmd == "accept_quest" || cmd == "turn_in_quest") ? "id" : "guid");
+                    : ((cmd == "turn_in_quest") ? "id" : "guid");
                 paramsJson = "{\"" + key + "\":" + arg + "}";
             }
             else

@@ -203,8 +203,14 @@ namespace AzerothFriendStrategy
 #if HAVE_TORTOISEBOTS
         if (ai && ai->GetAiObjectContext())
         {
-            if (auto* val = ai->GetAiObjectContext()->GetValue<ObjectGuid>("pull target"))
-                val->Set(ObjectGuid(targetGuid));
+            auto* context = ai->GetAiObjectContext();
+            if (auto* val = context->GetValue<Unit*>("pull target"))
+            {
+                auto* selfValue = context->GetValue<Unit*>("self target");
+                Unit* self = selfValue ? selfValue->Get() : nullptr;
+                Map* map = self ? self->GetMap() : nullptr;
+                val->Set(map && targetGuid ? map->GetUnit(ObjectGuid(targetGuid)) : nullptr);
+            }
         }
 #else
         (void)ai;
@@ -217,8 +223,8 @@ namespace AzerothFriendStrategy
 #if HAVE_TORTOISEBOTS
         if (ai && ai->GetAiObjectContext())
         {
-            if (auto* val = ai->GetAiObjectContext()->GetValue<ObjectGuid>("pull target"))
-                val->Reset();
+            if (auto* val = ai->GetAiObjectContext()->GetValue<Unit*>("pull target"))
+                val->Set(nullptr);
         }
 #else
         (void)ai;

@@ -61,6 +61,7 @@ namespace AzerothFriendActionRegistry
     std::vector<QueuedActionSpec> const& QueuedCatalog();
     QueuedActionSpec const* FindQueued(std::string const& name);
     bool IsQueuedSupported(std::string const& name, std::string const& authority);
+    std::string QueuedSqlInList(std::string const& authority);
     std::string QueuedCatalogJson();
 
     std::string CuratedJson();

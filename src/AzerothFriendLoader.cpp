@@ -1,6 +1,7 @@
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendAutopilot.h"
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
 #include "AzerothFriendBuffs.h"
 #include "AzerothFriendChatHook.h"
@@ -9,9 +10,13 @@
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendExpression.h"
+#include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
+#include "AzerothFriendPostureSelector.h"
+#include "AzerothFriendNavHops.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendWorldIndex.h"
 #include "ObjectAccessor.h"
 #include "ScriptObjects.h"
@@ -61,7 +66,11 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
+        AzerothFriendNavHops::BeginWorldTick();
         AzerothFriendBotQueue::DrainOnWorldUpdate();
+        AzerothFriendBotController::UpdatePendingNpcInteractions(diff);
+        AzerothFriendProfessions::Update(diff);
+        AzerothFriendHunt::Update(diff);
         sAFDispatcher->Update(diff);
         Buffs_Update(diff);
         sAFLiveState->Update(diff);
@@ -93,6 +102,11 @@ public:
     void OnShutdown() override
     {
         sAFNativeProvider->Stop();
+        sAFPostureSelector->ClearAll();
+        AzerothFriendProfessions::ClearAll();
+        AzerothFriendHunt::ClearAll();
+        AzerothFriendNavHops::ClearAll();
+        AzerothFriendBotController::ClearPendingNpcInteractions();
         AzerothFriendBotQueue::ClearAll();
         sAFDispatcher->Shutdown();
         Autopilot_SaveAll();
@@ -113,6 +127,7 @@ void Addmod_twow_azeroth_friendScripts()
     new AutopilotPlayerScript();
     new AutopilotGuildScript();
     new AzerothFriendEmoteScript();
+    new AzerothFriendEventScript();
     new AzerothFriendMonitorScript();
     AzerothFriend::RegisterAzerothFriendCommand();
 }

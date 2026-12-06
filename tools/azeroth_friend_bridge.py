@@ -26,9 +26,15 @@ from friend_llm import LLMClient
 from friend_memory import WorkingMemory
 from friend_mindset import MindsetManager
 from friend_planner import CognitivePlanner
+from friend_tactics import TacticsStore
 from friend_goals import (GoalScheduler, select_bots, validate_goal_update, generate_starter_goals,
                           generate_contextual_suggestions, get_known_hardcoded_goals)
-from friend_summaries import SummaryEngine, goal_identity, outcomes_from_action_rows
+from friend_summaries import (
+    SummaryEngine,
+    correlate_step_outcomes,
+    goal_identity,
+    outcomes_from_action_rows,
+)
 from friend_spells import SpellDatabaseResolver
 from friend_command_parser import parse_cast_command, parse_slash_intent, match_bag_item_request
 from friend_action_catalog import event_authority, normalize_plan
@@ -547,6 +553,7 @@ def main() -> int:
 
     action_queue_enable = config_bool(config, "AzerothFriend.ActionQueue.Enable", True)
     plan_lint_enable = config_bool(config, "AzerothFriend.PlanLint.Enable", False)
+    tactics_store = TacticsStore()
     planner = CognitivePlanner(
         llm_client,
         memory,
@@ -565,6 +572,7 @@ def main() -> int:
             config, "AzerothFriend.PlayerbotActions.AllowRawPassthrough", False),
         action_queue_enabled=action_queue_enable,
         plan_lint_enabled=plan_lint_enable,
+        tactics_store=tactics_store,
     )
 
     controlled_bots_raw = config.get("AzerothFriend.ControlledBots", "Friendbot,Ollamatest")
@@ -618,11 +626,27 @@ def main() -> int:
     )
 
     event_log = EventLog()
-    from friend_trace import TraceWriter
+    from friend_trace import (
+        DEFAULT_FRAME_EVERY_MS,
+        DEFAULT_KEEP,
+        DEFAULT_MAX_BYTES,
+        TraceWriter,
+        capture_livestate_frame,
+    )
+
+    def _trace_int(key: str, default: int) -> int:
+        try:
+            raw = config.get(key)
+            return int(raw) if raw not in (None, "") else default
+        except (TypeError, ValueError):
+            return default
 
     trace_writer = TraceWriter(
         enabled=config_bool(config, "AzerothFriend.Trace.Enable", False),
         trace_dir=config.get("AzerothFriend.Trace.Dir", "traces"),
+        max_bytes=_trace_int("AzerothFriend.Trace.MaxBytes", DEFAULT_MAX_BYTES),
+        frame_every_ms=_trace_int("AzerothFriend.Trace.FrameEveryMs", DEFAULT_FRAME_EVERY_MS),
+        keep=_trace_int("AzerothFriend.Trace.Keep", DEFAULT_KEEP),
     )
     if trace_writer.enabled:
         trace_writer.open()
@@ -650,7 +674,7 @@ def main() -> int:
 
     # JSON-RPC 2.0 Gateway Server (MAF-060)
     rpc_server = None
-    if config_bool(config, "AzerothFriend.Rpc.Enable", True):
+    if config_bool(config, "AzerothFriend.Rpc.Enable", False):
         try:
             from friend_rpc import JSONRPCServer
             rpc_port = int(config.get("AzerothFriend.Rpc.Port", "8378"))
@@ -666,7 +690,7 @@ def main() -> int:
 
     # Modular Plugin Engine (MAF-060)
     plugin_manager = None
-    if config_bool(config, "AzerothFriend.Plugins.Enable", True):
+    if config_bool(config, "AzerothFriend.Plugins.Enable", False):
         try:
             from friend_plugins import PluginManager
             plugins_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
@@ -676,6 +700,7 @@ def main() -> int:
                 "live_state": live_state_cache,
                 "memory": memory,
                 "planner": planner,
+                "tactics_store": tactics_store,
             })
             if rpc_server:
                 plugin_manager.register_rpc_with_server(rpc_server)
@@ -847,6 +872,9 @@ def main() -> int:
                     except Exception as sensory_err:
                         logger.debug("Sensory poll error: %s", sensory_err)
 
+                # 1b. Opt-in bounded LiveState trace frame capture
+                capture_livestate_frame(trace_writer, live_state_cache, registered_bots)
+
                 # 2. Process High-Cognition Pending Events
                 events = db_mgr.fetch_pending_events()
                 if not events:
@@ -958,6 +986,16 @@ def main() -> int:
                         "%s (%s)" % (row.get("action_type"), row.get("status")) for row in active_plan
                     ])
                     history = db_mgr.fetch_verified_outcomes(bot_guid, limit=5)
+                    memory.set_correlated_outcomes(
+                        bot_guid,
+                        correlate_step_outcomes(
+                            history,
+                            active_steps=active_plan,
+                            goal_status=str(bot_info.get("goal_status") or ""),
+                            current_goal=str(bot_info.get("current_goal") or ""),
+                            verified_goal_complete=False,
+                        ),
+                    )
                     # Feed newly verified outcomes into working memory and the
                     # zero-token summary engine instead of dumping detail in prompts.
                     for outcome in outcomes_from_action_rows(history, goal=str(bot_info.get("current_goal") or "")):

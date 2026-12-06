@@ -13,7 +13,8 @@ namespace AzerothFriendActionRegistry
         {
             static std::set<std::string> const integers = {
                 "id", "quest_id", "questid", "guid", "spellid", "spell_id", "count", "slot",
-                "seconds", "radius", "size", "distance", "gold", "silver", "copper"
+                "seconds", "duration_seconds", "budget_copper", "radius", "size", "distance",
+                "gold", "silver", "copper", "nav_epoch"
             };
             static std::set<std::string> const numbers = { "x", "y", "z", "range" };
             static std::set<std::string> const booleans = { "all", "all_junk", "master_target", "override" };
@@ -114,12 +115,20 @@ namespace AzerothFriendActionRegistry
         ActionAuthority AuthorityFor(std::string const& name)
         {
             static std::set<std::string> const ownerOnly = {
-                "buy", "sell", "bank", "guild_bank", "mail", "send_mail", "craft",
-                "destroy_item", "give_gold", "outfit", "drop_quest", "trainer_learn", "talents",
+                "set_action_mode",
+                "grind", "grind_nearby", "hunt_start", "hunt_status", "hunt_cancel",
+                "buy", "sell", "repair", "repair_errand", "sell_junk_preview", "sell_junk",
+                "fish_start", "fish_status", "fish_cancel",
+                "bank", "guild_bank", "mail", "send_mail", "craft",
+                "destroy_item", "give_gold", "outfit",
+                "nearby_quests", "accept_quest", "accept_all_quests", "drop_quest", "trainer_learn", "talents",
                 "invite", "leave_group", "give_leader", "lfg", "duel_start", "duel_accept", "duel_decline",
                 "pvp", "trade", "trade_start", "trade_accept", "trade_cancel", "trade_set_item",
                 "trade_clear_item", "trade_set_gold", "ah_look", "ah_sell", "ah_buy", "disenchant",
                 "group_invite", "group_accept", "group_decline", "group_share",
+                "pull", "pull_back", "end_pull", "engage", "spread", "spread_reset", "cc_mark",
+                "focus_skull", "aoe", "auto_cc", "focus_fire", "kite",
+                "ready", "rebuff", "release", "revive",
                 "playerbot_action", "playerbot_command", "strategy"
             };
             return ownerOnly.count(name) ? ActionAuthority::OwnerCommand : ActionAuthority::Autonomous;
@@ -132,8 +141,9 @@ namespace AzerothFriendActionRegistry
                 "set_action_mode", "goto_service", "goto_npc", "goto_player", "goto_zone", "goto_hunt", "goto_mailbox", "quest_do"
             };
             static std::set<std::string> const observed = {
-                "move_to", "go_to", "talk_to", "interact", "use_object", "attack", "wait",
-                "accept_quest", "accept_all_quests", "turn_in_quest"
+                "move_to", "move_hop", "go_to", "talk_to", "interact", "use_object", "attack", "attack_my_target", "wait",
+                "engage", "spread", "spread_reset", "cc_mark",
+                "nearby_quests", "accept_quest", "accept_all_quests", "turn_in_quest"
             };
             if (handoffs.count(name))
                 return "playerbot_handoff";
@@ -175,16 +185,25 @@ namespace AzerothFriendActionRegistry
         {
             std::vector<ActionInfo> actions = {
                 { "move_to",             "movement", "x,y,z,[range]",        "Walk to exact world coordinates; finishes when inside range.", "go", false },
+                { "move_hop",            "movement", "nav_epoch,candidate_id", "Walk to an engine-validated navigation candidate by opaque ID and epoch.", "go", false },
                 { "go_to",               "movement", "guid|name,[range]",    "Walk to an entity from the surroundings list (resolves its position).", "go", false },
                 { "follow",              "movement", "",                     "Follow the master with full pathfinding.", "follow", false },
                 { "stay",                "movement", "",                     "Halt and hold position.", "stay", false },
                 { "stop",                "movement", "",                     "Alias of stay: halt movement.", "stay", false },
+                { "come",                "movement", "",                     "Move to master's current position and hold.", "return to stay position", false },
+                { "guard",               "movement", "",                     "Guard current position and engage nearby enemies.", "guard chat shortcut", false },
+                { "free",                "movement", "",                     "Leave guard or stay post and move freely.", "free chat shortcut", false },
+                { "formation",           "movement", "formation",            "Set party/bot formation (near, queue, chaos, circle, line, shield, arrow, melee, far, default).", "formation", false },
+                { "stance",              "combat",   "stance",               "Set combat positioning stance (near, tank, turnback, behind).", "stance", false },
                 { "mount",               "movement", "",                     "Mount up when possible.", "mount", false },
                 { "dismount",            "movement", "",                     "Dismount.", "", false },
                 { "flee",                "movement", "",                     "Flee from the current attacker.", "flee", false },
                 { "runaway",             "movement", "",                     "Kite mob away from danger.", "runaway", false },
-                { "grind",               "movement", "",                     "Hunt nearby hostile mobs autonomously.", "grind", false },
-                { "grind_nearby",        "movement", "[radius]",             "Hunt nearby hostile mobs and roam proximate paths within radius.", "grind", false },
+                { "grind",               "movement", "[duration_seconds]",    "Start a bounded owner-directed hunt.", "", false },
+                { "grind_nearby",        "movement", "[radius]",             "Start a bounded owner-directed hunt within a radius.", "", false },
+                { "hunt_start",          "movement", "[duration_seconds,radius,max_kills]", "Start a bounded owner-directed hunt.", "", false },
+                { "hunt_status",         "movement", "",                     "Show the companion's hunt status.", "", false },
+                { "hunt_cancel",         "movement", "",                     "Cancel the companion's hunt.", "", false },
                 { "roam_nearby",         "movement", "[radius]",             "Roam proximate paths around master exploring for mobs.", "grind", false },
                 { "wander",              "movement", "",                     "Random idle roam around the current spot.", "move random", false },
                 { "travel_to",           "movement", "destination",          "Use playerbots travel to a named destination.", "go", false },
@@ -192,12 +211,23 @@ namespace AzerothFriendActionRegistry
                 { "disperse",            "movement", "[distance]",           "Maintain distance of X yards between bots.", "disperse set", false },
                 { "disperse_disable",    "movement", "",                     "Reset disperse distance to default.", "disperse disable", false },
 
-                { "attack",              "combat", "guid|name|master_target","Engage a target: sets the target, switches to combat and assists.", "attack", false },
-                { "attack_my_target",    "combat", "",                       "Overrides current actions and attacks master's target immediately.", "do attack my target", false },
+                { "attack",              "combat", "[guid],[master_target]","Engage a target: sets the target, switches to combat and assists.", "attack", false },
+                { "attack_my_target",    "combat", "",                       "Overrides current actions and attacks master's target immediately.", "attack my target", false },
+                { "stop_combat",         "combat", "",                       "Stop combat, clear targets, and reset AI state.", "", false },
+                { "interrupt",           "combat", "[guid]",                 "Interrupt a casting enemy target with a ready class interrupt.", "", false },
                 { "assist",              "combat", "[role]",                 "Combat assist: role = dps|tank|aoe (default from bot spec).", "dps assist", false },
-                { "aoe",                 "combat", "",                       "Area damage assist.", "dps aoe", false },
-                { "pull",                "combat", "",                       "Pull the current target.", "pull my target", false },
-                { "pull_back",           "combat", "",                       "Tank pulls mob with ranged skill and returns to starting point.", "pull back", false },
+                { "aoe",                 "combat", "[mode]",                 "Set or toggle AoE combat spells (on, off, toggle).", "", false },
+                { "auto_cc",             "combat", "[mode]",                 "Set or toggle smart auto-CC (on, off, toggle).", "", false },
+                { "focus_fire",          "combat", "[mode]",                 "Set or toggle single-target focus burn (on, off, toggle).", "", false },
+                { "kite",                "combat", "[mode]",                 "Set or toggle ranged kiting behavior (on, off, toggle).", "", false },
+                { "pull",                "combat", "[guid],[seconds],[mode]","Pull the target (optional delay seconds 0..60 and mode ranged|body).", "pull my target", false },
+                { "pull_back",           "combat", "[guid],[seconds],[mode]","Tank pulls target and returns to anchor point.", "pull my target", false },
+                { "end_pull",            "combat", "",                       "Abort an active tank pull.", "end pull", false },
+                { "engage",              "combat", "",                       "Release an active pull hold for this bot without replacing unrelated combat state.", "", false },
+                { "spread",              "combat", "[distance],[mode]",      "Controlled per-bot spread with reachable positioning (distance 2..25, mode step|on|off|stop|reset).", "spread", false },
+                { "spread_reset",        "combat", "",                       "Disable spread strategy, reset spread distance, and stop module spread movement.", "", false },
+                { "cc_mark",             "combat", "[mark]",                 "Crowd-control a live hostile raid-marked target with verified group authority and supported CC spell.", "cc", false },
+                { "focus_skull",         "combat", "[guid]",                 "Mark target with Skull (or use existing Skull) and focus fire.", "attack rti target", false },
                 { "mark_rti",            "combat", "",                       "Mark lowest health combat attacker with raid target icon.", "mark rti", false },
                 { "behind",              "combat", "",                       "Move behind target's back (rear flank).", "behind", false },
                 { "tank_face",           "combat", "",                       "Face target away from ranged group members.", "tank face", false },
@@ -213,16 +243,17 @@ namespace AzerothFriendActionRegistry
                 { "racial",              "combat", "",                       "Use the racial combat ability.", "", false },
 
                 { "strategy",            "strategy", "add|remove|spec,[state]", "Change playerbots strategies.", "", true },
-                { "set_action_mode",     "strategy", "mode",                  "Set the cognitive posture: combat, travel, idle or social.", "", false },
+                { "set_action_mode",     "strategy", "mode",                  "Set the companion posture: combat, travel, idle, social or automatic.", "", false },
                 { "pet_summon",          "strategy", "pet",                  "Select active pet.", "co", false },
                 { "soulstone",           "strategy", "target",               "Use soulstone on target (master, self, tank, healer).", "ss", false },
 
                 { "talk_to",             "quest", "guid|name,[kind]",        "Walk to an NPC and talk (gossip, vendor, trainer, innkeeper).", "talk", false },
                 { "interact",            "quest", "guid",                    "Walk to and use a creature or game object.", "", false },
                 { "use_object",          "quest", "guid",                    "Use a game object (chest, quest object, door, lever).", "use", false },
-                { "accept_quest",        "quest", "id",                      "Accept a quest from the current quest giver.", "accept quest", false },
-                { "accept_all_quests",   "quest", "",                        "Accept every available quest from nearby quest givers.", "accept all quests", false },
-                { "turn_in_quest",       "quest", "id",                      "Turn in a completed quest and take the reward.", "talk to quest giver", false },
+                { "nearby_quests",       "quest", "[radius]",                "List nearby eligible quests offered by local quest givers.", "", false },
+                { "accept_quest",        "quest", "id",                      "Accept a quest from a local eligible quest giver in interaction range.", "", false },
+                { "accept_all_quests",   "quest", "",                        "Accept all eligible quests from local quest givers in interaction range.", "", false },
+                { "turn_in_quest",       "quest", "id",                      "Turn in a completed quest at a local quest giver (when no reward choice is required).", "", false },
                 { "choose_reward",       "quest", "item",                    "Choose quest reward by item link or name.", "r", false },
                 { "share_quest",         "quest", "id",                      "Share a quest with the group.", "share", false },
                 { "drop_quest",          "quest", "id",                      "Abandon a quest.", "drop", false },
@@ -241,8 +272,14 @@ namespace AzerothFriendActionRegistry
                 { "loot_filter",         "loot", "filter,[item]",            "Set loot filter or add/remove item.", "ll", false },
 
                 { "sell",                "economy", "[item|all_junk]",       "Sell grey junk, or a named item, to a nearby vendor.", "sell", false },
+                { "sell_junk_preview",   "economy", "",                      "Preview eligible poor-quality junk for sale while protecting quest, equipped, and locked items.", "", false },
+                { "sell_junk",           "economy", "token",                 "Travel to a reachable vendor and sell previewed junk after fresh item revalidation.", "", false },
                 { "buy",                 "economy", "item,[count]",          "Buy an item from a nearby vendor.", "buy", false },
                 { "repair",              "economy", "",                      "Repair all equipment at a nearby repair vendor.", "repair", false },
+                { "repair_errand",       "economy", "[budget_copper]",       "Find a reachable repair vendor, verify budget, and report observed repair outcome.", "", false },
+                { "fish_start",          "economy", "[duration_seconds]",    "Start an owner-authorized bounded fishing session with native bobber interaction.", "use fishing bobber", false },
+                { "fish_status",         "economy", "",                      "Report active fishing session status, remaining duration, and cast/bobber counts.", "", false },
+                { "fish_cancel",         "economy", "",                      "Cancel active fishing session, restore combat weapon and preexisting strategies.", "", false },
                 { "bank",                "economy", "[action],[item]",       "Visit the bank and deposit/withdraw as configured.", "bank", false },
                 { "guild_bank",          "economy", "action,item",           "Deposit or withdraw items from guild bank.", "gb", false },
                 { "mail",                "economy", "",                      "Check and handle mail.", "mail", false },
@@ -263,6 +300,7 @@ namespace AzerothFriendActionRegistry
                 { "food",                "survival", "",                     "Eat food to restore health.", "food", false },
                 { "drink",               "survival", "",                     "Drink to restore mana.", "drink", false },
                 { "eat_drink",           "survival", "",                     "Sit and both eat and drink.", "food", false },
+                { "rebuff",              "survival", "",                     "Request an out-of-combat buff top-off.", "force rebuff", false },
                 { "tavern_rest",         "survival", "",                     "Living downtime: sit in inn/city, drink or rest.", "food", false },
                 { "campfire_cook",       "survival", "",                     "Living downtime: pitch campfire and rest/cook in wilderness.", "", false },
                 { "healing_potion",      "survival", "",                     "Use a healing potion.", "healing potion", false },
@@ -355,18 +393,105 @@ namespace AzerothFriendActionRegistry
             { "move_to",          AFQueuedMode::Deferred,  true,  true,
               "{\"x\":\"finite[-64000..64000]\",\"y\":\"finite\",\"z\":\"finite\",\"range\":\"(0..50]\",\"map|map_id\":\"uint32==bot.map\"}",
               "ok | start_failed | step_failed | timeout | interrupted_*" },
+            { "move_hop",         AFQueuedMode::Deferred,  true,  true,
+              "{\"nav_epoch\":\"uint32>0\",\"candidate_id\":\"string[1..32]\"}",
+              "ok | start_failed | hop_expired | hop_stale_revision | hop_unknown_epoch | hop_unknown_candidate | hop_owner_mismatch | hop_map_mismatch | hop_penalized | hop_unreachable | hop_stalled | step_failed | timeout | interrupted_*" },
             { "follow",           AFQueuedMode::Immediate, true,  true,
               "{}",
-              "ok | step_failed" },
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
             { "stay",             AFQueuedMode::Immediate, true,  true,
               "{}",
-              "ok | step_failed" },
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
             { "stop",             AFQueuedMode::Immediate, true,  true,
               "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
+            { "come",             AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
+            { "guard",            AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
+            { "free",             AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
+            { "flee",             AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed" },
+            { "formation",        AFQueuedMode::Immediate, true,  true,
+              "{\"formation\":\"near|queue|chaos|circle|line|shield|arrow|melee|far|default|reset\"}",
+              "ok | rejected_precondition_dead | rejected_invalid_params | step_failed" },
+            { "stance",           AFQueuedMode::Immediate, true,  true,
+              "{\"stance\":\"near|tank|turnback|behind\"}",
+              "ok | rejected_precondition_dead | rejected_invalid_params | step_failed" },
+            { "attack",           AFQueuedMode::Deferred, true,  true,
+              "{\"guid\":\"[uint32>0]\",\"master_target\":\"[boolean]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | step_failed" },
+            { "attack_my_target", AFQueuedMode::Deferred, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | step_failed" },
+            { "stop_combat",      AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | step_failed" },
+            { "interrupt",        AFQueuedMode::Immediate, true,  true,
+              "{\"guid\":\"[uint32>0]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_no_target | rejected_precondition_not_casting | step_failed" },
+            { "focus_skull",      AFQueuedMode::Immediate, false, true,
+              "{\"guid\":\"[uint32>0]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_no_target | step_failed" },
+            { "pull",             AFQueuedMode::Immediate, false, true,
+              "{\"guid\":\"[uint32>0]\",\"seconds\":\"[uint32[0..60]]\",\"mode\":\"[ranged|body]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | rejected_invalid_params | step_failed" },
+            { "pull_back",        AFQueuedMode::Immediate, false, true,
+              "{\"guid\":\"[uint32>0]\",\"seconds\":\"[uint32[0..60]]\",\"mode\":\"[ranged|body]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | rejected_invalid_params | step_failed" },
+            { "end_pull",         AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_dead | step_failed" },
+            { "engage",           AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_dead | step_failed" },
+            { "spread",           AFQueuedMode::Immediate, false, true,
+              "{\"distance\":\"[number[2..25]]\",\"mode\":\"[step|on|off|stop|reset]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_invalid_params | step_failed" },
+            { "spread_reset",     AFQueuedMode::Immediate, false, true,
+              "{}",
               "ok | step_failed" },
+            { "cc_mark",          AFQueuedMode::Immediate, false, true,
+              "{\"mark\":\"[star|circle|diamond|triangle|moon|square|cross|skull]\"}",
+              "ok | rejected_precondition_dead | rejected_precondition_group | rejected_invalid_params | step_failed" },
+            { "aoe",              AFQueuedMode::Immediate, false, true,
+              "{\"mode\":\"[on|off|toggle]\"}",
+              "ok | rejected_invalid_params | step_failed" },
+            { "auto_cc",          AFQueuedMode::Immediate, false, true,
+              "{\"mode\":\"[on|off|toggle]\"}",
+              "ok | rejected_invalid_params | step_failed" },
+            { "focus_fire",       AFQueuedMode::Immediate, false, true,
+              "{\"mode\":\"[on|off|toggle]\"}",
+              "ok | rejected_invalid_params | step_failed" },
+            { "kite",             AFQueuedMode::Immediate, false, true,
+              "{\"mode\":\"[on|off|toggle]\"}",
+              "ok | rejected_invalid_params | step_failed" },
             { "eat_drink",        AFQueuedMode::Immediate, true,  true,
               "{}",
-              "ok | rejected_precondition_combat | step_failed" },
+              "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed" },
+            { "food",             AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed" },
+            { "drink",            AFQueuedMode::Immediate, true,  true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed" },
+            { "rebuff",           AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_dead | rejected_precondition_combat | rejected_precondition_flying | step_failed" },
+            { "ready",            AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_group | step_failed" },
+            { "release",          AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_alive | step_failed" },
+            { "revive",           AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | rejected_precondition_alive | step_failed" },
             { "mount",            AFQueuedMode::Immediate, true,  true,
               "{}",
               "ok | rejected_precondition_combat | step_failed" },
@@ -442,6 +567,33 @@ namespace AzerothFriendActionRegistry
             { "ah_buy",           AFQueuedMode::Immediate, false, true,
               "{\"item\":\"string\",\"price\":\"[string]\"}",
               "ok | rejected_precondition_combat | step_failed" },
+            { "fish_start",       AFQueuedMode::Immediate, false, true,
+              "{\"duration_seconds\":\"[uint32[15..300]]\"}",
+              "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_water | step_failed" },
+            { "fish_status",      AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | step_failed" },
+            { "fish_cancel",      AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | step_failed" },
+            { "repair_errand",    AFQueuedMode::Immediate, false, true,
+              "{\"budget_copper\":\"[uint32]\"}",
+              "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_budget | step_failed" },
+            { "sell_junk_preview", AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | step_failed" },
+            { "sell_junk",        AFQueuedMode::Immediate, false, true,
+              "{\"token\":\"string\"}",
+              "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_invalid_token | step_failed" },
+            { "nearby_quests",    AFQueuedMode::Immediate, false, true,
+              "{\"radius\":\"[float[5..60]]\"}",
+              "ok | step_failed" },
+            { "accept_quest",     AFQueuedMode::Immediate, false, true,
+              "{\"id\":\"uint32>0\"}",
+              "ok | step_failed" },
+            { "accept_all_quests", AFQueuedMode::Immediate, false, true,
+              "{}",
+              "ok | step_failed" },
         };
         return specs;
     }
@@ -468,6 +620,32 @@ namespace AzerothFriendActionRegistry
         if (authority == "owner_command")
             return spec->allowOwnerCommand;
         return false;
+    }
+
+    std::string QueuedSqlInList(std::string const& authority)
+    {
+        std::ostringstream ss;
+        bool first = true;
+        for (QueuedActionSpec const& spec : QueuedCatalog())
+        {
+            if (spec.mode == AFQueuedMode::None)
+                continue;
+            bool include = false;
+            if (authority == "autonomous")
+                include = spec.allowAutonomous;
+            else if (authority == "owner_command")
+                include = spec.allowOwnerCommand;
+            else if (authority == "all")
+                include = spec.allowAutonomous || spec.allowOwnerCommand;
+            if (!include)
+                continue;
+
+            if (!first)
+                ss << ',';
+            first = false;
+            ss << '\'' << spec.name << '\'';
+        }
+        return first ? "'__none__'" : ss.str();
     }
 
     std::string EscapeJson(std::string const& input);

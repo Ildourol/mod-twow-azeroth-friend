@@ -253,31 +253,104 @@ class TacticsBlock:
         return text
 
 
+@dataclass
+class _TacticsEntry:
+    block: TacticsBlock
+    owner_guid: Optional[int] = None
+    control_revision: Optional[int] = None
+
+
 class TacticsStore:
     """Thread-safe in-memory store for validated TacticsBlock rules per bot."""
 
     def __init__(self, name_ok: Optional[Callable[[str], bool]] = None) -> None:
         self._lock = threading.Lock()
-        self._by_bot: Dict[int, TacticsBlock] = {}
+        self._by_bot: Dict[int, _TacticsEntry] = {}
         self._name_ok = name_ok
 
-    def set_tactics(self, bot_guid: int, raw: Optional[Dict[str, Any]]) -> TacticsBlock:
+    @staticmethod
+    def _matches_scope(
+        entry: _TacticsEntry,
+        owner_guid: Optional[int],
+        control_revision: Optional[int],
+    ) -> bool:
+        if entry.owner_guid is not None:
+            if owner_guid is None or int(owner_guid) <= 0 or int(owner_guid) != entry.owner_guid:
+                return False
+        if entry.control_revision is not None:
+            if control_revision is None or int(control_revision) != entry.control_revision:
+                return False
+        return True
+
+    def set_tactics(
+        self,
+        bot_guid: int,
+        raw: Optional[Dict[str, Any]],
+        *,
+        owner_guid: Optional[int] = None,
+        control_revision: Optional[int] = None,
+    ) -> TacticsBlock:
         block = TacticsBlock.from_dict(raw, name_ok=self._name_ok)
+        norm_owner = int(owner_guid) if owner_guid is not None and int(owner_guid) > 0 else None
+        norm_rev = int(control_revision) if control_revision is not None else None
         with self._lock:
             if block.is_empty():
                 self._by_bot.pop(int(bot_guid), None)
             else:
-                self._by_bot[int(bot_guid)] = block
+                self._by_bot[int(bot_guid)] = _TacticsEntry(
+                    block=block,
+                    owner_guid=norm_owner,
+                    control_revision=norm_rev,
+                )
         return block
 
-    def get_tactics(self, bot_guid: int) -> TacticsBlock:
+    def get_tactics(
+        self,
+        bot_guid: int,
+        *,
+        owner_guid: Optional[int] = None,
+        control_revision: Optional[int] = None,
+    ) -> TacticsBlock:
         with self._lock:
-            return self._by_bot.get(int(bot_guid), TacticsBlock())
+            entry = self._by_bot.get(int(bot_guid))
+            if entry is None:
+                return TacticsBlock()
+            if not self._matches_scope(entry, owner_guid, control_revision):
+                return TacticsBlock()
+            return entry.block
 
-    def clear_tactics(self, bot_guid: int) -> bool:
+    def get_tactics_context(
+        self,
+        bot_guid: int,
+        *,
+        owner_guid: Optional[int] = None,
+        control_revision: Optional[int] = None,
+        max_chars: int = 400,
+    ) -> str:
+        block = self.get_tactics(
+            bot_guid,
+            owner_guid=owner_guid,
+            control_revision=control_revision,
+        )
+        return block.format_context(max_chars=max_chars)
+
+    def clear_tactics(
+        self,
+        bot_guid: int,
+        *,
+        owner_guid: Optional[int] = None,
+        control_revision: Optional[int] = None,
+    ) -> bool:
         with self._lock:
+            entry = self._by_bot.get(int(bot_guid))
+            if entry is None:
+                return False
+            if (owner_guid is not None or control_revision is not None) and not self._matches_scope(
+                entry, owner_guid, control_revision
+            ):
+                return False
             return self._by_bot.pop(int(bot_guid), None) is not None
 
     def snapshot(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
-            return {str(k): v.to_dict() for k, v in self._by_bot.items()}
+            return {str(k): v.block.to_dict() for k, v in self._by_bot.items()}

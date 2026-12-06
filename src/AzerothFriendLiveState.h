@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -88,6 +89,14 @@ namespace AzerothFriend
         time_t at = 0;
     };
 
+    struct CompanionMemoryEntry
+    {
+        time_t timestamp = 0;
+        std::string kind;    // "talk", "command", "thought", "action"
+        std::string speaker;
+        std::string text;
+    };
+
     struct BridgeDiagnostics
     {
         uint32 contextTokens = 0;
@@ -144,6 +153,11 @@ namespace AzerothFriend
         void SetLastAction(uint32 botGuid, std::string const& text);
         bool GetLastAction(uint32 botGuid, BotActionSummary& out) const;
 
+        void AppendMemoryEntry(uint32 botGuid, std::string const& kind, std::string const& speaker, std::string const& text);
+        std::string GetMemorySummary(uint32 botGuid) const;
+        std::vector<CompanionMemoryEntry> GetMemoryEntries(uint32 botGuid, uint32 limit = 12) const;
+        void ClearMemoryLog(uint32 botGuid);
+
         TelemetryCounters GetTelemetry() const;
         BridgeDiagnostics GetDiagnostics() const;
         LiveStateStatus GetStatus() const;
@@ -156,6 +170,8 @@ namespace AzerothFriend
         mutable std::mutex _mutex;
         std::unordered_map<uint32, BotControlRecord> _botControl;
         std::unordered_map<uint32, BotActionSummary> _lastActions;
+        std::unordered_map<uint32, std::deque<CompanionMemoryEntry>> _memoryLogs;
+        std::unordered_map<uint32, std::string> _memorySummaries;
         std::vector<PendingPublish> _pending;
         TelemetryCounters _telemetry;
         BridgeDiagnostics _diagnostics;

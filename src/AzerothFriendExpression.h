@@ -26,4 +26,12 @@ public:
     void OnTextEmote(Player* player, uint32 textEmote, uint32 emoteNum, ObjectGuid guid) override;
 };
 
+class AzerothFriendEventScript : public PlayerScript
+{
+public:
+    AzerothFriendEventScript();
+    void OnCreatureKill(Player* killer, Creature* killed) override;
+    void OnLevelChanged(Player* player, uint8 oldLevel) override;
+};
+
 #endif // MOD_AZEROTH_FRIEND_EXPRESSION_H

@@ -3,8 +3,12 @@
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendPlayerbot.h"
+#if HAVE_TORTOISEBOTS
+#include "ai/playerbot/strategy/values/PositionValue.h"
+#endif
 #include "Movement/MotionMaster.h"
 #include "ObjectAccessor.h"
+#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <sstream>
@@ -16,6 +20,8 @@ namespace AzerothFriendAiControl
     {
         std::unordered_map<uint32, LeaseInfo> _leases;
         std::mutex _mutex;
+        std::unordered_map<uint32, time_t> _npcHolds;
+        std::mutex _npcHoldMutex;
 
         PlayerbotAI* GetVerifiedAi(Player* bot)
         {
@@ -25,8 +31,11 @@ namespace AzerothFriendAiControl
             PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
             if (!ai)
                 return nullptr;
+            Player* master = ai->GetLiveMaster();
+            if (!master)
+                master = ai->GetGroupMaster();
             std::string denyReason;
-            if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
+            if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, denyReason))
                 return nullptr;
             return ai;
 #else
@@ -62,66 +71,97 @@ namespace AzerothFriendAiControl
             return ss.str();
         }
 
-        void SuspendAutonomy(PlayerbotAI* ai, std::string const& strategyMode)
+        void SetStayPosition(PlayerbotAI* ai, Player* bot)
+        {
+            if (ai::AiObjectContext* ctx = ai->GetAiObjectContext())
+            {
+                if (auto* posVal = ctx->GetValue<ai::PositionMap&>("position"))
+                {
+                    ai::PositionMap& posMap = posVal->Get();
+                    posMap["stay"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                    posMap["return"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                    posMap["random"].Reset();
+                }
+            }
+        }
+
+        void SuspendAutonomy(PlayerbotAI* ai, Player* bot, std::string const& strategyMode)
         {
             if (!ai)
                 return;
 
             if (strategyMode == "clear")
             {
-                for (BotState state : { BotState::BOT_STATE_COMBAT, BotState::BOT_STATE_NON_COMBAT, BotState::BOT_STATE_DEAD })
-                    ai->ClearStrategies(state);
+                ai->ClearStrategies(BotState::BOT_STATE_ALL);
                 return;
             }
 
             if (strategyMode == "passive_stay")
             {
-                for (BotState state : { BotState::BOT_STATE_COMBAT, BotState::BOT_STATE_NON_COMBAT, BotState::BOT_STATE_DEAD })
-                    ai->ChangeStrategy("+passive,+stay", state);
+                ai->SetMovementStrategy("stay");
+                SetStayPosition(ai, bot);
+                ai->ChangeStrategy("+passive", BotState::BOT_STATE_ALL);
                 return;
             }
 
-            ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
             ai->ResetStrategies(true);
+            ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
+            ai->ChangeStrategy("-follow,-wander,-guard", BotState::BOT_STATE_REACTION);
         }
 
-        void ApplyLeaseMode(PlayerbotAI* ai, std::string const& mode)
+        void ApplyLeaseMode(PlayerbotAI* ai, Player* bot, std::string const& mode)
         {
             if (!ai)
                 return;
 
             if (mode == "combat" || mode == "grind")
             {
-                ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+follow,+grind,+loot,+gather,-stay", BotState::BOT_STATE_NON_COMBAT);
+                ai->SetMovementStrategy("follow");
+                ai->ChangeStrategy("+follow,+grind,+loot,+gather,-stay,-passive,-guard,-wander,-rpg,-travel,-emote", BotState::BOT_STATE_NON_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
                 return;
             }
 
             if (mode == "travel" || mode == "follow")
             {
-                ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+travel,+follow,-stay,-emote", BotState::BOT_STATE_NON_COMBAT);
+                ai->SetMovementStrategy("follow");
+                ai->ChangeStrategy("+travel,+follow,-stay,-passive,-guard,-wander,-emote,-grind,-loot,-gather,-rpg", BotState::BOT_STATE_NON_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
                 return;
             }
 
             if (mode == "idle" || mode == "stay" || mode == "hold")
             {
-                ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+stay,-follow", BotState::BOT_STATE_NON_COMBAT);
+                ai->SetMovementStrategy("stay");
+                SetStayPosition(ai, bot);
+                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive,-grind,-loot,-gather,-travel,-rpg,-emote", BotState::BOT_STATE_NON_COMBAT);
+                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive", BotState::BOT_STATE_COMBAT);
+                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive", BotState::BOT_STATE_REACTION);
+                if (bot && bot->GetMotionMaster())
+                {
+                    bot->GetMotionMaster()->Clear(false);
+                    bot->StopMoving();
+                }
                 return;
             }
 
             if (mode == "social" || mode == "rpg")
             {
-                ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+rpg,-grind", BotState::BOT_STATE_NON_COMBAT);
+                ai->SetMovementStrategy("follow");
+                ai->ChangeStrategy("+rpg,+emote,+follow,-grind,-loot,-gather,-travel,-stay,-passive,-guard,-wander", BotState::BOT_STATE_NON_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
+                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
                 return;
             }
 
+            if (mode == "automatic" || mode == "auto")
+                return;
+
             if (mode == "guard")
             {
-                ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+guard", BotState::BOT_STATE_NON_COMBAT);
+                ai->SetMovementStrategy("guard");
                 return;
             }
 
@@ -131,7 +171,7 @@ namespace AzerothFriendAiControl
                 return;
             }
 
-            SuspendAutonomy(ai, sAzerothFriendConfig->leaseStrategyMode);
+            SuspendAutonomy(ai, bot, sAzerothFriendConfig->leaseStrategyMode);
         }
 #endif
     }
@@ -183,13 +223,14 @@ namespace AzerothFriendAiControl
         lease.nonCombat = CopyStrategies(ai, BotState::BOT_STATE_NON_COMBAT);
         lease.combat = CopyStrategies(ai, BotState::BOT_STATE_COMBAT);
         lease.dead = CopyStrategies(ai, BotState::BOT_STATE_DEAD);
+        lease.reaction = CopyStrategies(ai, BotState::BOT_STATE_REACTION);
 
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _leases[botGuid] = lease;
         }
 
-        SuspendAutonomy(ai, sAzerothFriendConfig->leaseStrategyMode);
+        SuspendAutonomy(ai, bot, sAzerothFriendConfig->leaseStrategyMode);
 
         if (bot->GetMotionMaster())
         {
@@ -211,6 +252,43 @@ namespace AzerothFriendAiControl
 #endif
     }
 
+    bool NormalizeOwnerActionMode(std::string const& rawMode, std::string& outCanonicalMode)
+    {
+        size_t start = 0;
+        size_t end = rawMode.size();
+        while (start < end && std::isspace(static_cast<unsigned char>(rawMode[start])))
+            ++start;
+        while (end > start && std::isspace(static_cast<unsigned char>(rawMode[end - 1])))
+            --end;
+
+        std::string normalized;
+        normalized.reserve(end - start);
+        for (size_t i = start; i < end; ++i)
+            normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(rawMode[i]))));
+
+        if (normalized == "auto")
+            normalized = "automatic";
+
+        if (normalized != "combat" &&
+            normalized != "travel" &&
+            normalized != "idle" &&
+            normalized != "social" &&
+            normalized != "automatic")
+        {
+            outCanonicalMode.clear();
+            return false;
+        }
+
+        outCanonicalMode = std::move(normalized);
+        return true;
+    }
+
+    bool IsSupportedOwnerActionMode(std::string const& mode)
+    {
+        std::string canonical;
+        return NormalizeOwnerActionMode(mode, canonical);
+    }
+
     bool ApplyMode(Player* bot, std::string const& mode, std::string* reason)
     {
         if (!bot)
@@ -223,18 +301,43 @@ namespace AzerothFriendAiControl
         if (!Acquire(bot, sAzerothFriendConfig->leaseRefreshSeconds, reason))
             return false;
 
+        std::string effectiveMode = mode;
+        std::string canonicalMode;
+        if (NormalizeOwnerActionMode(mode, canonicalMode))
+            effectiveMode = canonicalMode;
+
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
         {
             std::lock_guard<std::mutex> lock(_mutex);
             auto it = _leases.find(botGuid);
             if (it != _leases.end())
-                it->second.mode = mode;
+                it->second.mode = effectiveMode;
         }
 
 #if HAVE_TORTOISEBOTS
-        ApplyLeaseMode(GetVerifiedAi(bot), mode);
+        ApplyLeaseMode(GetVerifiedAi(bot), bot, effectiveMode);
 #endif
         return true;
+    }
+
+    bool ApplyOwnerMode(Player* bot, std::string const& mode)
+    {
+#if HAVE_TORTOISEBOTS
+        std::string canonicalMode;
+        if (!NormalizeOwnerActionMode(mode, canonicalMode))
+            return false;
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!ai)
+            return false;
+        ClearNpcHold(bot, "set_action_mode");
+        Release(bot, "owner changed action mode", false);
+        ApplyLeaseMode(ai, bot, canonicalMode);
+        return true;
+#else
+        (void)bot;
+        (void)mode;
+        return false;
+#endif
     }
 
     void Release(Player* bot, std::string const& reason, bool retainStrategies)
@@ -255,16 +358,26 @@ namespace AzerothFriendAiControl
         }
 
 #if HAVE_TORTOISEBOTS
-        PlayerbotAI* ai = GetVerifiedAi(bot);
+        PlayerbotAI* ai = bot->IsInWorld() ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
         if (ai && lease.leased)
         {
             bool const isModeHandoff = retainStrategies;
             if (!isModeHandoff)
             {
-                BotState const states[3] = { BotState::BOT_STATE_COMBAT, BotState::BOT_STATE_NON_COMBAT, BotState::BOT_STATE_DEAD };
-                std::vector<std::string> const* snapshots[3] = { &lease.combat, &lease.nonCombat, &lease.dead };
+                BotState const states[4] = {
+                    BotState::BOT_STATE_COMBAT,
+                    BotState::BOT_STATE_NON_COMBAT,
+                    BotState::BOT_STATE_DEAD,
+                    BotState::BOT_STATE_REACTION
+                };
+                std::vector<std::string> const* snapshots[4] = {
+                    &lease.combat,
+                    &lease.nonCombat,
+                    &lease.dead,
+                    &lease.reaction
+                };
 
-                for (size_t i = 0; i < 3; ++i)
+                for (size_t i = 0; i < 4; ++i)
                 {
                     ai->ClearStrategies(states[i]);
                     std::string const spec = JoinStrategies(*snapshots[i]);
@@ -406,13 +519,22 @@ namespace AzerothFriendAiControl
                     return true;
 
                 if (master->IsMounted())
+                {
+                    ClearNpcHold(bot, "owner_mounted");
                     return false;
+                }
 
                 if (master->GetMap() != bot->GetMap())
+                {
+                    ClearNpcHold(bot, "owner_map_changed");
                     return false;
+                }
 
                 if (bot->GetDistance(master) > maxDistance)
+                {
+                    ClearNpcHold(bot, "owner_tether_exceeded");
                     return false;
+                }
             }
         }
 #else
@@ -523,6 +645,94 @@ namespace AzerothFriendAiControl
         }
     }
 
+    bool AcquireNpcHold(Player* bot, uint32 durationSeconds)
+    {
+        if (!bot || !bot->IsInWorld())
+            return false;
+
+        uint32 const effectiveDuration = durationSeconds > 0 ? durationSeconds : sAzerothFriendConfig->npcInteractHoldSeconds;
+        if (effectiveDuration == 0)
+            return false;
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        time_t const expires = time(nullptr) + static_cast<time_t>(effectiveDuration);
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            _npcHolds[botGuid] = expires;
+        }
+
+#if HAVE_TORTOISEBOTS
+        if (PlayerbotAI* ai = GetVerifiedAi(bot))
+        {
+            ai->SetMovementStrategy("stay");
+            SetStayPosition(ai, bot);
+            ai->ChangeStrategy("+stay,-follow,-wander,-guard", BotState::BOT_STATE_NON_COMBAT);
+            ai->ChangeStrategy("+stay,-follow,-wander,-guard", BotState::BOT_STATE_REACTION);
+        }
+#endif
+        if (sAzerothFriendConfig->debug)
+        {
+            AF_LOG_DEBUG("[AzerothFriend] NPC dwell hold acquired for {} ({}s)", bot->GetName(), effectiveDuration);
+        }
+        return true;
+    }
+
+    bool HasActiveNpcHold(uint32 botGuid)
+    {
+        if (!botGuid)
+            return false;
+        time_t const now = time(nullptr);
+        std::lock_guard<std::mutex> lock(_npcHoldMutex);
+        auto it = _npcHolds.find(botGuid);
+        if (it == _npcHolds.end())
+            return false;
+        if (now >= it->second)
+        {
+            _npcHolds.erase(it);
+            return false;
+        }
+        return true;
+    }
+
+    void ClearNpcHold(Player* bot, std::string const& reason)
+    {
+        if (!bot)
+            return;
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        bool existed = false;
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            existed = (_npcHolds.erase(botGuid) > 0);
+        }
+        if (!existed)
+            return;
+
+#if HAVE_TORTOISEBOTS
+        if (bot->IsInWorld())
+        {
+            if (PlayerbotAI* ai = GetVerifiedAi(bot))
+            {
+                ai->ChangeStrategy("-stay", BotState::BOT_STATE_NON_COMBAT);
+                ai->ChangeStrategy("-stay", BotState::BOT_STATE_REACTION);
+            }
+        }
+#endif
+        if (sAzerothFriendConfig->debug)
+        {
+            AF_LOG_DEBUG("[AzerothFriend] NPC dwell hold cleared for {} ({})",
+                         bot->GetName(), reason.empty() ? "cleared" : reason);
+        }
+    }
+
+    void ClearNpcHoldGuid(uint32 botGuid)
+    {
+        if (!botGuid)
+            return;
+        std::lock_guard<std::mutex> lock(_npcHoldMutex);
+        _npcHolds.erase(botGuid);
+    }
+
     void ReleaseAll()
     {
         std::vector<uint32> guids;
@@ -539,7 +749,13 @@ namespace AzerothFriendAiControl
                 Release(bot, "module shutdown");
         }
 
-        std::lock_guard<std::mutex> lock(_mutex);
-        _leases.clear();
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _leases.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            _npcHolds.clear();
+        }
     }
 }

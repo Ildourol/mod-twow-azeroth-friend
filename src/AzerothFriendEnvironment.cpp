@@ -5,19 +5,27 @@
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendInspector.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendNativeProvider.h"
+#include "AzerothFriendNavHops.h"
+#include "AzerothFriendPostureSelector.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendSnapshotMemory.h"
 #include "Database/DBCStores.h"
 #include "Database/DatabaseEnv.h"
+#include "WorldSession.h"
 #include "Group/Group.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Objects/Bag.h"
 #include "Objects/Creature.h"
 #include "Objects/GameObject.h"
+#include "Objects/Item.h"
 #include "Objects/Player.h"
 #include "Spells/Spell.h"
 #include "World.h"
@@ -479,20 +487,23 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJson(Player* bot) const
        << "\"crowd_count\":" << candidates.size() << ","
        << "\"nearby\":" << RenderNearbyJson(candidates, sAzerothFriendConfig->maxVisibleEntities) << ",";
 
-    ss << "\"active_quests\":[";
-    bool firstQuest = true;
-    for (auto const& pair : bot->getQuestStatusMap())
+    ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, 6);
+    if (sAFLiveState)
     {
-        uint32 const questId = pair.first;
-        QuestStatus const status = pair.second.m_status;
-        if (pair.second.m_rewarded || (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE))
-            continue;
-        if (!firstQuest)
-            ss << ",";
-        ss << "{\"id\":" << questId << ",\"complete\":" << (status == QUEST_STATUS_COMPLETE ? "true" : "false") << "}";
-        firstQuest = false;
+        AzerothFriend::BotControlRecord control;
+        if (sAFLiveState->GetBotControl(bot->GetObjectGuid().GetCounter(), control) &&
+            control.enabled && control.masterGuid != 0)
+        {
+            std::string const navJson = AzerothFriendNavHops::BuildPlannerNavJson(
+                bot->GetObjectGuid().GetCounter(),
+                control.controlRevision,
+                bot->GetMapId(),
+                bot->GetMap()->GetInstanceId());
+            if (!navJson.empty() && navJson != "{}")
+                ss << ",\"nav\":" << navJson;
+        }
     }
-    ss << "]}";
+    ss << "}";
     return ss.str();
 }
 
@@ -553,8 +564,13 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
     sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Surroundings, BuildSurroundingsJson(bot));
     sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Owner, BuildOwnerJson(bot));
 
+    auto const postureState = haveControl
+        ? sAFPostureSelector->GetCurrentDisplayState(botGuid, control.actionMode)
+        : AzerothFriend::PostureDecision{};
     bool const controlChanged = haveControl &&
-        (state.lastPublishedRevision != revision || now - state.lastControlPublishTime >= 10);
+        (state.lastPublishedRevision != revision || now - state.lastControlPublishTime >= 10 ||
+         postureState.effectiveMode != state.lastPublishedEffectiveMode ||
+         postureState.modeReason != state.lastPublishedModeReason);
     if (haveControl && (fullRefresh || controlChanged || state.lastControlPublishTime == 0))
     {
         std::ostringstream controlJson;
@@ -562,16 +578,16 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
                     << "\"control_revision\":" << control.controlRevision << ","
                     << "\"bridge_enabled\":" << (control.bridgeEnabled ? "true" : "false") << ","
                     << "\"autonomy_enabled\":" << (control.autonomyEnabled ? "true" : "false") << ","
-                    << "\"goal_status\":" << DoubleQuote(control.goalStatus) << ","
-                    << "\"current_goal\":" << DoubleQuote(control.currentGoal) << ","
-                    << "\"long_term_goal\":" << DoubleQuote(control.longTermGoal) << ","
-                    << "\"goal_progress\":" << DoubleQuote(control.goalProgress) << ","
-                    << "\"goal_result\":" << DoubleQuote(control.goalResult) << ","
-                    << "\"action_mode\":" << DoubleQuote(control.actionMode.empty() ? "travel" : control.actionMode) << ","
+                    << "\"memory_summary\":" << DoubleQuote(sAFLiveState->GetMemorySummary(botGuid)) << ","
+                    << "\"action_mode\":" << DoubleQuote(postureState.configuredMode) << ","
+                    << "\"effective_mode\":" << DoubleQuote(postureState.effectiveMode) << ","
+                    << "\"mode_reason\":" << DoubleQuote(postureState.modeReason) << ","
                     << "\"mode\":" << DoubleQuote(control.mode)
                     << "}";
         sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Control, controlJson.str());
         state.lastPublishedRevision = revision;
+        state.lastPublishedEffectiveMode = postureState.effectiveMode;
+        state.lastPublishedModeReason = postureState.modeReason;
         state.lastControlPublishTime = now;
     }
 
@@ -610,14 +626,14 @@ std::string DoubleQuoteJson(std::string const& s)
 
 std::string BuildFriendGoalJson(Player* bot, AzerothFriend::BotControlRecord const& control)
 {
+    uint32 const botGuid = bot ? bot->GetObjectGuid().GetCounter() : 0;
+    std::string const memorySummary = sAFLiveState ? sAFLiveState->GetMemorySummary(botGuid) : "";
     std::ostringstream data;
     data << "{\"bot\":" << DoubleQuoteJson(bot->GetName())
          << ",\"enabled\":" << (control.autonomyEnabled ? "true" : "false")
+         << ",\"autonomy_enabled\":" << (control.autonomyEnabled ? "true" : "false")
          << ",\"status\":" << DoubleQuoteJson(control.goalStatus)
-         << ",\"goal\":" << DoubleQuoteJson(control.currentGoal)
-         << ",\"progress\":" << DoubleQuoteJson(control.goalProgress)
-         << ",\"result\":" << DoubleQuoteJson(control.goalResult)
-         << ",\"long_goal\":" << DoubleQuoteJson(control.longTermGoal)
+         << ",\"memory_summary\":" << DoubleQuoteJson(memorySummary)
          << ",\"suggested_actions\":" << DoubleQuoteJson(control.suggestedActions)
          << ",\"action_summary\":" << DoubleQuoteJson(control.actionSummary)
          << "}";
@@ -642,6 +658,141 @@ void AzerothFriendEnvironment::BroadcastGoalTelemetry(Player* bot, Player* targe
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_GOAL", BuildFriendGoalJson(bot, control), targetPlayer);
 }
 
+void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* owner, std::string const& scope)
+{
+    std::string reason;
+    if (!AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, reason))
+        return;
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+    uint32 const ownerGuid = owner->GetObjectGuid().GetCounter();
+    AzerothFriend::BotControlRecord control;
+    if (!sAFLiveState->GetBotControl(botGuid, control) || control.masterGuid != ownerGuid)
+    {
+        control = AzerothFriend::BotControlRecord{};
+        control.botGuid = botGuid;
+        control.botName = bot->GetName();
+        control.masterGuid = ownerGuid;
+        control.enabled = true;
+    }
+
+    uint32 activeQuestId = 0;
+    bool activeQuestComplete = false;
+    for (auto const& pair : bot->getQuestStatusMap())
+    {
+        if (pair.second.m_rewarded)
+            continue;
+        if (pair.second.m_status == QUEST_STATUS_COMPLETE)
+        {
+            activeQuestId = pair.first;
+            activeQuestComplete = true;
+            break;
+        }
+        if (pair.second.m_status == QUEST_STATUS_INCOMPLETE && activeQuestId == 0)
+            activeQuestId = pair.first;
+    }
+
+    AreaEntry const* zoneEntry = AreaEntry::GetById(bot->GetZoneId());
+    std::string const zoneName = (zoneEntry && zoneEntry->Name) ? zoneEntry->Name : "";
+
+    std::string suggestedAction;
+    std::string shortGoal;
+    if (!bot->IsAlive())
+    {
+        suggestedAction = "release";
+        shortGoal = "Recover and return to body";
+    }
+    else if (bot->IsInCombat())
+    {
+        suggestedAction = "attack";
+        shortGoal = "Defeat current hostile target";
+    }
+    else if (bot->GetHealth() * 2u < bot->GetMaxHealth())
+    {
+        suggestedAction = "eat_drink";
+        shortGoal = "Recover health and mana before continuing";
+    }
+    else if (sAFPostureSelector->GetCurrentDisplayState(botGuid, control.actionMode).effectiveMode == "idle")
+    {
+        suggestedAction = "follow";
+        shortGoal = "Rejoin owner and resume formation";
+    }
+    else if (activeQuestId != 0)
+    {
+        suggestedAction = "quest_do " + std::to_string(activeQuestId);
+        shortGoal = (activeQuestComplete ? "Turn in completed quest #" : "Progress quest #") + std::to_string(activeQuestId);
+    }
+    else
+    {
+        suggestedAction = "follow";
+        shortGoal = "Escort owner and clear nearby threats";
+    }
+
+    std::string const longGoal = activeQuestId != 0
+        ? ("Complete active quests" + (zoneName.empty() ? std::string() : (" in " + zoneName)))
+        : ("Adventure and level up with " + std::string(owner->GetName()) + (zoneName.empty() ? std::string() : (" in " + zoneName)));
+
+    if (scope == "short" || scope == "both")
+    {
+        control.currentGoal = shortGoal;
+        control.goalStatus = "active";
+    }
+    if (scope == "long" || scope == "both")
+        control.longTermGoal = longGoal;
+    if (scope == "actions" || scope == "both")
+        control.suggestedActions = suggestedAction;
+
+    control.actionSummary.clear();
+    if (scope == "both" || scope == "short")
+        control.actionSummary = "Short term: " + control.currentGoal;
+    if (scope == "both" || scope == "long")
+    {
+        if (!control.actionSummary.empty())
+            control.actionSummary += "\n";
+        control.actionSummary += "Long term: " + control.longTermGoal;
+    }
+    if (scope == "actions")
+        control.actionSummary = "Action: " + suggestedAction + " (" + shortGoal + ")";
+
+    if (control.botGuid)
+    {
+        if (scope == "short" || scope == "long" || scope == "both")
+        {
+            std::string const shortEsc = AzerothFriendShared::EscapeSqlString(control.currentGoal);
+            std::string const longEsc = AzerothFriendShared::EscapeSqlString(control.longTermGoal);
+            std::string const statusEsc = AzerothFriendShared::EscapeSqlString(control.goalStatus.empty() ? "active" : control.goalStatus);
+            ++control.controlRevision;
+            CharacterDatabase.PExecute(
+                "UPDATE azeroth_friend_bots SET current_goal='%s', long_term_goal='%s', goal_status='%s', "
+                "control_revision=%u WHERE bot_guid=%u AND master_guid=%u",
+                shortEsc.c_str(), longEsc.c_str(), statusEsc.c_str(),
+                control.controlRevision, control.botGuid, control.masterGuid);
+        }
+        std::string const actions = AzerothFriendShared::EscapeSqlString(control.suggestedActions);
+        std::string const summary = AzerothFriendShared::EscapeSqlString(control.actionSummary);
+        CharacterDatabase.PExecute(
+            "INSERT INTO azeroth_friend_suggestion_result "
+            "(bot_guid,owner_guid,control_revision,suggested_actions,action_summary) "
+            "SELECT bot_guid,master_guid,control_revision,'%s','%s' FROM azeroth_friend_bots "
+            "WHERE bot_guid=%u AND master_guid=%u AND control_revision=%u "
+            "ON DUPLICATE KEY UPDATE owner_guid=VALUES(owner_guid),control_revision=VALUES(control_revision),"
+            "suggested_actions=VALUES(suggested_actions),action_summary=VALUES(action_summary)",
+            actions.c_str(), summary.c_str(), control.botGuid, control.masterGuid, control.controlRevision);
+        sAFLiveState->UpsertBotControl(control);
+    }
+    AzerothFriendShared::SendTelemetry(bot, "FRIEND_GOAL", BuildFriendGoalJson(bot, control), owner);
+    if (WorldSession* session = owner->GetSession())
+    {
+        if (!session->IsHeadless() && session->HasNetworkTransport())
+            session->SendNotification("%s", (control.actionSummary.empty() ? suggestedAction : control.actionSummary).c_str());
+    }
+}
+
+void AzerothFriendEnvironment::ClearBot(uint32 botGuid)
+{
+    _botStates.erase(botGuid);
+}
+
 void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifiedOwner)
 {
     if (!bot || !bot->IsInWorld() || !sAzerothFriendConfig->enable)
@@ -655,6 +806,9 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
         AzerothFriend::BotControlRecord control;
         if (sAFLiveState->GetBotControl(botGuid, control))
         {
+            sAFPostureSelector->EvaluateAndApplyWorldTick(bot, verifiedOwner, control, sWorld.GetGameTime());
+            if (control.enabled && control.autonomyEnabled && control.masterGuid == verifiedOwner->GetObjectGuid().GetCounter())
+                AzerothFriendNavHops::RefreshForBot(bot, verifiedOwner, control.controlRevision);
             uint32 const ownerGuid = verifiedOwner->GetObjectGuid().GetCounter();
             if (!state.hasPublishedGoal ||
                 state.lastGoalControlRevision != control.controlRevision ||
@@ -664,6 +818,84 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                 state.lastGoalControlRevision = control.controlRevision;
                 state.lastGoalOwnerGuid = ownerGuid;
                 BroadcastGoalTelemetry(bot, verifiedOwner);
+            }
+        }
+
+        if (WorldSession* ownerSession = verifiedOwner->GetSession())
+        {
+            if (!ownerSession->IsHeadless() && ownerSession->HasNetworkTransport())
+            {
+                time_t const notifyNow = time(nullptr);
+                if (notifyNow - state.lastMaintenanceCheckTime >= 5)
+                {
+                    state.lastMaintenanceCheckTime = notifyNow;
+
+                    for (auto const& qPair : bot->getQuestStatusMap())
+                    {
+                        uint32 const questId = qPair.first;
+                        bool const isComplete = !qPair.second.m_rewarded &&
+                                                qPair.second.m_status == QUEST_STATUS_COMPLETE;
+                        if (!state.seededCompletedQuests)
+                        {
+                            if (isComplete)
+                                state.notifiedCompletedQuests.insert(questId);
+                            continue;
+                        }
+                        if (isComplete)
+                        {
+                            if (state.notifiedCompletedQuests.insert(questId).second)
+                            {
+                                Quest const* q = sObjectMgr.GetQuestTemplate(questId);
+                                std::string const title = q ? q->GetTitle() : ("Quest #" + std::to_string(questId));
+                                ownerSession->SendNotification("%s completed objectives for: %s",
+                                                               bot->GetName(), title.c_str());
+                            }
+                        }
+                        else
+                        {
+                            state.notifiedCompletedQuests.erase(questId);
+                        }
+                    }
+                    state.seededCompletedQuests = true;
+
+                    uint8 lowestDur = 100;
+                    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                    {
+                        Item* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+                        if (!eq)
+                            continue;
+                        uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+                        if (maxDur == 0)
+                            continue;
+                        uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
+                        uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
+                        lowestDur = std::min(lowestDur, pct);
+                    }
+                    if (lowestDur <= 20 && notifyNow - state.lastLowDurabilityNotifyTime >= 180)
+                    {
+                        state.lastLowDurabilityNotifyTime = notifyNow;
+                        ownerSession->SendNotification("%s: gear durability is critically low (%u%%).",
+                                                       bot->GetName(), uint32(lowestDur));
+                    }
+
+                    uint32 freeSlots = 0;
+                    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+                    {
+                        if (!bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+                            ++freeSlots;
+                    }
+                    for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+                    {
+                        Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+                        if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                            freeSlots += bag->GetFreeSlots();
+                    }
+                    if (freeSlots == 0 && notifyNow - state.lastFullBagsNotifyTime >= 180)
+                    {
+                        state.lastFullBagsNotifyTime = notifyNow;
+                        ownerSession->SendNotification("%s: bags are full (0 free slots).", bot->GetName());
+                    }
+                }
             }
         }
     }
@@ -816,6 +1048,15 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();
 
+    std::string configuredMode = "travel";
+    {
+        AzerothFriend::BotControlRecord ctrl;
+        if (sAFLiveState && sAFLiveState->GetBotControl(botGuid, ctrl) && !ctrl.actionMode.empty())
+            configuredMode = ctrl.actionMode;
+    }
+    AzerothFriend::PostureDecision const postureState =
+        sAFPostureSelector->GetCurrentDisplayState(botGuid, configuredMode);
+
     std::ostringstream statePayload;
     statePayload << "Name: " << bot->GetName()
                  << "|Guid: " << botGuid
@@ -830,12 +1071,9 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
                  << "|Spellbook: " << uint32(bot->GetSpellMap().size()) << " known"
                  << "|Combat: " << (inCombat ? "IN COMBAT" : "NOT IN COMBAT")
                  << "|Target: " << (targetName.empty() ? "None" : targetName)
-                 << "|ActionMode: " << ([&]() -> std::string {
-                        AzerothFriend::BotControlRecord ctrl;
-                        if (sAFLiveState->GetBotControl(botGuid, ctrl) && !ctrl.actionMode.empty())
-                            return ctrl.actionMode;
-                        return "travel";
-                    })();
+                 << "|ActionMode: " << postureState.configuredMode
+                 << "|EffectiveMode: " << postureState.effectiveMode
+                 << "|ModeReason: " << postureState.modeReason;
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_STATE", statePayload.str(), targetPlayer);
 
     bool const isResting = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING);
@@ -880,10 +1118,28 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
 
     AzerothFriend::TelemetryCounters const counters = sAFLiveState->GetTelemetry();
     bool const isClaimed = AzerothFriendBotController::IsBotClaimed(bot);
+    std::string const& actMode = postureState.effectiveMode;
+
+    std::string mindset = "IDLE";
+    if (!bot->IsAlive())
+        mindset = "DEAD";
+    else if (inCombat)
+        mindset = "COMBAT";
+    else if (postureState.modeReason == "low_resources_recover" ||
+             postureState.modeReason == "recovery_hysteresis")
+        mindset = "RESTING";
+    else if (actMode == "social")
+        mindset = "SOCIAL";
+    else if (actMode == "travel" || actMode == "combat")
+        mindset = "FOLLOWING";
+    else if (actMode == "idle")
+        mindset = "IDLE";
+
     std::ostringstream mindsetPayload;
     mindsetPayload << "Bot: " << bot->GetName()
+                   << "|Mindset: " << mindset
                    << "|Claimed: " << (isClaimed ? "CLAIMED" : "RELEASED")
-                   << "|Bridge: " << (isClaimed ? "DISCONNECTED" : "CONNECTED")
+                   << "|Bridge: " << (!isClaimed && sAFLiveState->GetStatus().bridgeAuthorized ? "CONNECTED" : "DISCONNECTED")
                    << "|CommitmentWindow: " << sAzerothFriendConfig->mindsetCommitmentSeconds << "s"
                    << "|TokensSaved: " << counters.tokensSaved
                    << "|CoProcessed: " << counters.coProcessed
@@ -923,8 +1179,31 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
         AzerothFriendShared::SendTelemetry(bot, "FRIEND_GOAL", BuildFriendGoalJson(bot, control), targetPlayer);
 
     AzerothFriend::BotActionSummary lastAction;
-    if (sAFLiveState->GetLastAction(botGuid, lastAction) && !lastAction.text.empty())
+    bool const hasLastAction = sAFLiveState->GetLastAction(botGuid, lastAction) && !lastAction.text.empty();
+    if (hasLastAction)
         AzerothFriendShared::SendTelemetry(bot, "FRIEND_HISTORY", lastAction.text, targetPlayer);
+
+    std::string liveActionStatus = "READY";
+    if (!bot->IsAlive())
+        liveActionStatus = "DEAD";
+    else if (inCombat)
+        liveActionStatus = "IN COMBAT";
+    else if (bot->IsNonMeleeSpellCasted(false))
+        liveActionStatus = "CASTING";
+    else if (bot->IsMoving())
+        liveActionStatus = "MOVING";
+    else if (isResting)
+        liveActionStatus = "RESTING";
+    else if (actMode == "idle")
+        liveActionStatus = "IDLE";
+
+    std::string const activeActionText = hasLastAction
+        ? lastAction.text
+        : (inCombat ? "combat" : (actMode == "idle" ? "stay" : actMode));
+    std::ostringstream actionsPayload;
+    actionsPayload << "Active: " << activeActionText
+                   << "|Status: " << liveActionStatus;
+    AzerothFriendShared::SendTelemetry(bot, "FRIEND_ACTIONS", actionsPayload.str(), targetPlayer);
 
     std::ostringstream players;
     for (auto const& entry : sObjectAccessor.GetPlayers())
@@ -953,6 +1232,11 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     else if (status.bridgeConnected)
         transport = "HANDSHAKE";
 
+    auto* native = sAFNativeProvider;
+    bool const nativeRunning = native ? native->IsRunning() : false;
+    auto const nativeDiag = native ? native->GetDiagnostics()
+                                   : AzerothFriend::NativeProviderService::Diagnostics{};
+
     std::ostringstream diagPayload;
     diagPayload << "Bot: " << bot->GetName()
                 << "|Transport: " << transport
@@ -963,8 +1247,19 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
                 << "|ContextCeiling: " << sAzerothFriendConfig->contextMaxInputTokens
                 << "|RamBytes: " << diagnostics.cacheBytes
                 << "|RamCachedBots: " << diagnostics.cacheBots
-                << "|RolloutStage: " << sAzerothFriendConfig->rolloutStage;
+                << "|RolloutStage: " << sAzerothFriendConfig->rolloutStage
+                << "|NativeRunning: " << (nativeRunning ? "1" : "0")
+                << "|NativeEligible: " << nativeDiag.eligibleBots
+                << "|NativeScheduled: " << nativeDiag.requestsScheduled
+                << "|NativeValid: " << nativeDiag.validResponses
+                << "|NativeFailed: " << nativeDiag.failedResponses;
     if (!diagnostics.lastDiagnostic.empty())
         diagPayload << "|Diagnostic: " << diagnostics.lastDiagnostic;
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_DIAG", diagPayload.str(), targetPlayer);
+
+    if (targetPlayer)
+    {
+        std::string diagDeny;
+        AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, targetPlayer, diagDeny);
+    }
 }

@@ -200,11 +200,11 @@ class DatabaseManager:
             return cur.fetchall()
 
     def fetch_verified_outcomes(self, bot_guid: int, limit: int = 10) -> List[Dict[str, Any]]:
-        """Newly completed action results, used for reconciliation and summaries."""
+        """Recent terminal action results for reconciliation and summaries."""
         with self.get_connection() as conn, conn.cursor(dictionary=True) as cur:
             cur.execute(
                 "SELECT " + ACTION_OUTCOME_COLUMNS + " FROM azeroth_friend_actions "
-                "WHERE bot_guid = %s AND status IN ('completed','failed') "
+                "WHERE bot_guid = %s AND status IN ('completed','failed','interrupted') "
                 "ORDER BY id DESC LIMIT %s",
                 (bot_guid, int(limit)),
             )

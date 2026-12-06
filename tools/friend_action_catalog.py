@@ -15,16 +15,25 @@ from typing import Any, Dict, List, Optional, Tuple
 CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     # ------------------------------------------------------------------ movement
     "move_to": ("movement", "x,y,z,[range]", "Walk to exact world coordinates.", False),
+    "move_hop": ("movement", "nav_epoch,candidate_id", "Walk to an engine-validated navigation candidate by opaque ID and epoch.", False),
     "go_to": ("movement", "guid|name,[range]", "Walk to an entity from the surroundings list.", False),
     "follow": ("movement", "", "Follow the master with full pathfinding.", False),
     "stay": ("movement", "", "Halt and hold position.", False),
     "stop": ("movement", "", "Alias of stay.", False),
+    "come": ("movement", "", "Move to master's current position and hold.", False),
+    "guard": ("movement", "", "Guard current position and engage nearby enemies.", False),
+    "free": ("movement", "", "Leave guard or stay post and move freely.", False),
+    "formation": ("movement", "formation", "Set party/bot formation (near, queue, chaos, circle, line, shield, arrow, melee, far, default).", False),
+    "stance": ("combat", "stance", "Set combat positioning stance (near, tank, turnback, behind).", False),
     "mount": ("movement", "", "Mount up when possible.", False),
     "dismount": ("movement", "", "Dismount.", False),
     "flee": ("movement", "", "Flee from the current attacker.", False),
     "runaway": ("movement", "", "Kite mob away from danger.", False),
-    "grind": ("movement", "", "Hunt nearby hostile mobs autonomously.", False),
-    "grind_nearby": ("movement", "[radius]", "Hunt nearby hostile mobs and roam proximate paths within radius.", False),
+    "grind": ("movement", "[duration_seconds]", "Start a bounded owner-directed hunt.", False),
+    "grind_nearby": ("movement", "[radius]", "Start a bounded owner-directed hunt within a radius.", False),
+    "hunt_start": ("movement", "[duration_seconds,radius,max_kills]", "Start a bounded owner-directed hunt.", False),
+    "hunt_status": ("movement", "", "Show the companion's hunt status.", False),
+    "hunt_cancel": ("movement", "", "Cancel the companion's hunt.", False),
     "roam_nearby": ("movement", "[radius]", "Roam proximate paths around master exploring for mobs.", False),
     "wander": ("movement", "", "Random idle roam around the current spot.", False),
     "travel_to": ("movement", "destination", "Use playerbots travel to a named destination.", False),
@@ -34,12 +43,23 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "disperse_disable": ("movement", "", "Reset disperse distance to default.", False),
 
     # -------------------------------------------------------------------- combat
-    "attack": ("combat", "guid|name|master_target", "Engage a target.", False),
+    "attack": ("combat", "[guid],[master_target]", "Engage a target: sets the target, switches to combat and assists.", False),
     "attack_my_target": ("combat", "", "Overrides current actions and attacks master's target immediately.", False),
-    "assist": ("combat", "[role]", "Combat assist: dps|tank|aoe.", False),
-    "aoe": ("combat", "", "Area damage assist.", False),
-    "pull": ("combat", "", "Pull the current target.", False),
-    "pull_back": ("combat", "", "Tank pulls mob with ranged skill and returns to starting point.", False),
+    "stop_combat": ("combat", "", "Stop combat, clear targets, and reset AI state.", False),
+    "interrupt": ("combat", "[guid]", "Interrupt a casting enemy target with a ready class interrupt.", False),
+    "assist": ("combat", "[role]", "Combat assist: role = dps|tank|aoe (default from bot spec).", False),
+    "aoe": ("combat", "[mode]", "Set or toggle AoE combat spells (on, off, toggle).", False),
+    "auto_cc": ("combat", "[mode]", "Set or toggle smart auto-CC (on, off, toggle).", False),
+    "focus_fire": ("combat", "[mode]", "Set or toggle single-target focus burn (on, off, toggle).", False),
+    "kite": ("combat", "[mode]", "Set or toggle ranged kiting behavior (on, off, toggle).", False),
+    "pull": ("combat", "[guid],[seconds],[mode]", "Pull the target (optional delay seconds 0..60 and mode ranged|body).", False),
+    "pull_back": ("combat", "[guid],[seconds],[mode]", "Tank pulls target and returns to anchor point.", False),
+    "end_pull": ("combat", "", "Abort an active tank pull.", False),
+    "engage": ("combat", "", "Release an active pull hold for this bot without replacing unrelated combat state.", False),
+    "spread": ("combat", "[distance],[mode]", "Controlled per-bot spread with reachable positioning (distance 2..25, mode step|on|off|stop|reset).", False),
+    "spread_reset": ("combat", "", "Disable spread strategy, reset spread distance, and stop module spread movement.", False),
+    "cc_mark": ("combat", "[mark]", "Crowd-control a live hostile raid-marked target with verified group authority and supported CC spell.", False),
+    "focus_skull": ("combat", "[guid]", "Mark target with Skull (or use existing Skull) and focus fire.", False),
     "mark_rti": ("combat", "", "Mark lowest health combat attacker with raid target icon.", False),
     "behind": ("combat", "", "Move behind target's back (rear flank).", False),
     "tank_face": ("combat", "", "Face target away from ranged group members.", False),
@@ -56,7 +76,7 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
 
     # ------------------------------------------------------------------ strategy
     "strategy": ("strategy", "add|remove|spec,[state]", "Change playerbots strategies.", True),
-    "set_action_mode": ("strategy", "mode", "Set companion action mode (combat, travel, idle, social).", False),
+    "set_action_mode": ("strategy", "mode", "Set companion action mode (combat, travel, idle, social, automatic).", False),
     "pet_summon": ("strategy", "pet", "Select active pet (imp, voidwalker, succubus, felhunter, felguard).", False),
     "soulstone": ("strategy", "target", "Use soulstone on target (master, self, tank, healer).", False),
 
@@ -64,8 +84,9 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "talk_to": ("quest", "guid|name,[kind]", "Walk to an NPC and talk.", False),
     "interact": ("quest", "guid", "Walk to and use a creature or game object.", False),
     "use_object": ("quest", "guid", "Use a game object.", False),
-    "accept_quest": ("quest", "id", "Accept a quest.", False),
-    "accept_all_quests": ("quest", "", "Accept every available quest from nearby quest givers.", False),
+    "nearby_quests": ("quest", "[radius]", "List nearby eligible quests offered by local quest givers.", False),
+    "accept_quest": ("quest", "id", "Accept a quest from a local eligible quest giver in interaction range.", False),
+    "accept_all_quests": ("quest", "", "Accept all eligible quests from local quest givers in interaction range.", False),
     "turn_in_quest": ("quest", "id", "Turn in a completed quest and take the reward.", False),
     "choose_reward": ("quest", "item", "Choose quest reward by item link or name.", False),
     "share_quest": ("quest", "id", "Share a quest with the group.", False),
@@ -87,8 +108,14 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
 
     # ------------------------------------------------------------ economy / gear
     "sell": ("economy", "[item|all_junk]", "Sell grey junk or a named item to a vendor.", False),
+    "sell_junk_preview": ("economy", "", "Preview eligible poor-quality junk for sale while protecting quest, equipped, and locked items.", False),
+    "sell_junk": ("economy", "token", "Travel to a reachable vendor and sell previewed junk after fresh item revalidation.", False),
     "buy": ("economy", "item,[count]", "Buy an item from a vendor.", False),
     "repair": ("economy", "", "Repair all equipment.", False),
+    "repair_errand": ("economy", "[budget_copper]", "Find a reachable repair vendor, verify budget, and report observed repair outcome.", False),
+    "fish_start": ("economy", "[duration_seconds]", "Start an owner-authorized bounded fishing session with native bobber interaction.", False),
+    "fish_status": ("economy", "", "Report active fishing session status, remaining duration, and cast/bobber counts.", False),
+    "fish_cancel": ("economy", "", "Cancel active fishing session, restore combat weapon and preexisting strategies.", False),
     "bank": ("economy", "[action],[item]", "Deposit or withdraw items from the bank.", False),
     "guild_bank": ("economy", "action,item", "Deposit or withdraw items from guild bank.", False),
     "mail": ("economy", "", "Check and handle mail.", False),
@@ -109,6 +136,7 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "food": ("survival", "", "Eat food to restore health.", False),
     "drink": ("survival", "", "Drink to restore mana.", False),
     "eat_drink": ("survival", "", "Sit and both eat and drink.", False),
+    "rebuff": ("survival", "", "Request an out-of-combat buff top-off.", False),
     "tavern_rest": ("survival", "", "Living downtime: sit in inn or capital city and rest.", False),
     "campfire_cook": ("survival", "", "Living downtime: pitch campfire and rest in wilderness.", False),
     "healing_potion": ("survival", "", "Use a healing potion.", False),
@@ -183,12 +211,21 @@ def is_supported(action_name: str) -> bool:
 
 
 OWNER_COMMAND_ACTIONS = {
-    "buy", "sell", "bank", "guild_bank", "mail", "send_mail", "craft",
-    "destroy_item", "give_gold", "outfit", "drop_quest", "trainer_learn", "talents",
+    "grind", "grind_nearby", "hunt_start", "hunt_status", "hunt_cancel",
+    "rebuff",
+    "set_action_mode",
+    "buy", "sell", "repair", "repair_errand", "sell_junk_preview", "sell_junk",
+    "fish_start", "fish_status", "fish_cancel",
+    "bank", "guild_bank", "mail", "send_mail", "craft",
+    "destroy_item", "give_gold", "outfit",
+    "nearby_quests", "accept_quest", "accept_all_quests", "drop_quest", "trainer_learn", "talents",
     "invite", "leave_group", "give_leader", "lfg", "duel_start", "duel_accept", "duel_decline", "pvp",
     "trade", "trade_start", "trade_accept", "trade_cancel", "trade_set_item", "trade_clear_item",
     "trade_set_gold", "ah_look", "ah_sell", "ah_buy", "disenchant",
     "group_invite", "group_accept", "group_decline", "group_share",
+    "pull", "pull_back", "end_pull", "engage", "spread", "spread_reset", "cc_mark",
+    "focus_skull", "aoe", "auto_cc", "focus_fire", "kite",
+    "ready", "release", "revive",
     "playerbot_action", "playerbot_command", "strategy",
 }
 OWNER_AUTHORITY_EVENT_TYPES = frozenset({"player_command", "trade_requested", "duel_requested"})
@@ -196,10 +233,23 @@ OWNER_AUTHORITY_EVENT_TYPES = frozenset({"player_command", "trade_requested", "d
 ACTION_QUEUE_AUTONOMOUS_ACTIONS = frozenset({
     "wait",
     "move_to",
+    "move_hop",
     "follow",
     "stay",
     "stop",
+    "come",
+    "guard",
+    "free",
+    "flee",
+    "formation",
+    "stance",
+    "attack",
+    "attack_my_target",
+    "stop_combat",
+    "interrupt",
     "eat_drink",
+    "food",
+    "drink",
     "mount",
     "dismount",
     "emote",
@@ -213,6 +263,22 @@ ACTION_QUEUE_AUTONOMOUS_ACTIONS = frozenset({
     "quest_do",
 })
 ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS = frozenset({
+    "rebuff",
+    "focus_skull",
+    "pull",
+    "pull_back",
+    "end_pull",
+    "engage",
+    "spread",
+    "spread_reset",
+    "cc_mark",
+    "aoe",
+    "auto_cc",
+    "focus_fire",
+    "kite",
+    "ready",
+    "release",
+    "revive",
     "duel_accept",
     "duel_decline",
     "trade_accept",
@@ -227,6 +293,15 @@ ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS = frozenset({
     "disenchant",
     "ah_sell",
     "ah_buy",
+    "fish_start",
+    "fish_status",
+    "fish_cancel",
+    "repair_errand",
+    "sell_junk_preview",
+    "sell_junk",
+    "nearby_quests",
+    "accept_quest",
+    "accept_all_quests",
 })
 ACTION_QUEUE_ALLOWED_ACTIONS = ACTION_QUEUE_AUTONOMOUS_ACTIONS | ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS
 
@@ -252,6 +327,16 @@ QUEUED_CATALOG: Dict[str, Dict[str, Any]] = {
         },
         "outcome_contract": "ok | start_failed | step_failed | timeout | interrupted_*",
     },
+    "move_hop": {
+        "mode": "deferred",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {
+            "nav_epoch": "uint32>0",
+            "candidate_id": "string[1..32]",
+        },
+        "outcome_contract": "ok | start_failed | hop_expired | hop_stale_revision | hop_unknown_epoch | hop_unknown_candidate | hop_owner_mismatch | hop_map_mismatch | hop_penalized | hop_unreachable | hop_stalled | step_failed | timeout | interrupted_*",
+    },
     "follow": {
         "mode": "immediate",
         "allow_autonomous": True,
@@ -271,14 +356,210 @@ QUEUED_CATALOG: Dict[str, Dict[str, Any]] = {
         "allow_autonomous": True,
         "allow_owner_command": True,
         "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "come": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "guard": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "free": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "flee": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "formation": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {"formation": "near|queue|chaos|circle|line|shield|arrow|melee|far|default|reset"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_invalid_params | step_failed",
+    },
+    "stance": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {"stance": "near|tank|turnback|behind"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_invalid_params | step_failed",
+    },
+    "attack": {
+        "mode": "deferred",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {"guid": "[uint32>0]", "master_target": "[boolean]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | step_failed",
+    },
+    "attack_my_target": {
+        "mode": "deferred",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | step_failed",
+    },
+    "stop_combat": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | step_failed",
+    },
+    "interrupt": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {"guid": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_no_target | rejected_precondition_not_casting | step_failed",
+    },
+    "focus_skull": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"guid": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_no_target | step_failed",
+    },
+    "pull": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"guid": "[uint32>0]", "seconds": "[uint32[0..60]]", "mode": "[ranged|body]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | rejected_invalid_params | step_failed",
+    },
+    "pull_back": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"guid": "[uint32>0]", "seconds": "[uint32[0..60]]", "mode": "[ranged|body]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_precondition_no_target | rejected_invalid_params | step_failed",
+    },
+    "end_pull": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | step_failed",
+    },
+    "engage": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | step_failed",
+    },
+    "spread": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"distance": "[number[2..25]]", "mode": "[step|on|off|stop|reset]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_flying | rejected_invalid_params | step_failed",
+    },
+    "spread_reset": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
         "outcome_contract": "ok | step_failed",
+    },
+    "cc_mark": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"mark": "[star|circle|diamond|triangle|moon|square|cross|skull]"},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_group | rejected_invalid_params | step_failed",
+    },
+    "aoe": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"mode": "[on|off|toggle]"},
+        "outcome_contract": "ok | rejected_invalid_params | step_failed",
+    },
+    "auto_cc": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"mode": "[on|off|toggle]"},
+        "outcome_contract": "ok | rejected_invalid_params | step_failed",
+    },
+    "focus_fire": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"mode": "[on|off|toggle]"},
+        "outcome_contract": "ok | rejected_invalid_params | step_failed",
+    },
+    "kite": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"mode": "[on|off|toggle]"},
+        "outcome_contract": "ok | rejected_invalid_params | step_failed",
     },
     "eat_drink": {
         "mode": "immediate",
         "allow_autonomous": True,
         "allow_owner_command": True,
         "params_contract": {},
-        "outcome_contract": "ok | step_failed",
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed",
+    },
+    "food": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed",
+    },
+    "drink": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_combat | step_failed",
+    },
+    "rebuff": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_dead | rejected_precondition_combat | rejected_precondition_flying | step_failed",
+    },
+    "ready": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_group | step_failed",
+    },
+    "release": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_alive | step_failed",
+    },
+    "revive": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | rejected_precondition_alive | step_failed",
     },
     "mount": {
         "mode": "immediate",
@@ -455,6 +736,69 @@ QUEUED_CATALOG: Dict[str, Dict[str, Any]] = {
         "params_contract": {"item": "string", "price": "[string]"},
         "outcome_contract": "ok | rejected_precondition_combat | step_failed",
     },
+    "fish_start": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"duration_seconds": "[uint32[15..300]]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_water | step_failed",
+    },
+    "fish_status": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "fish_cancel": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "repair_errand": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"budget_copper": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_budget | step_failed",
+    },
+    "sell_junk_preview": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "sell_junk": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"token": "string"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_invalid_token | step_failed",
+    },
+    "nearby_quests": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"radius": "[float[5..60]]"},
+        "outcome_contract": "ok | step_failed",
+    },
+    "accept_quest": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"id": "uint32>0"},
+        "outcome_contract": "ok | step_failed",
+    },
+    "accept_all_quests": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
 }
 
 
@@ -565,11 +909,14 @@ PSEUDO_PLAYERBOT_ACTIONS = {
 
 COMMAND_INDEX: Dict[str, List[str]] = {
     "movement": [
-        "move_to", "go_to", "follow", "stay", "stop", "mount", "dismount", "flee",
-        "runaway", "grind", "grind_nearby", "roam_nearby", "wander", "travel_to", "taxi", "summon", "disperse", "disperse_disable",
+        "move_to", "move_hop", "go_to", "follow", "stay", "stop", "come", "guard", "free", "formation",
+        "mount", "dismount", "flee",
+        "runaway", "grind", "grind_nearby", "hunt_start", "hunt_status", "hunt_cancel", "roam_nearby", "wander", "travel_to", "taxi", "summon", "disperse", "disperse_disable",
     ],
     "combat": [
-        "attack", "attack_my_target", "assist", "aoe", "pull", "pull_back",
+        "attack", "attack_my_target", "stop_combat", "interrupt", "stance", "assist",
+        "aoe", "auto_cc", "focus_fire", "kite", "pull", "pull_back", "end_pull",
+        "engage", "spread", "spread_reset", "cc_mark", "focus_skull",
         "cc", "focus", "threat", "boost", "tank_face", "behind", "mark_rti",
         "pet_attack", "cast", "cast_on", "spell_exclude", "use_trinket", "racial",
     ],
@@ -577,7 +924,7 @@ COMMAND_INDEX: Dict[str, List[str]] = {
         "strategy", "set_action_mode", "pet_summon", "soulstone",
     ],
     "quest": [
-        "talk_to", "interact", "use_object", "accept_quest", "accept_all_quests",
+        "talk_to", "interact", "use_object", "nearby_quests", "accept_quest", "accept_all_quests",
         "turn_in_quest", "choose_reward", "share_quest", "drop_quest", "quest_summary",
         "trainer", "trainer_learn", "talents",
     ],
@@ -588,12 +935,14 @@ COMMAND_INDEX: Dict[str, List[str]] = {
         "loot", "loot_all", "loot_nearest", "gather", "open_loot", "loot_filter",
     ],
     "economy": [
-        "sell", "buy", "repair", "bank", "guild_bank", "mail", "send_mail", "craft", "equip", "unequip",
+        "sell", "sell_junk_preview", "sell_junk", "buy", "repair", "repair_errand",
+        "fish_start", "fish_status", "fish_cancel",
+        "bank", "guild_bank", "mail", "send_mail", "craft", "equip", "unequip",
         "equip_upgrades", "open_items", "use_item", "use_item_on", "destroy_item",
         "give_gold", "outfit", "maintenance",
     ],
     "survival": [
-        "food", "drink", "eat_drink", "tavern_rest", "campfire_cook", "healing_potion", "mana_potion", "healthstone",
+        "food", "drink", "eat_drink", "rebuff", "tavern_rest", "campfire_cook", "healing_potion", "mana_potion", "healthstone",
         "hearthstone", "revive", "release",
     ],
     "social": [
@@ -882,6 +1231,14 @@ def _as_strict_int(value: Any) -> Optional[int]:
     return None
 
 
+VALID_FORMATIONS = frozenset({
+    "near", "queue", "chaos", "circle", "line", "shield", "arrow", "melee", "far", "default", "reset",
+})
+VALID_STANCES = frozenset({"near", "tank", "turnback", "behind"})
+VALID_TOGGLE_MODES = frozenset({"on", "off", "toggle"})
+VALID_PULL_MODES = frozenset({"ranged", "body"})
+
+
 def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Return (normalised_step, error). Never throws."""
     if not isinstance(step, dict):
@@ -947,6 +1304,23 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
             if params.get("range") is not None:
                 params["range"] = _as_float(params.get("range")) or 2.0
 
+    elif name == "move_hop":
+        extra_keys = set(params) - {"nav_epoch", "candidate_id"}
+        if extra_keys:
+            return None, f"move_hop has unsupported params: {sorted(extra_keys)}"
+        raw_epoch = params.get("nav_epoch")
+        if isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch <= 0 or raw_epoch > 4294967295:
+            return None, "move_hop requires positive uint32 nav_epoch"
+        nav_epoch = raw_epoch
+        raw_cid = params.get("candidate_id")
+        if not isinstance(raw_cid, str):
+            return None, "move_hop requires string candidate_id"
+        cid = raw_cid.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", cid):
+            return None, "move_hop candidate_id must match [A-Za-z0-9_-]{1,32}"
+        params["nav_epoch"] = nav_epoch
+        params["candidate_id"] = cid
+
     elif name in ("go_to", "interact", "use_object", "talk_to"):
         guid = require_int("guid")
         target_name = str(params.get("name", "")).strip()
@@ -977,19 +1351,113 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
             params["radius"] = 60.0
 
     # -------------------------------------------------------------------- Combat
+    elif name == "formation":
+        if action_queue_enabled:
+            extra_keys = set(params) - {"formation"}
+            if extra_keys:
+                return None, f"formation has unsupported params: {sorted(extra_keys)}"
+        raw_form = params.get("formation")
+        form = raw_form.strip().lower() if isinstance(raw_form, str) else ""
+        if form not in VALID_FORMATIONS:
+            return None, f"formation must be one of {sorted(VALID_FORMATIONS)}"
+        params["formation"] = form
+
+    elif name == "stance":
+        if action_queue_enabled:
+            extra_keys = set(params) - {"stance"}
+            if extra_keys:
+                return None, f"stance has unsupported params: {sorted(extra_keys)}"
+        raw_stance = params.get("stance")
+        stance = raw_stance.strip().lower() if isinstance(raw_stance, str) else ""
+        if stance not in VALID_STANCES:
+            return None, f"stance must be one of {sorted(VALID_STANCES)}"
+        params["stance"] = stance
+
     elif name == "attack":
-        guid = require_int("guid")
-        target_name = str(params.get("name", "")).strip()
-        if guid is not None:
-            params["guid"] = guid
-        if target_name:
-            params["name"] = target_name
-        if guid is None and not target_name:
-            params["master_target"] = True
+        if action_queue_enabled:
+            extra_keys = set(params) - {"guid", "master_target"}
+            if extra_keys:
+                return None, f"attack has unsupported params: {sorted(extra_keys)}"
+            has_guid = False
+            if "guid" in params and params["guid"] is not None:
+                guid = _as_strict_int(params.get("guid"))
+                if guid is None or guid <= 0:
+                    return None, "attack guid must be a positive integer"
+                params["guid"] = guid
+                has_guid = True
+            has_mt = False
+            if "master_target" in params and params["master_target"] is not None:
+                if not isinstance(params["master_target"], bool):
+                    return None, "attack master_target must be a boolean"
+                has_mt = params["master_target"]
+            if not has_guid and not has_mt:
+                return None, "attack requires positive guid or master_target=true"
+        else:
+            guid = require_int("guid")
+            target_name = str(params.get("name", "")).strip()
+            if guid is not None:
+                params["guid"] = guid
+            if target_name:
+                params["name"] = target_name
+            if guid is None and not target_name:
+                params["master_target"] = True
 
     elif name == "attack_my_target":
-        params["master_target"] = True
-        params["override"] = True
+        if action_queue_enabled:
+            if params:
+                return None, f"attack_my_target does not accept params: {sorted(params)}"
+        else:
+            params["master_target"] = True
+            params["override"] = True
+
+    elif name in ("interrupt", "focus_skull"):
+        if action_queue_enabled:
+            extra_keys = set(params) - {"guid"}
+            if extra_keys:
+                return None, f"{name} has unsupported params: {sorted(extra_keys)}"
+            if "guid" in params and params["guid"] is not None:
+                guid = _as_strict_int(params.get("guid"))
+                if guid is None or guid <= 0:
+                    return None, f"{name} guid must be a positive integer"
+                params["guid"] = guid
+        else:
+            guid = require_int("guid")
+            if guid is not None:
+                params["guid"] = guid
+
+    elif name in ("pull", "pull_back"):
+        if action_queue_enabled:
+            extra_keys = set(params) - {"guid", "seconds", "mode"}
+            if extra_keys:
+                return None, f"{name} has unsupported params: {sorted(extra_keys)}"
+            if "guid" in params and params["guid"] is not None:
+                guid = _as_strict_int(params.get("guid"))
+                if guid is None or guid <= 0:
+                    return None, f"{name} guid must be a positive integer"
+                params["guid"] = guid
+            if "seconds" in params and params["seconds"] is not None:
+                sec = _as_strict_int(params.get("seconds"))
+                if sec is None or sec < 0 or sec > 60:
+                    return None, f"{name} seconds must be an integer in [0, 60]"
+                params["seconds"] = sec
+            if "mode" in params and params["mode"] is not None:
+                raw_mode = params.get("mode")
+                mode = raw_mode.strip().lower() if isinstance(raw_mode, str) else ""
+                if mode not in VALID_PULL_MODES:
+                    return None, f"{name} mode must be one of {sorted(VALID_PULL_MODES)}"
+                params["mode"] = mode
+
+    elif name in ("aoe", "auto_cc", "focus_fire", "kite"):
+        if action_queue_enabled:
+            extra_keys = set(params) - {"mode"}
+            if extra_keys:
+                return None, f"{name} has unsupported params: {sorted(extra_keys)}"
+            if "mode" in params and params["mode"] is not None:
+                raw_mode = params.get("mode")
+                mode = raw_mode.strip().lower() if isinstance(raw_mode, str) else ""
+                if mode not in VALID_TOGGLE_MODES:
+                    return None, f"{name} mode must be one of {sorted(VALID_TOGGLE_MODES)}"
+                params["mode"] = mode
 
     elif name == "cast":
         spell_id = require_int("spellid") or require_int("spell_id")
@@ -1096,16 +1564,34 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
         elif mode == "follow": mode = "travel"
         elif mode in ("stay", "rest"): mode = "idle"
         elif mode == "rpg": mode = "social"
-        if mode not in ("combat", "travel", "idle", "social"):
-            return None, f"set_action_mode requires valid mode (combat, travel, idle, social), got '{mode}'"
+        elif mode == "auto": mode = "automatic"
+        if mode not in ("combat", "travel", "idle", "social", "automatic"):
+            return None, f"set_action_mode requires combat, travel, idle, social, or automatic, got '{mode}'"
         params["mode"] = mode
 
     # -------------------------------------------------------------- Quests & RPG
+    elif name == "nearby_quests":
+        if action_queue_enabled:
+            extra_keys = set(params) - {"radius"}
+            if extra_keys:
+                return None, f"nearby_quests has unsupported params: {sorted(extra_keys)}"
+        cleaned_nearby: dict[str, Any] = {}
+        if "radius" in params:
+            r = _as_float(params.get("radius"))
+            if r is None or not math.isfinite(r) or r < 5.0 or r > 60.0:
+                return None, "nearby_quests radius must be in 5..60"
+            cleaned_nearby["radius"] = r
+        params = cleaned_nearby
+
     elif name in ("accept_quest", "turn_in_quest", "share_quest", "drop_quest", "rpg_do_quest"):
+        if action_queue_enabled and name == "accept_quest":
+            extra_keys = set(params) - {"id", "quest_id", "questid"}
+            if extra_keys:
+                return None, f"accept_quest has unsupported params: {sorted(extra_keys)}"
         quest_id = require_int("id") or require_int("quest_id") or require_int("questid")
         if quest_id is None:
             return None, f"{name} requires a numeric quest id"
-        params["id"] = quest_id
+        params = {"id": quest_id} if (action_queue_enabled and name == "accept_quest") else dict(params, id=quest_id)
 
     elif name == "choose_reward":
         item = str(params.get("item", params.get("reward", ""))).strip()
@@ -1209,10 +1695,83 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
         if params.get("count") is not None:
             params["count"] = max(1, _as_int(params.get("count")) or 1)
 
+    elif name == "fish_start":
+        extra = set(params.keys()) - {"duration_seconds"}
+        if extra:
+            return None, f"fish_start has unsupported params: {sorted(extra)}"
+        if "duration_seconds" in params:
+            dur = _as_int(params.get("duration_seconds"))
+            if dur is None or dur < 15 or dur > 300:
+                return None, "fish_start duration_seconds must be in 15..300"
+            params = {"duration_seconds": dur}
+        else:
+            params = {}
+
+    elif name == "repair_errand":
+        extra = set(params.keys()) - {"budget_copper"}
+        if extra:
+            return None, f"repair_errand has unsupported params: {sorted(extra)}"
+        if "budget_copper" in params:
+            budget = _as_int(params.get("budget_copper"))
+            if budget is None or budget < 0:
+                return None, "repair_errand budget_copper must be >= 0"
+            params = {"budget_copper": budget}
+        else:
+            params = {}
+
+    elif name == "sell_junk":
+        extra = set(params.keys()) - {"token"}
+        if extra:
+            return None, f"sell_junk has unsupported params: {sorted(extra)}"
+        token = params.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token.strip()):
+            return None, "sell_junk requires valid preview token"
+        params = {"token": token.strip()}
+
     # -------------------------------------------------------------------- Social
-    elif name in ("follow", "stay", "stop", "eat_drink", "mount", "dismount", "duel_accept", "trade_accept", "trade_cancel"):
+    elif name in (
+        "follow", "stay", "stop", "come", "guard", "free", "flee",
+        "stop_combat", "end_pull", "engage", "spread_reset", "eat_drink", "food", "drink", "rebuff",
+        "ready", "release", "revive",
+        "mount", "dismount", "duel_accept", "trade_accept", "trade_cancel",
+        "fish_status", "fish_cancel", "sell_junk_preview", "accept_all_quests",
+    ):
         if action_queue_enabled and params:
             return None, f"{name} does not accept params: {sorted(params)}"
+
+    elif name == "spread":
+        if action_queue_enabled:
+            extra_keys = set(params) - {"distance", "mode"}
+            if extra_keys:
+                return None, f"spread has unsupported params: {sorted(extra_keys)}"
+        cleaned: dict[str, Any] = {}
+        if "distance" in params:
+            val = params["distance"]
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return None, "spread distance must be numeric"
+            fval = float(val)
+            if not math.isfinite(fval) or fval < 2.0 or fval > 25.0:
+                return None, "spread distance must be in 2..25"
+            cleaned["distance"] = fval
+        if "mode" in params:
+            mode_val = str(params["mode"]).strip().lower()
+            if mode_val not in ("step", "on", "off", "stop", "reset"):
+                return None, "spread mode must be step, on, off, stop, or reset"
+            cleaned["mode"] = mode_val
+        params = cleaned
+
+    elif name == "cc_mark":
+        if action_queue_enabled:
+            extra_keys = set(params) - {"mark"}
+            if extra_keys:
+                return None, f"cc_mark has unsupported params: {sorted(extra_keys)}"
+        cleaned_cc: dict[str, Any] = {}
+        if "mark" in params:
+            mark_val = str(params["mark"]).strip().lower()
+            if mark_val not in ("star", "circle", "diamond", "triangle", "moon", "square", "cross", "skull"):
+                return None, "cc_mark mark must be star, circle, diamond, triangle, moon, square, cross, or skull"
+            cleaned_cc["mark"] = mark_val
+        params = cleaned_cc
 
     elif name == "emote":
         if action_queue_enabled:
@@ -1659,13 +2218,13 @@ def live_catalog_parts(rows, event_type: str, max_native: int = 90,
         source = str(row.get("source") or "curated")
         params = str(row.get("params_schema") or "").strip()
         required = str(row.get("authority") or required_authority(name))
-        if action_queue_enabled and name not in ACTION_QUEUE_ALLOWED_ACTIONS:
+        if action_queue_enabled and not is_queued_supported(name, granted_authority):
             continue
         if name in ("playerbot_action", "playerbot_command") and (not allow_raw_passthrough or action_queue_enabled):
             continue
         if name in UNSUPPORTED_ACTIONS and granted_authority != "gm_manual":
             continue
-        if required == "owner_command" and granted_authority != "owner_command":
+        if (required == "owner_command" or required_authority(name) == "owner_command") and granted_authority != "owner_command":
             continue
         if source == "curated" and name in wanted:
             curated.append(f"{name}({params})" if params else name)

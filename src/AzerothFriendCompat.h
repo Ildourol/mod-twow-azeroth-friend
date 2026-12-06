@@ -47,9 +47,13 @@ namespace AzerothFriendCompat
     {
         return sConfig.GetStringDefault(key, def.c_str());
     }
+
+    void EmitWarnLog(std::string const& message);
+    void EmitErrorLog(std::string const& message);
+    void EmitDebugLog(std::string const& message);
 }
 
 #define AF_LOG_INFO(...)  sLog.outBasic("%s", fmt::format(__VA_ARGS__).c_str())
-#define AF_LOG_WARN(...)  sLog.outBasic("%s", fmt::format(__VA_ARGS__).c_str())
-#define AF_LOG_ERROR(...) sLog.outError("%s", fmt::format(__VA_ARGS__).c_str())
-#define AF_LOG_DEBUG(...) sLog.outDebug("%s", fmt::format(__VA_ARGS__).c_str())
+#define AF_LOG_WARN(...)  AzerothFriendCompat::EmitWarnLog(fmt::format(__VA_ARGS__))
+#define AF_LOG_ERROR(...) AzerothFriendCompat::EmitErrorLog(fmt::format(__VA_ARGS__))
+#define AF_LOG_DEBUG(...) AzerothFriendCompat::EmitDebugLog(fmt::format(__VA_ARGS__))

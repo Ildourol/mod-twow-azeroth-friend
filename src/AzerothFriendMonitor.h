@@ -7,6 +7,8 @@
 
 void Monitor_LoadConfig();
 void Monitor_Update(uint32_t diff);
+void Monitor_HandleCommand(Player* player, std::string const& payload);
+void Monitor_SendRoster(Player* player);
 
 class AzerothFriendMonitorScript : public PlayerScript
 {

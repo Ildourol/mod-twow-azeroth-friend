@@ -45,6 +45,7 @@ class BotMemoryCache:
         self.conversation_history: List[Dict[str, str]] = []
         self.encounter: Optional[Dict[str, Any]] = None
         self.active_plan: List[str] = []
+        self.correlated_outcomes: List[Dict[str, Any]] = []
         self.blocker: str = ""
         self._dialogue: "OrderedDict[int, Dict[str, Any]]" = OrderedDict()
         self._outcomes: "OrderedDict[int, Dict[str, Any]]" = OrderedDict()
@@ -303,6 +304,15 @@ class WorkingMemory:
     def get_outcomes(self, bot_guid: int, now: Optional[float] = None) -> List[str]:
         with self._lock:
             return self.bot(bot_guid).get_outcomes(now=now)
+
+    def set_correlated_outcomes(self, bot_guid: int, items: List[Dict[str, Any]]) -> None:
+        with self._lock:
+            self.bot(bot_guid).correlated_outcomes = list(items or [])
+
+    def get_correlated_outcomes(self, bot_guid: int) -> List[Dict[str, Any]]:
+        with self._lock:
+            cache = self._bots.get(int(bot_guid))
+            return list(cache.correlated_outcomes) if cache else []
 
     def note_observation(self, bot_guid: int, key: str, now: Optional[float] = None) -> bool:
         with self._lock:

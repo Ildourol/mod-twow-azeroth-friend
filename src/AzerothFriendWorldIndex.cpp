@@ -1,8 +1,10 @@
 #include "AzerothFriendWorldIndex.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendUtilities.h"
+#include "Conditions.h"
 #include "Database/DBCStores.h"
 #include "Database/DatabaseEnv.h"
+#include "LootMgr.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridMap.h"
 #include "Maps/GridNotifiers.h"
@@ -46,6 +48,116 @@ namespace
     std::unordered_map<uint32_t, std::vector<SpawnAt>> g_goByEntry;
     std::unordered_map<uint32_t, std::vector<uint32_t>> g_itemFromCreatures;
     std::unordered_map<uint32_t, std::vector<uint32_t>> g_itemFromObjects;
+
+    struct LootDropRule
+    {
+        uint16_t conditionId = 0;
+        bool     needsQuest  = false;
+    };
+    using LootRulesByLootId = std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::vector<LootDropRule>>>;
+    LootRulesByLootId g_creatureLootRules;
+    LootRulesByLootId g_objectLootRules;
+
+    struct RawLootRow
+    {
+        uint32_t item        = 0;
+        int32_t  mincountRef = 0;
+        uint16_t conditionId = 0;
+        bool     needsQuest  = false;
+    };
+    using RawLootTable = std::unordered_map<uint32_t, std::vector<RawLootRow>>;
+
+    void ExpandLootRows(uint32_t lootId, RawLootTable const& source, RawLootTable const& refs,
+                        std::unordered_set<uint32_t>& visitedRefs,
+                        std::unordered_map<uint32_t, std::vector<LootDropRule>>& outItemRules,
+                        bool isRef)
+    {
+        auto it = (isRef ? refs : source).find(lootId);
+        if (it == (isRef ? refs : source).end())
+            return;
+
+        for (RawLootRow const& row : it->second)
+        {
+            if (row.mincountRef < 0)
+            {
+                uint32_t const refId = static_cast<uint32_t>(-row.mincountRef);
+                if (visitedRefs.insert(refId).second)
+                    ExpandLootRows(refId, source, refs, visitedRefs, outItemRules, true);
+            }
+            else if (row.item != 0)
+            {
+                outItemRules[row.item].push_back(LootDropRule{ row.conditionId, row.needsQuest });
+            }
+        }
+    }
+
+    RawLootTable QueryRawLootTable(char const* tableName)
+    {
+        RawLootTable table;
+        std::string const sql = SafeFormat(
+            "SELECT entry, item, mincountOrRef, condition_id, ChanceOrQuestChance FROM {}",
+            tableName);
+        if (std::unique_ptr<QueryResult> res{ WorldDatabase.Query(sql.c_str()) })
+        {
+            do
+            {
+                Field* f = res->Fetch();
+                uint32_t const entry = f[0].GetUInt32();
+                RawLootRow row;
+                row.item        = f[1].GetUInt32();
+                row.mincountRef = f[2].GetInt32();
+                row.conditionId = f[3].GetUInt16();
+                row.needsQuest  = f[4].GetFloat() < 0.0f;
+                table[entry].push_back(row);
+            } while (res->NextRow());
+        }
+        return table;
+    }
+
+    void BuildLootRulesForTable(char const* tableName, RawLootTable const& refs, LootRulesByLootId& outRules)
+    {
+        RawLootTable const raw = QueryRawLootTable(tableName);
+        for (auto const& kv : raw)
+        {
+            std::unordered_set<uint32_t> visitedRefs;
+            auto& itemMap = outRules[kv.first];
+            ExpandLootRows(kv.first, raw, refs, visitedRefs, itemMap, false);
+        }
+    }
+
+    bool HasEligibleLootForItem(Player* bot, LootStore const& store, LootRulesByLootId const& rules,
+                                uint32_t lootId, uint32_t itemId, WorldObject const* lootTarget)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !lootId || !itemId)
+            return false;
+
+        if (!store.HaveLootFor(lootId))
+            return false;
+
+        auto lootIt = rules.find(lootId);
+        if (lootIt == rules.end())
+            return false;
+
+        auto itemIt = lootIt->second.find(itemId);
+        if (itemIt == lootIt->second.end() || itemIt->second.empty())
+            return false;
+
+        bool const hasQuestForItem = bot->HasQuestForItem(itemId);
+        bool const hasCoreQuestLoot = store.HaveQuestLootForPlayer(lootId, bot);
+
+        for (LootDropRule const& rule : itemIt->second)
+        {
+            if (rule.needsQuest && (!hasQuestForItem || !hasCoreQuestLoot))
+                continue;
+
+            if (rule.conditionId != 0 &&
+                !sObjectMgr.IsConditionSatisfied(rule.conditionId, bot, bot->GetMap(), lootTarget, CONDITION_FROM_LOOT))
+                continue;
+
+            return true;
+        }
+        return false;
+    }
     const std::vector<uint32_t> kNone;
     std::unordered_map<std::string, std::vector<uint32_t>> g_byName;
     std::unordered_map<uint32_t, std::vector<SpawnAt>> g_focusById;
@@ -256,6 +368,8 @@ namespace AzerothFriendWorldIndex
         g_goByEntry.clear();
         g_itemFromCreatures.clear();
         g_itemFromObjects.clear();
+        g_creatureLootRules.clear();
+        g_objectLootRules.clear();
         g_focusById.clear();
         g_focusName.clear();
         g_mailboxes.clear();
@@ -271,33 +385,64 @@ namespace AzerothFriendWorldIndex
             } while (res->NextRow());
         }
 
-        if (std::unique_ptr<QueryResult> res{ WorldDatabase.Query("SELECT entry, item FROM creature_loot_template") })
+        RawLootTable const refLoot = QueryRawLootTable("reference_loot_template");
+        BuildLootRulesForTable("creature_loot_template", refLoot, g_creatureLootRules);
+        BuildLootRulesForTable("gameobject_loot_template", refLoot, g_objectLootRules);
+
+        if (std::unique_ptr<QueryResult> res{ WorldDatabase.Query("SELECT entry, loot_id FROM creature_template WHERE loot_id > 0") })
         {
             do
             {
                 Field* f = res->Fetch();
-                g_itemFromCreatures[f[1].GetUInt32()].push_back(f[0].GetUInt32());
+                uint32_t const creatureEntry = f[0].GetUInt32();
+                uint32_t const lootId = f[1].GetUInt32();
+                auto it = g_creatureLootRules.find(lootId);
+                if (it == g_creatureLootRules.end())
+                    continue;
+                for (auto const& itemRules : it->second)
+                    g_itemFromCreatures[itemRules.first].push_back(creatureEntry);
             } while (res->NextRow());
         }
 
-        if (std::unique_ptr<QueryResult> res{ WorldDatabase.Query("SELECT entry, item FROM gameobject_loot_template") })
+        for (auto const& kv : sObjectMgr.GetGameObjectInfoMap())
         {
-            do
-            {
-                Field* f = res->Fetch();
-                g_itemFromObjects[f[1].GetUInt32()].push_back(f[0].GetUInt32());
-            } while (res->NextRow());
+            uint32_t const goEntry = kv.first;
+            uint32_t const lootId = kv.second.GetLootId();
+            if (!lootId)
+                continue;
+            auto it = g_objectLootRules.find(lootId);
+            if (it == g_objectLootRules.end())
+                continue;
+            for (auto const& itemRules : it->second)
+                g_itemFromObjects[itemRules.first].push_back(goEntry);
         }
 
         // Note: tortoise-wow (Vanilla/vmangos) creature_template has no KillCredit1/KillCredit2 columns.
 
         std::unordered_set<uint32_t> questObjects;
+        std::unordered_set<uint32_t> questItems;
         for (auto const& pair : sObjectMgr.GetQuestTemplates())
         {
             Quest const* quest = pair.second.get();
-            for (uint8 i = 0; quest && i < QUEST_OBJECTIVES_COUNT; ++i)
+            if (!quest)
+                continue;
+            for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
                 if (quest->ReqCreatureOrGOId[i] < 0)
                     questObjects.insert(uint32_t(-quest->ReqCreatureOrGOId[i]));
+            for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+                if (quest->ReqItemId[i] > 0)
+                    questItems.insert(quest->ReqItemId[i]);
+            for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+                if (quest->ReqSourceId[i] > 0)
+                    questItems.insert(quest->ReqSourceId[i]);
+        }
+
+        std::unordered_set<uint32_t> questLootObjects;
+        for (uint32_t itemId : questItems)
+        {
+            auto it = g_itemFromObjects.find(itemId);
+            if (it != g_itemFromObjects.end())
+                questLootObjects.insert(it->second.begin(), it->second.end());
         }
 
         if (std::unique_ptr<QueryResult> res{ WorldDatabase.Query("SELECT id, map, position_x, position_y, position_z FROM gameobject") })
@@ -311,7 +456,7 @@ namespace AzerothFriendWorldIndex
                 float const y = f[3].GetFloat();
                 float const z = f[4].GetFloat();
 
-                if (questObjects.count(entry))
+                if (questObjects.count(entry) || questLootObjects.count(entry))
                     g_goByEntry[entry].push_back(SpawnAt{ mapId, x, y, z });
 
                 GameObjectInfo const* t = sObjectMgr.GetGameObjectInfo(entry);
@@ -691,6 +836,18 @@ namespace AzerothFriendWorldIndex
     {
         auto it = g_itemFromObjects.find(item);
         return it == g_itemFromObjects.end() ? kNone : it->second;
+    }
+
+    bool HasEligibleCreatureLootForItem(Player* bot, uint32_t lootId, uint32_t itemId,
+                                        WorldObject const* lootTarget)
+    {
+        return HasEligibleLootForItem(bot, LootTemplates_Creature, g_creatureLootRules, lootId, itemId, lootTarget);
+    }
+
+    bool HasEligibleGameObjectLootForItem(Player* bot, uint32_t lootId, uint32_t itemId,
+                                          WorldObject const* lootTarget)
+    {
+        return HasEligibleLootForItem(bot, LootTemplates_Gameobject, g_objectLootRules, lootId, itemId, lootTarget);
     }
 
     bool NearestSpawn(Player* bot, uint32_t entry, AutopilotPlace& out)

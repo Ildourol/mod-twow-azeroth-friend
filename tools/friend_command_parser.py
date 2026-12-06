@@ -557,15 +557,16 @@ def parse_slash_intent(raw: str, speaker: Optional[str] = None, is_trade_active:
             cleaned = cleaned[:-len(filler.strip())].strip()
 
     # Action Mode intents
-    mode_match = re.match(r'^(?:set\s+)?(?:action\s+)?mode\s+(combat|travel|idle|social|grind|follow|stay|rest|rpg)$', cleaned)
+    mode_match = re.match(r'^(?:set\s+)?(?:action\s+)?mode\s+(combat|travel|idle|social|automatic|auto|grind|follow|stay|rest|rpg)$', cleaned)
     if not mode_match:
-        mode_match = re.match(r'^(combat|travel|idle|social|grind|stay|rest|follow|rpg)\s+mode$', cleaned)
+        mode_match = re.match(r'^(combat|travel|idle|social|automatic|auto|grind|stay|rest|follow|rpg)\s+mode$', cleaned)
     if mode_match:
         m = mode_match.group(1).lower()
         if m == "grind": m = "combat"
         elif m == "follow": m = "travel"
         elif m in ("stay", "rest"): m = "idle"
         elif m == "rpg": m = "social"
+        elif m == "auto": m = "automatic"
         return {"action": "set_action_mode", "params": {"mode": m}}
 
     # Ambient Nearby Mob Grinding & Roaming intent (MAF-071)

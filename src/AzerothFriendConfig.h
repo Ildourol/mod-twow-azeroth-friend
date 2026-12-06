@@ -11,7 +11,7 @@ struct AzerothFriendConfig
 
     bool enable = false;
     bool botControlEnable = false;
-    bool debug = false;
+    bool debug = true;
     std::vector<std::string> controlledBots;
     uint32 maxControlledBots = 1;
     uint32 tickIntervalMs = 500;
@@ -38,6 +38,11 @@ struct AzerothFriendConfig
     // Step execution
     uint32 actionStepTimeoutSeconds = 12;
     uint32 actionStepRetries = 1;
+
+    // NPC / Vendor / Quest close-range interaction & dwell hold
+    float npcInteractApproachDistance = 2.2f;
+    uint32 npcInteractHoldSeconds = 12;
+    uint32 npcInteractApproachTimeoutSeconds = 20;
 
     // Bounded SQL Action Queue (enabled by default for Native Mode; set 0 to disable)
     bool actionQueueEnable = true;
@@ -120,7 +125,7 @@ struct AzerothFriendConfig
 
     // Mindset Latency & Cognitive Inertia
     bool mindsetEnable = true;
-    uint32 mindsetCommitmentSeconds = 15;
+    uint32 mindsetCommitmentSeconds = 20;
     bool mindsetAllowOpportunistic = true;
 
     // Dialogue & Overhearing
@@ -143,7 +148,7 @@ struct AzerothFriendConfig
     uint32 nativeModeConnectTimeoutSeconds = 10;
     uint32 nativeModeRequestTimeoutSeconds = 20;
     uint32 nativeModeMaxResponseBytes = 65536;
-    uint32 nativeModePlanIntervalSeconds = 15;
+    uint32 nativeModePlanIntervalSeconds = 30;
     uint32 nativeModeMaxPlanSteps = 3;
 
     void Load();

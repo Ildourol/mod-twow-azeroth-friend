@@ -1,12 +1,18 @@
 #include "AzerothFriendAutopilot.h"
+#include "AzerothFriendPostureSelector.h"
+#include "AzerothFriendNavHops.h"
+#include "AzerothFriendHunt.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendAutopilotSchema.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
+#include "AzerothFriendBuffs.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendEnvironment.h"
 #include "AzerothFriendErrands.h"
 #include "AzerothFriendLiveState.h"
 #include "AzerothFriendPlayerbot.h"
@@ -319,8 +325,10 @@ void AutopilotPlayerScript::OnLogin(Player* player)
     if (!player->GetSession()->IsHeadless())
     {
         // Human login/reclaim: purge any bot queue/lease/enrollment state keyed to this GUID.
+        sAFPostureSelector->ClearBot(player->GetObjectGuid().GetCounter());
         uint64_t const raw = player->GetObjectGuid().GetRawValue();
         AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
+        AzerothFriendBotController::PurgeClaimForGuid(player->GetObjectGuid());
         AzerothFriendAiControl::Release(player, "human reclaim");
         AzerothFriendStrategy::SetBotEnrolled(raw, false);
         std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -333,8 +341,14 @@ void AutopilotPlayerScript::OnLogout(Player* player)
     if (!player)
         return;
 
+    uint32 const counter = player->GetObjectGuid().GetCounter();
+    sAFPostureSelector->ClearBot(counter);
+    if (sAFEnvironment)
+        sAFEnvironment->ClearBot(counter);
     uint64_t const raw = player->GetObjectGuid().GetRawValue();
+    ClearBot(raw);
     AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
+    AzerothFriendBotController::PurgeClaimForGuid(player->GetObjectGuid());
     AzerothFriendAiControl::Release(player, "logout");
     AzerothFriendStrategy::SetBotEnrolled(raw, false);
     std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -399,6 +413,11 @@ void AutopilotPlayerScript::OnLootItem(Player* player, Item* item, uint32 count,
 
 void AutopilotPlayerScript::OnDelete(ObjectGuid guid, uint32 /*accountId*/)
 {
+    sAFPostureSelector->ClearBot(guid.GetCounter());
+    AzerothFriendBotController::PurgeClaimForGuid(guid);
+    AzerothFriendProfessions::ClearBot(guid.GetCounter());
+    AzerothFriendHunt::ClearBot(guid.GetCounter());
+    AzerothFriendNavHops::ClearBot(guid.GetCounter());
     AzerothFriendProgress::Forget(guid.GetRawValue());
 }
 

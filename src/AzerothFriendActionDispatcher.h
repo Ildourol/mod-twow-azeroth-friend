@@ -20,7 +20,8 @@ enum class AFStepKind : uint8
     Move = 1,
     Approach = 2,
     TargetDead = 3,
-    Wait = 4
+    Wait = 4,
+    AttackEngagement = 5
 };
 
 struct BotActiveAction
@@ -35,6 +36,7 @@ struct BotActiveAction
     std::string followUpAction;
     std::string followUpParam;
     uint32 targetGuid = 0;
+    ObjectGuid engagementTarget;
     std::string targetName;
     float targetX = 0.0f;
     float targetY = 0.0f;
@@ -107,12 +109,16 @@ class AzerothFriendActionDispatcher
 {
 public:
     static AzerothFriendActionDispatcher* instance();
+    static bool IsActionQueueEligible();
 
     void Initialize();
     void Shutdown();
 
     void Update(uint32 diff);
     void InterruptBotPlan(uint32 botGuid, std::string const& reason, bool emitEvent = true);
+    bool HasActiveOrPendingPlan(uint32 botGuid) const;
+    bool HasActivePlanStep(uint32 botGuid) const;
+    bool CancelOwnerPlan(Player* issuer, Player* bot, std::string const& reason, std::string& outDetail);
 
     bool ExecuteManualAction(Player* bot, std::string const& actionType, std::string const& paramsJson,
                              std::string& outMessage);
@@ -141,6 +147,8 @@ private:
     {
         uint64 generation = 0;
         std::string claimToken;
+        bool cancelled = false;
+        std::string cancelReason;
     };
 
     void PollActionQueue(uint32 diff);
@@ -151,6 +159,7 @@ private:
 
     uint32 _updateTimer = 0;
     uint32 _pollTimer = 0;
+    uint32 _lastPolledBotGuid = 0;
     bool _initialized = false;
     uint64 _generation = 0;
     uint64 _bootNonce = 0;

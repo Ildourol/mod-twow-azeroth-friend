@@ -26,8 +26,8 @@ MAX_SUMMARY_TOKENS = 250
 MAX_SUMMARY_CHARS = MAX_SUMMARY_TOKENS * 4
 MAX_GOAL_SUMMARIES = 2
 
-# Outcome kinds that count as resolved/verified progress.
-VERIFIED_KINDS = frozenset({"completed", "failed", "goal_transition"})
+# Outcome and memory entry kinds that feed unified summaries.
+VERIFIED_KINDS = frozenset({"completed", "failed", "goal_transition", "talk", "command", "thought"})
 
 
 @dataclass
@@ -92,6 +92,10 @@ class SummaryEngine:
             return
         if not str(outcome.text or "").strip():
             return
+        if outcome.kind in ("talk", "command", "thought"):
+            self._buffers.setdefault(int(bot_guid), []).append(outcome)
+            self.memory.mark_summary_dirty(bot_guid)
+            return
         self._buffers.setdefault(int(bot_guid), []).append(outcome)
         self.memory.note_outcome(bot_guid, outcome.text)
         self.memory.mark_summary_dirty(bot_guid)
@@ -99,6 +103,24 @@ class SummaryEngine:
             self.memory.set_blocker(bot_guid, outcome.text)
         elif outcome.kind == "completed":
             self.memory.clear_blocker(bot_guid)
+
+    def note_memory_entry(self, bot_guid: int, kind: str, speaker: str, text: str,
+                          revision: int = 0) -> None:
+        """Record a talk, command, or thought entry for unified Memory & Log Summary."""
+        norm_kind = str(kind or "").strip().lower()
+        if norm_kind not in ("talk", "command", "thought"):
+            return
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return
+        clean_speaker = str(speaker or "").strip()
+        formatted = f"{clean_speaker}: {clean_text}" if clean_speaker else clean_text
+        self.note_outcome(bot_guid, VerifiedOutcome(
+            outcome_id=0,
+            kind=norm_kind,
+            text=formatted,
+            revision=int(revision or 0),
+        ))
 
     def note_outcomes(self, bot_guid: int, outcomes: Iterable[VerifiedOutcome]) -> None:
         for outcome in outcomes:
@@ -173,6 +195,9 @@ class SummaryEngine:
                 pass
             return False
 
+        talks = [o.text for o in buffer if o.kind == "talk"][-3:]
+        commands = [o.text for o in buffer if o.kind == "command"][-3:]
+        thoughts = [o.text for o in buffer if o.kind == "thought"][-3:]
         milestones = [o.text for o in buffer if o.kind == "completed"][:4]
         obstacles = [o.text for o in buffer if o.kind == "failed" or "blocked" in o.text.lower()][:2]
         transitions = [o.text for o in buffer if o.kind == "goal_transition"]
@@ -180,7 +205,10 @@ class SummaryEngine:
         progress = goal.get("progress") or (
             "" if not goal.get("goal") else "goal '%s' is %s" % (goal.get("goal"), goal.get("status") or "active"))
 
-        content = self._render(milestones, progress, obstacles, latest_transition)
+        content = self._render(
+            milestones, progress, obstacles, latest_transition,
+            talks=talks, commands=commands, thoughts=thoughts,
+        )
         window_start = min((o.at for o in buffer), default=current)
         window_end = max((o.at for o in buffer), default=current)
         outcome_ids = [int(o.outcome_id) for o in buffer if int(o.outcome_id or 0) > 0]
@@ -215,7 +243,7 @@ class SummaryEngine:
         except Exception:
             relevant = []
         if not relevant and stored:
-            relevant = [{"content": content, "goal_identity": identity}]
+            relevant = [{"content": content, "goal_identity": identity}] if identity else [{"content": content}]
         self.memory.set_summaries(bot_guid, relevant)
         logger.info("Flushed %s summary for bot %d (%d source outcomes)", reason, bot_guid, len(outcome_ids))
         return stored
@@ -227,15 +255,22 @@ class SummaryEngine:
     # ---------------------------------------------------------------- helpers
     @staticmethod
     def _render(milestones: Sequence[str], progress: str, obstacles: Sequence[str],
-                latest_transition: str) -> str:
+                latest_transition: str, *, talks: Sequence[str] = (),
+                commands: Sequence[str] = (), thoughts: Sequence[str] = ()) -> str:
         parts = []
+        if talks:
+            parts.append("Talks: " + "; ".join(talks))
+        if commands:
+            parts.append("Commands: " + "; ".join(commands))
+        if thoughts:
+            parts.append("Thoughts: " + "; ".join(thoughts))
         if milestones:
             parts.append("Milestones: " + "; ".join(milestones))
         if progress:
             parts.append("Progress: " + progress)
         if obstacles:
             parts.append("Obstacles: " + "; ".join(obstacles))
-        if latest_transition:
+        if latest_transition and not (talks or commands or thoughts):
             parts.append("Latest: " + latest_transition)
         text = " | ".join(parts) if parts else "No verified progress recorded yet."
         if len(text) > MAX_SUMMARY_CHARS:
@@ -305,3 +340,146 @@ def outcomes_from_action_rows(rows: Sequence[Dict[str, Any]], goal: str = "") ->
             at=float(row.get("completed_ts") or time.time()),
         ))
     return outcomes
+
+
+def _parse_result_json(raw_result: Any) -> Dict[str, Any]:
+    if isinstance(raw_result, dict):
+        return dict(raw_result)
+    if raw_result:
+        try:
+            parsed = json.loads(str(raw_result))
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+    return {}
+
+
+def correlate_step_outcomes(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    active_steps: Optional[Sequence[Dict[str, Any]]] = None,
+    goal_status: str = "",
+    current_goal: str = "",
+    verified_goal_complete: bool = False,
+) -> List[Dict[str, Any]]:
+    """Correlate action queue steps with observed results.
+
+    Explicitly separates three distinct stages so neither the planner nor
+    diagnostics conflate dispatch/handoff with step completion or owner
+    objective completion:
+      1. dispatch_state: 'pending' | 'dispatched' | 'resolved'
+      2. step_outcome: 'pending' | 'handed_off' | 'dispatched_unverified' |
+                       'verified_completed' | 'failed' | 'interrupted'
+      3. objective_completed: True only when `verified_goal_complete` is True
+         and `goal_status == 'completed'`; never inferred from step dispatch
+         or step completion alone.
+    """
+    combined: List[Dict[str, Any]] = []
+    if active_steps:
+        combined.extend(r for r in active_steps if isinstance(r, dict))
+    if rows:
+        combined.extend(r for r in rows if isinstance(r, dict))
+
+    objective_done = bool(verified_goal_complete) and str(goal_status or "").strip().lower() == "completed"
+    if objective_done:
+        objective_status = "completed"
+    elif str(goal_status or "").strip().lower() == "blocked":
+        objective_status = "blocked"
+    else:
+        objective_status = "in_progress"
+
+    by_key: Dict[Any, Dict[str, Any]] = {}
+    order: List[Any] = []
+
+    for row in combined:
+        action_id = int(row.get("id") or row.get("action_id") or 0)
+        plan_id = str(row.get("plan_id") or "").strip()
+        step_index = int(row.get("step_index") or 0)
+        total_steps = max(1, int(row.get("total_steps") or 1))
+        action_type = str(row.get("action_type") or row.get("action") or "action").strip()
+        status = str(row.get("status") or "pending").strip().lower()
+        failure = str(row.get("failure_reason") or "").strip()
+        result_payload = _parse_result_json(row.get("result_json"))
+        outcome_code = str(result_payload.get("outcome_code") or "").strip()
+        detail = failure or str(result_payload.get("message") or "").strip()
+
+        if status == "pending":
+            dispatch_state = "pending"
+            step_outcome = "pending"
+        elif status in ("in_progress", "claimed"):
+            dispatch_state = "dispatched"
+            step_outcome = "pending"
+            if not outcome_code:
+                outcome_code = "started"
+        elif status == "completed":
+            dispatch_state = "resolved"
+            if result_payload.get("verified") is True:
+                step_outcome = "verified_completed"
+            elif result_payload.get("handed_off") is True or outcome_code == "handed_off":
+                step_outcome = "handed_off"
+            else:
+                step_outcome = "dispatched_unverified"
+            if not outcome_code:
+                outcome_code = "ok"
+        elif status == "failed":
+            dispatch_state = "resolved"
+            step_outcome = "failed"
+            if not outcome_code:
+                outcome_code = "failed"
+        elif status == "interrupted":
+            dispatch_state = "resolved"
+            step_outcome = "interrupted"
+            if not outcome_code:
+                outcome_code = "interrupted"
+        else:
+            dispatch_state = "pending"
+            step_outcome = status or "unknown"
+
+        entry = {
+            "action_id": action_id,
+            "plan_id": plan_id,
+            "step_index": step_index,
+            "total_steps": total_steps,
+            "action": action_type,
+            "status": status,
+            "dispatch_state": dispatch_state,
+            "step_outcome": step_outcome,
+            "outcome_code": outcome_code,
+            "objective_completed": objective_done,
+            "objective_status": objective_status,
+            "current_goal": str(current_goal or "").strip(),
+            "detail": detail[:120],
+        }
+        key = ("id", action_id) if action_id > 0 else ("plan", plan_id, step_index, action_type)
+        if key not in by_key:
+            order.append(key)
+        by_key[key] = entry
+
+    return [by_key[k] for k in order]
+
+
+def format_correlated_outcomes(correlations: Sequence[Dict[str, Any]], limit: int = 5) -> List[str]:
+    """Render correlated step outcomes concisely for planner context."""
+    lines: List[str] = []
+    for item in list(correlations or [])[-max(1, int(limit)):]:
+        if not isinstance(item, dict):
+            continue
+        plan_id = item.get("plan_id") or "-"
+        step_no = int(item.get("step_index") or 0) + 1
+        total = max(1, int(item.get("total_steps") or 1))
+        action = item.get("action") or "action"
+        dispatch_state = item.get("dispatch_state") or "pending"
+        step_outcome = item.get("step_outcome") or "pending"
+        obj_status = "completed" if item.get("objective_completed") else (item.get("objective_status") or "in_progress")
+        code = item.get("outcome_code") or ""
+        detail = str(item.get("detail") or "").strip()
+        line = (
+            f"[{plan_id} {step_no}/{total}] {action}: "
+            f"dispatch={dispatch_state}, step_outcome={step_outcome}"
+            f"{' (' + code + ')' if code else ''}, "
+            f"objective={obj_status}"
+        )
+        if detail:
+            line += f" - {detail[:80]}"
+        lines.append(line)
+    return lines

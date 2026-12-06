@@ -505,8 +505,157 @@ bool LiveStateService::IsBotBridgeEnabled(uint32 botGuid) const
 
 void LiveStateService::SetLastAction(uint32 botGuid, std::string const& text)
 {
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _lastActions[botGuid] = BotActionSummary{ text, std::time(nullptr) };
+    }
+    if (!text.empty())
+        AppendMemoryEntry(botGuid, "action", "", text);
+}
+
+namespace
+{
+    std::string CompactMemorySnippet(std::string s, size_t maxLen)
+    {
+        for (char& ch : s)
+        {
+            if (ch == '\r' || ch == '\n' || ch == '\t')
+                ch = ' ';
+        }
+        size_t start = s.find_first_not_of(' ');
+        if (start == std::string::npos)
+            return "";
+        size_t end = s.find_last_not_of(' ');
+        s = s.substr(start, end - start + 1);
+        if (s.size() > maxLen)
+        {
+            s.resize(maxLen > 3 ? maxLen - 3 : maxLen);
+            if (maxLen > 3)
+                s += "...";
+        }
+        return s;
+    }
+
+    std::string BuildUnifiedMemorySummary(std::deque<AzerothFriend::CompanionMemoryEntry> const& log)
+    {
+        if (log.empty())
+            return "";
+
+        std::string latestTalk;
+        std::string latestCommand;
+        std::string latestThought;
+        std::string latestAction;
+        std::vector<std::string> timeline;
+
+        for (auto const& e : log)
+        {
+            std::string snippet = CompactMemorySnippet(e.text, 96);
+            if (snippet.empty())
+                continue;
+
+            std::string prefix = e.kind;
+            if (!e.speaker.empty() && (e.kind == "talk" || e.kind == "command"))
+                prefix = e.kind + "(" + e.speaker + ")";
+
+            if (e.kind == "talk")
+                latestTalk = (e.speaker.empty() ? "" : e.speaker + ": ") + snippet;
+            else if (e.kind == "command")
+                latestCommand = (e.speaker.empty() ? "" : e.speaker + ": ") + snippet;
+            else if (e.kind == "thought")
+                latestThought = snippet;
+            else if (e.kind == "action")
+                latestAction = snippet;
+
+            timeline.push_back("[" + prefix + "] " + snippet);
+        }
+
+        std::ostringstream ss;
+        bool first = true;
+        auto addPart = [&](char const* label, std::string const& val)
+        {
+            if (val.empty())
+                return;
+            if (!first)
+                ss << " | ";
+            first = false;
+            ss << label << ": " << val;
+        };
+
+        addPart("Talk", latestTalk);
+        addPart("Command", latestCommand);
+        addPart("Thought", latestThought);
+        addPart("Action", latestAction);
+
+        if (timeline.size() > 1)
+        {
+            std::ostringstream recent;
+            size_t startIdx = timeline.size() > 4 ? timeline.size() - 4 : 0;
+            for (size_t i = startIdx; i < timeline.size(); ++i)
+            {
+                if (i > startIdx)
+                    recent << "; ";
+                recent << timeline[i];
+            }
+            addPart("Log", recent.str());
+        }
+
+        std::string out = ss.str();
+        if (out.size() > 640)
+            out = out.substr(0, 637) + "...";
+        return out;
+    }
+}
+
+void LiveStateService::AppendMemoryEntry(uint32 botGuid, std::string const& kind, std::string const& speaker, std::string const& text)
+{
+    if (!botGuid)
+        return;
+
+    std::string cleanText = CompactMemorySnippet(text, 200);
+    if (cleanText.empty())
+        return;
+
+    std::string cleanKind = kind.empty() ? "talk" : kind;
     std::lock_guard<std::mutex> lock(_mutex);
-    _lastActions[botGuid] = BotActionSummary{ text, std::time(nullptr) };
+    auto& log = _memoryLogs[botGuid];
+    if (!log.empty() && log.back().kind == cleanKind && log.back().speaker == speaker && log.back().text == cleanText)
+    {
+        log.back().timestamp = std::time(nullptr);
+    }
+    else
+    {
+        log.push_back(CompanionMemoryEntry{ std::time(nullptr), cleanKind, speaker, cleanText });
+        while (log.size() > 16)
+            log.pop_front();
+    }
+    _memorySummaries[botGuid] = BuildUnifiedMemorySummary(log);
+}
+
+std::string LiveStateService::GetMemorySummary(uint32 botGuid) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto it = _memorySummaries.find(botGuid);
+    return it != _memorySummaries.end() ? it->second : "";
+}
+
+std::vector<CompanionMemoryEntry> LiveStateService::GetMemoryEntries(uint32 botGuid, uint32 limit) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<CompanionMemoryEntry> out;
+    auto it = _memoryLogs.find(botGuid);
+    if (it == _memoryLogs.end() || limit == 0)
+        return out;
+    size_t start = it->second.size() > limit ? it->second.size() - limit : 0;
+    for (size_t i = start; i < it->second.size(); ++i)
+        out.push_back(it->second[i]);
+    return out;
+}
+
+void LiveStateService::ClearMemoryLog(uint32 botGuid)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _memoryLogs.erase(botGuid);
+    _memorySummaries.erase(botGuid);
 }
 
 bool LiveStateService::GetLastAction(uint32 botGuid, BotActionSummary& out) const

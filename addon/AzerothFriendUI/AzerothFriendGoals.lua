@@ -1,7 +1,8 @@
--- Goal controls and BotBuddy-inspired command/player inspectors (Lua 5.0 / Interface 11200).
-local state = { status = "Unknown", goal = "", progress = "", result = "", history = "", players = "" }
+-- Companion Memory & Log panel and slash command helpers (Lua 5.0 / Interface 11200).
+local state = { status = "Unknown", memory_summary = "", suggested_actions = "", action_summary = "", history = "", players = "" }
 local botStates = {}
-local panel, body, goalEdit, longGoalEdit, autonomyButton
+local panel, body, autonomyButton, statusText
+local goalButtons = {}
 
 AzerothFriendGoalState = state
 function AFGetGoalState() return state end
@@ -16,41 +17,37 @@ end
 
 local function refresh()
     if not body then return end
-    local actionText = ""
-    if state.suggested_actions and state.suggested_actions ~= "" then
-        actionText = "\n\nSuggested Actions (AI Recommendation):\n" .. state.suggested_actions
-        if state.action_summary and state.action_summary ~= "" then
-            actionText = actionText .. " (" .. state.action_summary .. ")"
-        end
+    local function section(label, value, empty)
+        if value == nil or value == "" then value = empty end
+        return "|cffffd27a" .. label .. "|r\n" .. tostring(value)
     end
-    local text = "Companion: " .. (state.bot or "unavailable") .. "\nAutonomy: " ..
-        (state.enabled and "ON" or "OFF") .. " | Goal: " .. (state.status or "Unknown") ..
-        "\n\nCore purpose (long-term):\n" .. (state.long_goal or "not set") ..
-        "\n\n" .. (state.goal or "") .. "\n" .. (state.progress or "") .. "\n" .. (state.result or "") ..
-        actionText ..
-        "\n\nLast five actions (dispatch is not completion):\n" .. (state.history or "") ..
-        "\nNearby players:\n" .. (state.players or "")
+    statusText:SetText((state.bot or "Select a companion in the roster") ..
+        "  |  Autonomy: " .. (state.enabled and "On" or "Off") ..
+        "  |  Status: " .. (state.status or "Unknown"))
+    local text = table.concat({
+        section("Memory & Log Summary", state.memory_summary, "No memory summary reported yet."),
+        section("Suggested actions", state.suggested_actions, "No suggestions yet."),
+        section("Suggestion summary", state.action_summary, "No summary yet."),
+        section("Recent actions", state.history, "No recent actions reported."),
+        section("Nearby players", state.players, "No nearby players reported."),
+    }, "\n\n")
     body:SetText(text)
-    local h = AF_EstimateTextHeight(text, body:GetWidth(), 300)
-    body:SetHeight(h)
-    if body:GetParent() and body:GetParent().SetHeight then
-        body:GetParent():SetHeight(h)
-    end
-    if autonomyButton then
-        autonomyButton:SetText(state.enabled and "Disable" or "Enable")
-    end
-    if goalEdit and not AF_HasFocus(goalEdit) then
-        goalEdit:SetText(state.goal or "")
-    end
-    if longGoalEdit and not AF_HasFocus(longGoalEdit) then
-        longGoalEdit:SetText(state.long_goal or "")
+    local height = AF_EstimateTextHeight(text, body:GetWidth(), 280)
+    body:SetHeight(height)
+    body:GetParent():SetHeight(height)
+    AF_SyncScrollFrame(getglobal("AzerothFriendGoalScroll"), false)
+
+    autonomyButton:SetText(state.enabled and "Autonomy: On" or "Autonomy: Off")
+    local hasBot = state.bot and state.bot ~= ""
+    for _, button in ipairs(goalButtons) do
+        if hasBot then button:Enable() else button:Disable() end
     end
 end
 
 function AFSelectGoalBot(name)
     if state.bot == name then return end
     if state.bot then botStates[state.bot] = state end
-    state = botStates[name] or { bot = name, status = "Unknown", goal = "", progress = "", result = "", history = "", players = "" }
+    state = botStates[name] or { bot = name, status = "Unknown", memory_summary = "", suggested_actions = "", action_summary = "", history = "", players = "" }
     AzerothFriendGoalState = state
     refresh()
 end
@@ -89,17 +86,26 @@ local function send(command)
         kind = "bot"
     elseif kind == "goal" then
         local sub, gtext = AF_Match(rest, "^(%S+)%s*(.*)$")
-        if sub == "set" or sub == "longterm" then
+        sub = sub and string.lower(sub) or ""
+        if sub == "set" then
             rest = gtext or ""
+        elseif sub == "longterm" then
+            rest = "longterm " .. (gtext or "")
         elseif sub == "clear" then
             rest = "clear"
         end
     end
-    if state.bot and (kind == "goal" or kind == "autonomy" or kind == "autopilot" or kind == "bot" or kind == "mode" or kind == "suggest") then
-        if rest ~= "" then
-            command = kind .. " " .. state.bot .. " " .. rest
+    if state.bot and state.bot ~= "" and (kind == "goal" or kind == "memory" or kind == "autonomy" or kind == "autopilot" or kind == "bot" or kind == "mode" or kind == "suggest" or kind == "run") then
+        local first = AF_Match(rest, "^(%S+)")
+        local isRoleSelector = (kind == "run") and first and string.sub(first, 1, 1) == "@"
+        if first ~= state.bot and not isRoleSelector then
+            if rest ~= "" then
+                command = kind .. " " .. state.bot .. " " .. rest
+            else
+                command = kind .. " " .. state.bot
+            end
         else
-            command = kind .. " " .. state.bot
+            command = kind .. (rest ~= "" and (" " .. rest) or "")
         end
     else
         command = kind .. (rest ~= "" and (" " .. rest) or "")
@@ -111,17 +117,21 @@ local function create()
     if panel then return end
     panel = CreateFrame("Frame", "AzerothFriendGoalPanel", UIParent)
     panel:SetWidth(600)
-    panel:SetHeight(500)
+    panel:SetHeight(480)
+    if panel.SetClampedToScreen then panel:SetClampedToScreen(true) end
     panel:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     panel:SetMovable(true)
     panel:EnableMouse(true)
     panel:SetResizable(true)
+    if panel.SetMinResize then panel:SetMinResize(600, 350) end
     panel:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
         tile = true, tileSize = 16, edgeSize = 16,
         insets = { left = 4, right = 4, top = 4, bottom = 4 }
     })
+    panel:SetBackdropColor(0.06, 0.07, 0.10, 0.62)
+    panel:SetBackdropBorderColor(0.38, 0.44, 0.55, 0.85)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function() this:StartMoving() end)
     local function save()
@@ -137,55 +147,60 @@ local function create()
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -16)
-    title:SetText("AzerothFriend: Goal and command history")
+    title:SetText("Companion Memory & Log")
+
+    statusText = panel:CreateFontString("AzerothFriendGoalStatus", "OVERLAY", "GameFontHighlightSmall")
+    statusText:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -43)
+    statusText:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -32, -43)
+    statusText:SetJustifyH("LEFT")
+
+    local headerDiv = panel:CreateTexture(nil, "ARTWORK")
+    headerDiv:SetHeight(1)
+    headerDiv:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -58)
+    headerDiv:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -58)
+    headerDiv:SetTexture(0.30, 0.62, 1.00, 0.45)
 
     local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
     close:SetScript("OnClick", function() settings().visible = false; panel:Hide() end)
 
-    goalEdit = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    goalEdit:SetHeight(24)
-    goalEdit:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -50)
-    goalEdit:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -20, -50)
-    goalEdit:SetAutoFocus(false)
-    goalEdit:SetMaxLetters(255)
-    AF_TrackFocus(goalEdit)
-    goalEdit:SetScript("OnEscapePressed", function() this:ClearFocus() end)
-
-    longGoalEdit = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    longGoalEdit:SetHeight(24)
-    longGoalEdit:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -78)
-    longGoalEdit:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -20, -78)
-    longGoalEdit:SetAutoFocus(false)
-    longGoalEdit:SetMaxLetters(2000)
-    AF_TrackFocus(longGoalEdit)
-    longGoalEdit:SetScript("OnEscapePressed", function() this:ClearFocus() end)
-
     local controls = {
-        { "Set goal", function() send("goal set " .. (goalEdit:GetText() or "")); goalEdit:ClearFocus() end },
-        { "Set purpose", function() send("goal longterm " .. (longGoalEdit:GetText() or "")); longGoalEdit:ClearFocus() end },
-        { "Suggest", function() if AFRequestSuggestions then AFRequestSuggestions("both") else send("suggest both") end end },
-        { "Enable", function() send(state.enabled and "autonomy off" or "autonomy on") end },
-        { "Pause", function() send("goal pause") end },
-        { "Resume", function() send("goal resume") end },
-        { "Complete", function() send("goal complete") end },
-        { "Clear", function() send("goal clear") end },
-        { "Sync", function() send("inspect") end }
+        { "Clear", "Clear", function() send("memory clear") end },
+        { "Suggest", "Suggest", function() if AFRequestSuggestions then AFRequestSuggestions("both") else send("suggest both") end end },
+        { "Autonomy", "Autonomy: Off", function() send(state.enabled and "autonomy off" or "autonomy on") end },
+        { "Refresh", "Refresh", function() send("inspect") end },
     }
-    for i = 1, table.getn(controls) do
-        local control = controls[i]
-        local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-        button:SetWidth(60)
+    for i, control in ipairs(controls) do
+        local button = CreateFrame("Button", "AzerothFriendGoal" .. control[1], panel, "UIPanelButtonTemplate")
+        button:SetWidth(control[1] == "Autonomy" and 116 or 88)
         button:SetHeight(24)
-        button:SetPoint("TOPLEFT", panel, "TOPLEFT", 14 + (i - 1) * 64, -112)
-        button:SetText(control[1])
-        button:SetScript("OnClick", control[2])
-        if i == 4 then autonomyButton = button end
+        if i == 4 then
+            button:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, -68)
+        else
+            button:SetPoint("TOPLEFT", panel, "TOPLEFT", 18 + (i - 1) * 94, -68)
+        end
+        button:SetText(control[2])
+        button:SetScript("OnClick", control[3])
+        if control[1] ~= "Refresh" then table.insert(goalButtons, button) end
+        if control[1] == "Autonomy" then autonomyButton = button end
     end
 
+    local scrollBg = CreateFrame("Frame", nil, panel)
+    scrollBg:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -100)
+    scrollBg:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, 16)
+    scrollBg:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 10, edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 }
+    })
+    scrollBg:SetBackdropColor(0.05, 0.06, 0.09, 0.52)
+    scrollBg:SetBackdropBorderColor(0.38, 0.44, 0.55, 0.85)
+
     local scroll = CreateFrame("ScrollFrame", "AzerothFriendGoalScroll", panel, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -146)
-    scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -32, 20)
+    scroll:SetPoint("TOPLEFT", scrollBg, "TOPLEFT", 6, -6)
+    scroll:SetPoint("BOTTOMRIGHT", scrollBg, "BOTTOMRIGHT", -24, 6)
+    scroll:SetFrameLevel(scrollBg:GetFrameLevel() + 1)
     local child = CreateFrame("Frame", nil, scroll)
     child:SetWidth(540)
     child:SetHeight(1000)
@@ -195,14 +210,20 @@ local function create()
     body:SetJustifyH("LEFT")
     body:SetJustifyV("TOP")
     scroll:SetScrollChild(child)
+    if AF_EnableMouseWheelScroll then
+        AF_EnableMouseWheelScroll(scroll)
+    end
 
     panel:SetScript("OnSizeChanged", function()
-        local width = this:GetWidth()
+        local width = panel:GetWidth()
         if width < 600 then width = 600 end
         child:SetWidth(width - 60)
         body:SetWidth(width - 65)
         refresh()
         child:SetHeight(body:GetHeight())
+        if AF_SyncScrollFrame then
+            AF_SyncScrollFrame(scroll, false)
+        end
     end)
 
     local grip = CreateFrame("Button", nil, panel)
@@ -214,13 +235,13 @@ local function create()
     grip:SetScript("OnMouseUp", save)
 
     local s = settings()
-    if s.point then
+    if s.point and s.relativePoint and tonumber(s.x) and tonumber(s.y) then
         panel:ClearAllPoints()
         panel:SetPoint(s.point, UIParent, s.relativePoint, s.x, s.y)
     end
     if s.width and s.height then
-        panel:SetWidth(s.width)
-        panel:SetHeight(s.height)
+        panel:SetWidth(math.max(600, tonumber(s.width) or 600))
+        panel:SetHeight(math.max(350, tonumber(s.height) or 480))
     end
     panel:Hide()
     refresh()
@@ -253,7 +274,13 @@ function AFHandleSlash(input)
         send('action grind_nearby {"radius":' .. radius .. "}")
         return true
     end
-    if command == "goal" or command == "autonomy" or command == "cast" then
+    if command == "cast" then
+        if rest ~= "" then
+            send("run cast " .. rest)
+        end
+        return true
+    end
+    if command == "goal" or command == "autonomy" then
         send(command .. " " .. rest)
         return true
     end

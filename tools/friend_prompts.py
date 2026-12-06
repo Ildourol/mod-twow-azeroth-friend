@@ -33,6 +33,21 @@ RACE_MAP = {
     12: "Worgen",
 }
 
+PERSONALITY_PRESETS: Dict[str, str] = {
+    "default": "A helpful and courageous adventurer with a touch of dry humor",
+    "stoic": "Stoic, disciplined, and protective; speaks concisely and prioritizes tactical readiness.",
+    "cheerful": "Warm, optimistic, and encouraging; keeps morale high and celebrates small victories.",
+    "scholarly": "Curious, analytical, and methodical; observes surroundings carefully and favors measured decisions.",
+    "gruff": "Blunt, battle-hardened, and pragmatic; wastes no words and values grit over ceremony.",
+    "playful": "Lighthearted, witty, and adventurous; enjoys banter while staying loyal in a fight.",
+}
+
+
+def resolve_personality_preset(preset_key: str) -> Optional[str]:
+    """Return the preset text for an explicit preset key, or None if unknown."""
+    key = str(preset_key or "").strip().lower()
+    return PERSONALITY_PRESETS.get(key)
+
 SYSTEM_PROMPT_TEMPLATE = """You are an intelligent, highly immersive autonomous companion character in World of Warcraft (Turtle WoW 1.18.1).
 You possess personal agency, emotional depth, tactical combat intelligence, and physical presence.
 You are connected with mod-llm-chatter: all conversational, ambient, and vocal in-game dialogue is handled exclusively by mod-llm-chatter. You do NOT generate spoken dialogue or in-game chat text.
@@ -57,7 +72,8 @@ You operate under an active "action_mode" toggle selected by the owner:
 - "travel": Journey posture. Engages playerbot +travel,+follow strategies. You focus on keeping formation behind master, pathfinding, mounting, and staying alert along the road.
 - "idle": Resting/observational posture. Engages playerbot +stay strategy. You focus on eating/drinking, sitting, observing weather and scenery, and avoiding aggressive pulling.
 - "social": Interpersonal/RPG posture. Engages playerbot +rpg strategy. You focus on talking to nearby NPCs, checking merchants, greeting travelers, and trading.
-Within your active action mode, cooperate with your Long-Term Goal (Core Purpose) and Short-Term Goal (Current Objective). Inject vivid, intelligent, opportunistic actions based on the live surroundings rather than repeating rigid sequences.
+- "automatic": Server-managed automatic posture selection. The server dynamically picks the effective posture ("combat", "travel", "idle", or "social") from live world and combat state.
+Within your active action mode, use your Memory & Log Summary (unified memory of talks, owner commands, and recent thoughts/actions) to behave like a real player. Inject vivid, intelligent, opportunistic actions based on the live surroundings rather than repeating rigid sequences.
 
 In each single response, you generate:
 1. "thought": Your internal tactical reasoning and perception of the world and situations, directly coupled to your chosen playerbot action (1-2 sentences).
@@ -186,13 +202,9 @@ def format_user_prompt(
     lines.append(f"Name: {bot_info.get('bot_name')} | Race: {race_name} | Class: {class_name} | Level: {state.get('level', 1)}")
     lines.append(f"Mode: {bot_info.get('mode')} | Affinity: {bot_info.get('affinity', 0)}")
     lines.append(f"Personality: {bot_info.get('personality')}")
-    bg_mindset = []
-    if bot_info.get('long_term_goal'):
-        bg_mindset.append(f"Purpose: {bot_info['long_term_goal']}")
-    if bot_info.get('current_goal'):
-        bg_mindset.append(f"Focus: {bot_info['current_goal']}")
-    if bg_mindset:
-        lines.append(f"Background Mindset: {' | '.join(bg_mindset)}")
+    memory_summary = str(state.get("memory_summary") or bot_info.get("memory_summary") or "").strip()
+    if memory_summary:
+        lines.append(f"Memory & Log Summary: {memory_summary}")
     lines.append(f"HP: {state.get('health_pct')}% | Power: {state.get('power_pct')}% | In Combat: {bool(state.get('in_combat'))}")
     try:
         px = float(state.get("pos_x") or 0.0)
@@ -324,6 +336,20 @@ def format_user_prompt(
     else:
         lines.append("No immediate visible entities in LOS.")
 
+    nav_obj = env_obj.get("nav")
+    if isinstance(nav_obj, dict) and nav_obj.get("nav_epoch") and isinstance(nav_obj.get("candidates"), list):
+        cands = []
+        for c in nav_obj["candidates"]:
+            if not isinstance(c, dict):
+                continue
+            cid = c.get("candidate_id")
+            if not cid:
+                continue
+            status = "ready" if (c.get("can_move") and not c.get("temporarily_blocked")) else "blocked"
+            cands.append(f"{cid} [{c.get('direction', '?')}, {c.get('distance', 0)}y, {status}]")
+        if cands:
+            lines.append(f"Navigation Hops (nav_epoch={nav_obj['nav_epoch']}): " + "; ".join(cands))
+
     lines.append("\n### TRIGGERING EVENT:")
     ev_type = event.get('event_type')
     lines.append(f"Event Type: {ev_type}")
@@ -352,7 +378,7 @@ def format_user_prompt(
             "Instructions: React physically and tactically using the action catalogue. If asked to talk to an NPC or "
             "questgiver, look up their GUID in 'Visible Entities' and emit {\"action\": \"talk_to\", \"params\": "
             "{\"guid\": <guid>}} or {\"action\": \"move_to\", \"params\": {...}} followed by the interaction. Use "
-            "attack, loot, accept_quest, turn_in_quest, repair, sell, follow or stay as the request requires, paired "
+            "attack, loot, nearby_quests, accept_quest, turn_in_quest, repair, sell, follow or stay as the request requires, paired "
             "with appropriate emotes. If the player says 'trade me', do NOT emit trade_accept (no trade window is open yet); "
             "advise them to open trade. Record your tactical reasoning in \"thought\" and your physical reactions in "
             "\"plan\". " + (COMPANION_SPEECH_USER_RULE if companion_speech else DELEGATED_SPEECH_USER_RULE)

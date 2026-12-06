@@ -1,8 +1,11 @@
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendAutopilot.h"
+#include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendEnvironment.h"
+#include "AzerothFriendInspector.h"
+#include "AzerothFriendProgress.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendUtilities.h"
 #include "Camera.h"
@@ -128,17 +131,33 @@ namespace
         else if (cmd == "LIST")
         {
             Send(player, prefix, "LB");
-            auto list = Autopilot_MonitorList();
+            auto enrolledList = Autopilot_MonitorList();
+            std::unordered_map<uint32_t, AutopilotMonitorRow> enrolledByLow;
+            for (auto const& row : enrolledList)
+                enrolledByLow[static_cast<uint32_t>(row.guid)] = row;
+
+            auto ownedBots = AzerothFriendBotAdapter::ListOwnedBots(player);
             size_t count = 0;
-            for (auto const& row : list)
+            for (auto const& owned : ownedBots)
             {
-                Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(row.guid)));
+                Player* bot = sObjectAccessor.FindPlayer(owned.guid);
                 if (!CanInspect(player, bot))
                     continue;
+
+                uint32_t const lowGuid = bot->GetObjectGuid().GetCounter();
+                auto it = enrolledByLow.find(lowGuid);
+                bool const isEnrolled = (it != enrolledByLow.end());
+                std::string const tier = isEnrolled ? "enrolled" : "owned";
+                std::string const state = !bot->IsAlive() ? "dead" : (bot->IsInCombat() ? "fighting" : "idle");
+                std::string const zone = AzerothFriendProgress::ZoneName(bot->GetZoneId());
+                std::string const doing = isEnrolled ? it->second.doing : "";
+
                 Send(player, prefix, SafeFormat("L\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                                               row.guid, Clean(row.name), uint32_t(row.level), uint32_t(row.cls),
-                                               Utf8Truncate(Clean(row.zone), 48), Clean(row.tier), Clean(row.state),
-                                               Utf8Truncate(Clean(row.doing), 80)));
+                                               lowGuid, Clean(bot->GetName()), uint32_t(bot->GetLevel()),
+                                               uint32_t(bot->GetClass()),
+                                               Utf8Truncate(Clean(zone.empty() ? "In World" : zone), 48),
+                                               tier, state,
+                                               Utf8Truncate(Clean(doing), 80)));
                 ++count;
             }
             Send(player, prefix, SafeFormat("LZ\t{}", count));
@@ -162,10 +181,87 @@ namespace
             }
 
             std::vector<std::string> lines;
+            std::string denyReason;
+            if (pageName == "planner")
+            {
+                if (!AzerothFriendInspector::BuildPlannerDiagnosticsLines(player, bot, lines, denyReason))
+                {
+                    Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
+                    return;
+                }
+                SendPage(player, prefix, guid, pageName, lines);
+                AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, player, denyReason);
+                return;
+            }
+            if (pageName == "gear")
+            {
+                if (!AzerothFriendInspector::BuildGearLines(player, bot, lines, denyReason))
+                {
+                    Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
+                    return;
+                }
+                SendPage(player, prefix, guid, pageName, lines);
+                AzerothFriendInspector::BroadcastGearTelemetry(bot, player, denyReason);
+                return;
+            }
+            if (pageName == "bags")
+            {
+                uint32 reqPage = 1;
+                uint32 reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
+                if (parts.size() >= 4)
+                    try { reqPage = static_cast<uint32>(std::stoul(parts[3])); } catch (...) { reqPage = 1; }
+                if (parts.size() >= 5)
+                    try { reqPageSize = static_cast<uint32>(std::stoul(parts[4])); } catch (...) { reqPageSize = AzerothFriendInspector::kDefaultBagPageSize; }
+                if (!AzerothFriendInspector::BuildBagPageLines(player, bot, reqPage, reqPageSize, lines, denyReason))
+                {
+                    Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
+                    return;
+                }
+                SendPage(player, prefix, guid, pageName, lines);
+                AzerothFriendInspector::BroadcastBagsTelemetry(bot, player, reqPage, reqPageSize, denyReason);
+                return;
+            }
+
             if (Autopilot_MonitorPage(bot, pageName, lines))
                 SendPage(player, prefix, guid, pageName, lines);
             if (pageName == "overview")
                 AzerothFriendEnvironment::instance()->BroadcastTelemetry(bot, player);
+        }
+        else if ((cmd == "DIAG" || cmd == "GEAR" || cmd == "BAGS") && parts.size() >= 2)
+        {
+            uint64_t guid = 0;
+            try { guid = std::stoull(parts[1]); } catch (...) { return; }
+
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(guid)));
+            if (!bot || !bot->IsInWorld())
+            {
+                Send(player, prefix, SafeFormat("G\t{}", guid));
+                return;
+            }
+            if (!CanInspect(player, bot))
+            {
+                Send(player, prefix, "M\tCompanion unavailable or not owned by you.");
+                return;
+            }
+
+            std::string denyReason;
+            bool ok = false;
+            if (cmd == "DIAG")
+                ok = AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, player, denyReason);
+            else if (cmd == "GEAR")
+                ok = AzerothFriendInspector::BroadcastGearTelemetry(bot, player, denyReason);
+            else
+            {
+                uint32 reqPage = 1;
+                uint32 reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
+                if (parts.size() >= 3)
+                    try { reqPage = static_cast<uint32>(std::stoul(parts[2])); } catch (...) { reqPage = 1; }
+                if (parts.size() >= 4)
+                    try { reqPageSize = static_cast<uint32>(std::stoul(parts[3])); } catch (...) { reqPageSize = AzerothFriendInspector::kDefaultBagPageSize; }
+                ok = AzerothFriendInspector::BroadcastBagsTelemetry(bot, player, reqPage, reqPageSize, denyReason);
+            }
+            if (!ok)
+                Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion inspection denied." : denyReason)));
         }
         else if (cmd == "WATCH" && parts.size() >= 2)
         {
@@ -241,8 +337,21 @@ namespace
         {
             std::string const& sub = parts[1];
             std::string const& name = parts[2];
+            if ((sub == "on" || sub == "off" || sub == "replan") && !Autopilot_IsActive())
+            {
+                Send(player, prefix, "M\tAutopilot is disabled on the server.");
+                return;
+            }
+            std::string denyReason;
+            if (!AzerothFriendBotAdapter::FindOwnedBotByName(player, name, denyReason))
+            {
+                Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Owned bot not found." : denyReason)));
+                return;
+            }
             if (!Autopilot_MonitorCommand(player, sub, name))
                 Send(player, prefix, "M\tMonitor command rejected; see companion diagnostics.");
+            else if (sub == "on" || sub == "off")
+                HandleRequest(player, prefix, "LIST");
         }
     }
 }
@@ -278,6 +387,26 @@ void Monitor_Update(uint32_t diff)
         for (uint64_t w : finished)
             g_watches.erase(w);
     }
+}
+
+void Monitor_HandleCommand(Player* player, std::string const& payload)
+{
+    if (!player || !player->GetSession() || !sAzerothFriendConfig->enable)
+        return;
+
+    if (!g_mc.enable || player->GetSession()->GetSecurity() < g_mc.minSecurity)
+    {
+        Send(player, "AFUI", "H\t0");
+        Send(player, "AFUI", "M\tMonitor disabled or insufficient privileges.");
+        return;
+    }
+
+    HandleRequest(player, "AFUI", payload);
+}
+
+void Monitor_SendRoster(Player* player)
+{
+    Monitor_HandleCommand(player, "LIST");
 }
 
 AzerothFriendMonitorScript::AzerothFriendMonitorScript()

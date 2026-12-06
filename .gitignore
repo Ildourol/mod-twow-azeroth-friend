@@ -13,3 +13,11 @@ bin/
 __pycache__/
 *.pyc
 *.log
+
+# Local donor repositories and engineering support stay on this machine.
+Resources/
+/tools/verify_project.py
+/tools/friend_contract_check.py
+/tools/native_fixture_provider.py
+/tools/generate_catalogs.py
+*.bak

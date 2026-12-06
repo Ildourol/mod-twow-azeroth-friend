@@ -6,6 +6,7 @@
 #include <vector>
 
 class Player;
+class WorldObject;
 
 enum class AutopilotService : uint8_t
 {
@@ -47,6 +48,10 @@ namespace AzerothFriendWorldIndex
                      const std::vector<uint32_t>& objects, float minDistance, AutopilotPlace& out);
     const std::vector<uint32_t>& CreaturesDropping(uint32_t item);
     const std::vector<uint32_t>& ObjectsHolding(uint32_t item);
+    bool HasEligibleCreatureLootForItem(Player* bot, uint32_t lootId, uint32_t itemId,
+                                        WorldObject const* lootTarget = nullptr);
+    bool HasEligibleGameObjectLootForItem(Player* bot, uint32_t lootId, uint32_t itemId,
+                                          WorldObject const* lootTarget = nullptr);
     bool NearestSpellFocus(Player* bot, uint32_t focusId, AutopilotPlace& out);
     std::string SpellFocusName(uint32_t focusId);
     bool NearestMailbox(Player* bot, AutopilotPlace& out);

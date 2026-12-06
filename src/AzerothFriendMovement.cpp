@@ -29,7 +29,8 @@ namespace
     {
         if (!ai || !ai->GetAiObjectContext())
             return nullptr;
-        Unit* self = ai->GetAiObjectContext()->GetValue<Unit*>("self target")->Get();
+        auto* selfValue = ai->GetAiObjectContext()->GetValue<Unit*>("self target");
+        Unit* self = selfValue ? selfValue->Get() : nullptr;
         return self ? self->ToPlayer() : nullptr;
     }
 }

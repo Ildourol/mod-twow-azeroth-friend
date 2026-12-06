@@ -211,6 +211,8 @@ class TraceWriter:
                     entry["no_pos"] = True
                 if bot.get("map_id") is not None:
                     entry["map_id"] = int(bot["map_id"])
+                if bot.get("orientation") is not None:
+                    entry["orientation"] = float(bot["orientation"])
                 norm_bots.append(entry)
 
             self._write_record_locked(
@@ -322,3 +324,88 @@ class TraceWriter:
             tmp_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
             os.replace(str(tmp_path), str(summary_path))
             return summary_path
+
+
+def project_livestate_bot(
+    bot_guid: int,
+    state: Dict[str, Any],
+    bot_info: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Project observed LiveStateCache fields for one bot into a trace frame entry.
+
+    Returns None when live state or vitals are absent. Never fabricates missing
+    C++ telemetry such as facing, moving, or mob threat lists.
+    """
+    if not isinstance(state, dict) or not state.get("live_state"):
+        return None
+    if state.get("health_pct") is None:
+        return None
+
+    hp = int(state["health_pct"])
+    entry: Dict[str, Any] = {
+        "g": str(bot_guid),
+        "hp": hp,
+    }
+    if state.get("power_pct") is not None:
+        entry["pow"] = int(state["power_pct"])
+    if state.get("in_combat") is not None:
+        entry["combat"] = bool(state["in_combat"])
+    if state.get("is_dead") is not None:
+        entry["alive"] = not bool(state["is_dead"])
+    elif state.get("alive") is not None:
+        entry["alive"] = bool(state["alive"])
+    else:
+        entry["alive"] = hp > 0
+
+    lead = False
+    if "lead" in state:
+        lead = bool(state["lead"])
+    elif bot_info and "lead" in bot_info:
+        lead = bool(bot_info["lead"])
+    entry["lead"] = lead
+
+    pos_x = state.get("pos_x")
+    pos_y = state.get("pos_y")
+    if pos_x is not None and pos_y is not None:
+        entry["x"] = float(pos_x)
+        entry["y"] = float(pos_y)
+        if state.get("pos_z") is not None:
+            entry["z"] = float(state["pos_z"])
+    if state.get("map_id") is not None:
+        entry["map_id"] = int(state["map_id"])
+    if state.get("orientation") is not None:
+        entry["orientation"] = float(state["orientation"])
+    return entry
+
+
+def capture_livestate_frame(
+    trace_writer: Optional[TraceWriter],
+    live_state_cache: Any,
+    registered_bots: Dict[int, Dict[str, Any]],
+    now_monotonic: Optional[float] = None,
+    t_ms: Optional[int] = None,
+) -> bool:
+    """Sample fresh LiveState for owned/registered bots into `trace_writer`.
+
+    Skips disabled writers, unowned cache entries, stale/unfresh bots, and
+    incomplete states lacking observed vitals.
+    """
+    if trace_writer is None or not trace_writer.enabled:
+        return False
+    if live_state_cache is None or not registered_bots:
+        return False
+
+    bots_payload: List[Dict[str, Any]] = []
+    for bot_guid in sorted(registered_bots):
+        if not live_state_cache.is_fresh(bot_guid, now=now_monotonic):
+            continue
+        state = live_state_cache.snapshot(bot_guid, now=now_monotonic)
+        if not state:
+            continue
+        projected = project_livestate_bot(bot_guid, state, registered_bots.get(bot_guid))
+        if projected is not None:
+            bots_payload.append(projected)
+
+    if not bots_payload:
+        return False
+    return trace_writer.write_frame(bots_payload, t_ms=t_ms)

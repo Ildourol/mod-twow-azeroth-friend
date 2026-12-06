@@ -6,12 +6,19 @@
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
+#include "Maps/CellImpl.h"
+#include "Maps/GridNotifiers.h"
+#include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
 #include "ObjectAccessor.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <ctime>
+#include <deque>
+#include <fstream>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -21,6 +28,59 @@ namespace
     {
         static std::atomic<uint64> sequence{0};
         return ++sequence;
+    }
+
+    std::mutex g_diagMutex;
+    std::deque<AzerothFriendShared::DiagnosticEntry> g_diagRing;
+    constexpr size_t kMaxDiagnostics = 200;
+
+    void AppendDiagnosticToRing(std::string const& level, std::string const& category, uint32 botGuid, std::string const& message)
+    {
+        std::lock_guard<std::mutex> lock(g_diagMutex);
+        AzerothFriendShared::DiagnosticEntry entry;
+        entry.timestamp = static_cast<uint64>(std::time(nullptr));
+        entry.level = level;
+        entry.category = category;
+        entry.botGuid = botGuid;
+        entry.message = message;
+        g_diagRing.push_back(std::move(entry));
+        while (g_diagRing.size() > kMaxDiagnostics)
+            g_diagRing.pop_front();
+
+        if (sAzerothFriendConfig && sAzerothFriendConfig->debug)
+        {
+            std::ofstream out("logs/azeroth_friend_debug.log", std::ios::app);
+            if (out.is_open())
+            {
+                out << "[" << g_diagRing.back().timestamp << "] [" << level << "] [" << category << "]"
+                    << (botGuid ? " [bot:" + std::to_string(botGuid) + "]" : "")
+                    << " " << message << "\n";
+            }
+        }
+    }
+}
+
+namespace AzerothFriendCompat
+{
+    void EmitWarnLog(std::string const& message)
+    {
+        sLog.outBasic("%s", message.c_str());
+        AppendDiagnosticToRing("WARN", "log", 0, message);
+    }
+
+    void EmitErrorLog(std::string const& message)
+    {
+        sLog.outError("%s", message.c_str());
+        AppendDiagnosticToRing("ERROR", "log", 0, message);
+    }
+
+    void EmitDebugLog(std::string const& message)
+    {
+        if (sAzerothFriendConfig && sAzerothFriendConfig->debug)
+        {
+            sLog.outBasic("[AF-DBG] %s", message.c_str());
+            AppendDiagnosticToRing("DEBUG", "log", 0, message);
+        }
     }
 }
 
@@ -138,11 +198,60 @@ namespace AzerothFriendShared
         return map->GetCreature(ObjectGuid(HIGHGUID_UNIT, lowGuid));
     }
 
+    Creature* FindCreatureByCounter(WorldObject const* origin, uint32 lowGuid, float range)
+    {
+        if (!origin || !origin->GetMap() || !lowGuid)
+            return nullptr;
+
+        if (Creature* direct = origin->GetMap()->GetCreature(ObjectGuid(HIGHGUID_UNIT, lowGuid)))
+            return direct;
+
+        std::list<Creature*> nearby;
+        MaNGOS::AnyUnitInObjectRangeCheck check(origin, range);
+        MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(origin, searcher, range);
+        for (Creature* creature : nearby)
+        {
+            if (creature && creature->GetObjectGuid().GetCounter() == lowGuid)
+                return creature;
+        }
+        return nullptr;
+    }
+
     GameObject* FindGameObjectByCounter(Map* map, uint32 lowGuid)
     {
         if (!map || !lowGuid)
             return nullptr;
         return map->GetGameObject(ObjectGuid(HIGHGUID_GAMEOBJECT, lowGuid));
+    }
+
+    GameObject* FindGameObjectByCounter(WorldObject const* origin, uint32 lowGuid, float range)
+    {
+        if (!origin || !origin->GetMap() || !lowGuid)
+            return nullptr;
+
+        if (GameObject* direct = origin->GetMap()->GetGameObject(ObjectGuid(HIGHGUID_GAMEOBJECT, lowGuid)))
+            return direct;
+
+        struct AnyGameObjectInRangeCheck
+        {
+            WorldObject const* i_obj;
+            float i_range;
+            AnyGameObjectInRangeCheck(WorldObject const* obj, float range) : i_obj(obj), i_range(range) {}
+            WorldObject const& GetFocusObject() const { return *i_obj; }
+            bool operator()(GameObject* go) const { return go && i_obj->IsWithinDistInMap(go, i_range); }
+        };
+
+        std::list<GameObject*> nearby;
+        AnyGameObjectInRangeCheck check(origin, range);
+        MaNGOS::GameObjectListSearcher<AnyGameObjectInRangeCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(origin, searcher, range);
+        for (GameObject* go : nearby)
+        {
+            if (go && go->GetObjectGuid().GetCounter() == lowGuid)
+                return go;
+        }
+        return nullptr;
     }
 
     Player* FindPlayerByCounter(uint32 lowGuid)
@@ -152,10 +261,40 @@ namespace AzerothFriendShared
         return sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, lowGuid));
     }
 
+    void RecordDiagnostic(std::string const& level, std::string const& category, uint32 botGuid, std::string const& message)
+    {
+        AppendDiagnosticToRing(level, category, botGuid, message);
+    }
+
+    std::vector<DiagnosticEntry> GetRecentDiagnostics(uint32 limit, uint32 botGuidFilter)
+    {
+        std::lock_guard<std::mutex> lock(g_diagMutex);
+        std::vector<DiagnosticEntry> result;
+        if (limit == 0)
+            return result;
+
+        for (auto it = g_diagRing.rbegin(); it != g_diagRing.rend() && result.size() < limit; ++it)
+        {
+            if (botGuidFilter && it->botGuid && it->botGuid != botGuidFilter)
+                continue;
+            result.push_back(*it);
+        }
+        std::reverse(result.begin(), result.end());
+        return result;
+    }
+
+    void ClearDiagnostics()
+    {
+        std::lock_guard<std::mutex> lock(g_diagMutex);
+        g_diagRing.clear();
+    }
+
     void QueueEvent(uint32 botGuid, std::string const& eventType, uint8 priority,
                     uint32 sourceGuid, std::string const& sourceName, std::string const& payloadJson)
     {
-        if (!botGuid || (sAFLiveState && !sAFLiveState->IsBotBridgeEnabled(botGuid)))
+        if (!botGuid ||
+            (sAzerothFriendConfig->nativeModeEnable && !sAzerothFriendConfig->liveStateEnable) ||
+            (sAFLiveState && !sAFLiveState->IsBotBridgeEnabled(botGuid)))
             return;
 
         std::string query = "INSERT INTO azeroth_friend_events "

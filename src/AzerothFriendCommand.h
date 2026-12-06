@@ -1,9 +1,11 @@
 #pragma once
 
 #include "ScriptObjects.h"
+#include <string>
 #include <vector>
 
 class ChatCommand;
+class Player;
 
 namespace AzerothFriend
 {

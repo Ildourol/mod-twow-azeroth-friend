@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_bots` (
     `bot_name` VARCHAR(64) NOT NULL,
     `enabled` TINYINT(1) NOT NULL DEFAULT 1,
     `bridge_enabled` TINYINT(1) NOT NULL DEFAULT 1,
-    `action_mode` ENUM('combat', 'travel', 'idle', 'social') NOT NULL DEFAULT 'travel',
+    `action_mode` ENUM('combat', 'travel', 'idle', 'social', 'automatic') NOT NULL DEFAULT 'travel',
     `mode` ENUM('companion', 'autonomous', 'guard', 'idle') NOT NULL DEFAULT 'companion',
     `master_guid` INT UNSIGNED DEFAULT NULL,
     `master_name` VARCHAR(64) DEFAULT NULL,
@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_bots` (
     `personality` VARCHAR(255) DEFAULT 'A helpful and courageous adventurer with a touch of dry humor',
     `current_goal` VARCHAR(255) DEFAULT 'Explore and assist my companions',
     `long_term_goal` TEXT NULL,
+    `autonomy_enabled` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `goal_status` VARCHAR(16) NOT NULL DEFAULT 'paused',
+    `goal_progress` TEXT NULL,
+    `goal_result` TEXT NULL,
+    `control_revision` BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`bot_guid`),
@@ -73,7 +78,7 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_actions` (
     `plan_id` VARCHAR(64) NOT NULL,
     `step_index` TINYINT UNSIGNED NOT NULL DEFAULT 0,
     `total_steps` TINYINT UNSIGNED NOT NULL DEFAULT 1,
-    `action_type` VARCHAR(32) NOT NULL,
+    `action_type` VARCHAR(96) NOT NULL,
     `params_json` JSON NOT NULL,
     `thought` TEXT DEFAULT NULL,
     `control_revision` INT UNSIGNED NULL DEFAULT NULL,
@@ -83,6 +88,8 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_actions` (
     `dedup_key` VARCHAR(64) NULL DEFAULT NULL,
     `expires_at` TIMESTAMP NULL DEFAULT NULL,
     `status` ENUM('pending', 'in_progress', 'completed', 'failed', 'interrupted') NOT NULL DEFAULT 'pending',
+    `claim_token` VARCHAR(64) NULL DEFAULT NULL,
+    `claimed_at` TIMESTAMP NULL DEFAULT NULL,
     `failure_reason` VARCHAR(255) DEFAULT NULL,
     `result_json` LONGTEXT DEFAULT NULL,
     `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -94,7 +101,8 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_actions` (
     KEY `idx_plan` (`plan_id`),
     KEY `idx_actions_active` (`bot_guid`, `status`, `plan_id`, `step_index`),
     KEY `idx_actions_completion` (`status`, `completed_at`),
-    KEY `idx_actions_dedup` (`bot_guid`, `dedup_key`)
+    KEY `idx_actions_dedup` (`bot_guid`, `dedup_key`),
+    KEY `idx_actions_claim_token` (`bot_guid`, `status`, `claim_token`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Executable action catalogue
@@ -170,4 +178,79 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_consumer_checkpoints` (
     `overlap_seconds` INT UNSIGNED NOT NULL DEFAULT 30,
     `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`consumer`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Autopilot state, snapshots, and events
+CREATE TABLE IF NOT EXISTS `azeroth_friend_autopilot` (
+    `bot_guid` BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+    `mode` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = selection rules decide, 1 = forced on, 2 = forced off',
+    `enrolled` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `source` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Which rule or command enrolled it',
+    `style` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'Playstyle in a few words',
+    `outlook` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'in-character, player or metagamer',
+    `profile` TEXT NULL COMMENT 'Character profile description',
+    `kills_total` INT UNSIGNED NOT NULL DEFAULT 0,
+    `deaths_total` INT UNSIGNED NOT NULL DEFAULT 0,
+    `quests_total` INT UNSIGNED NOT NULL DEFAULT 0,
+    `dungeons_total` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Dungeon entries since enrollment',
+    `doing` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'Current activity label',
+    `doing_since` INT UNSIGNED NOT NULL DEFAULT 0,
+    `decided_by` VARCHAR(16) NOT NULL DEFAULT '',
+    `strategies` VARCHAR(2000) NOT NULL DEFAULT '' COMMENT 'Strategies switched with nc/co: +nc:grind,-co:aoe',
+    `last_results` VARCHAR(2000) NOT NULL DEFAULT '' COMMENT 'Last orders and outcomes, one per line',
+    `goal_kind` VARCHAR(24) NOT NULL DEFAULT '' COMMENT 'reach_level, reach_skill, earn_gold, explore_zone, complete_quests, run_dungeon, free; empty = none',
+    `goal_target` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'Display form of the target',
+    `goal_target_id` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Zone or skill id',
+    `goal_value` INT UNSIGNED NOT NULL DEFAULT 0,
+    `goal_baseline` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Counter value when the goal was set',
+    `goal_set_at` INT UNSIGNED NOT NULL DEFAULT 0,
+    `goal_text` VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'Goal in character words',
+    `last_reason` VARCHAR(255) NOT NULL DEFAULT '',
+    `baseline` VARCHAR(4000) NOT NULL DEFAULT '' COMMENT 'Both engines strategies before changes: nc:a,b;co:c,d',
+    `plan_until` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Next consultation timestamp',
+    `last_plan_at` INT UNSIGNED NOT NULL DEFAULT 0,
+    `enrolled_at` INT UNSIGNED NOT NULL DEFAULT 0,
+    `updated_at` INT UNSIGNED NOT NULL DEFAULT 0,
+    INDEX `idx_enrolled` (`enrolled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `azeroth_friend_autopilot_snapshots` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `bot_guid` BIGINT UNSIGNED NOT NULL,
+    `taken_at` INT UNSIGNED NOT NULL,
+    `level` TINYINT UNSIGNED NOT NULL,
+    `xp` INT UNSIGNED NOT NULL,
+    `money` INT UNSIGNED NOT NULL COMMENT 'Copper',
+    `map_id` SMALLINT UNSIGNED NOT NULL,
+    `zone_id` INT UNSIGNED NOT NULL,
+    `area_id` INT UNSIGNED NOT NULL,
+    `durability_pct` TINYINT UNSIGNED NOT NULL,
+    `free_bag_slots` SMALLINT UNSIGNED NOT NULL,
+    `quests_active` TINYINT UNSIGNED NOT NULL,
+    `quests_rewarded` INT UNSIGNED NOT NULL COMMENT 'Lifetime, from the character',
+    `kills_total` INT UNSIGNED NOT NULL COMMENT 'Since enrollment',
+    `deaths_total` INT UNSIGNED NOT NULL COMMENT 'Since enrollment',
+    `quests_total` INT UNSIGNED NOT NULL COMMENT 'Completions since enrollment',
+    `professions` VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'skillId:value/max,...',
+    INDEX `idx_bot_time` (`bot_guid`, `taken_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `azeroth_friend_autopilot_events` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `bot_guid` BIGINT UNSIGNED NOT NULL,
+    `at` INT UNSIGNED NOT NULL,
+    `type` VARCHAR(32) NOT NULL,
+    `detail` VARCHAR(255) NOT NULL DEFAULT '',
+    INDEX `idx_bot_id` (`bot_guid`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Latest AI-suggested actions and summary per bot/owner/revision
+CREATE TABLE IF NOT EXISTS `azeroth_friend_suggestion_result` (
+    `bot_guid` INT UNSIGNED NOT NULL PRIMARY KEY,
+    `owner_guid` INT UNSIGNED NOT NULL,
+    `control_revision` INT UNSIGNED NOT NULL DEFAULT 0,
+    `suggested_actions` TEXT NULL,
+    `action_summary` TEXT NULL,
+    `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY `idx_owner_revision` (`owner_guid`, `control_revision`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

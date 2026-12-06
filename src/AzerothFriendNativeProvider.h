@@ -33,6 +33,52 @@ namespace AzerothFriend
         uint32 maxPlanSteps = 3;
     };
 
+    struct NativeStepCorrelation
+    {
+        uint64 seq = 0;
+        uint64 actionId = 0;
+        std::string planId;
+        uint8 stepIndex = 0;
+        uint8 totalSteps = 1;
+        std::string actionType;
+        std::string stage;
+        std::string outcomeCode;
+        std::string detail;
+        bool verifiedStepOutcome = false;
+        bool objectiveCompleted = false;
+    };
+
+    struct NativeHostileNpc
+    {
+        uint32 guid = 0;
+        uint32 guidEntry = 0;
+        std::string name;
+        uint32 level = 0;
+        int32 levelDiff = 0;
+        float dist = 0.0f;
+        bool inCombat = false;
+        bool elite = false;
+        bool isMasterTarget = false;
+        bool viable = true;
+    };
+
+    struct NativeChatMessage
+    {
+        std::string channel;
+        std::string speaker;
+        std::string text;
+        bool isCommand = false;
+        time_t timestamp = 0;
+    };
+
+    struct NativeFriendlyNpc
+    {
+        uint32 guid = 0;
+        std::string name;
+        std::string role;
+        float dist = 0.0f;
+    };
+
     struct NativeBotSnapshot
     {
         uint32 botGuid = 0;
@@ -40,6 +86,7 @@ namespace AzerothFriend
         uint32 masterGuid = 0;
         uint32 controlRevision = 0;
         uint32 mapId = 0;
+        uint32 instanceId = 0;
         uint32 zoneId = 0;
         float x = 0.0f;
         float y = 0.0f;
@@ -52,10 +99,23 @@ namespace AzerothFriend
         uint64 generation = 0;
         float masterDist = 0.0f;
         bool masterInCombat = false;
+        bool masterHasHostileTarget = false;
+        uint32 masterTargetGuid = 0;
         std::string actionMode = "travel";
-        std::string currentGoal;
-        std::string longTermGoal;
+        std::string effectiveMode = "travel";
+        std::string modeReason = "explicit";
+        std::string personality;
+        std::string memorySummary;
         std::vector<std::string> recentOutcomes;
+        std::vector<NativeStepCorrelation> correlatedOutcomes;
+        std::vector<NativeChatMessage> recentChat;
+        std::vector<NativeHostileNpc> hostileNpcs;
+        std::vector<NativeFriendlyNpc> nearbyFriendlyNpcs;
+        std::string navJson = "{}";
+        std::string activeQuestsJson = "[]";
+        uint16 freeBagSlots = 0;
+        uint16 grayItemCount = 0;
+        uint8 lowestDurabilityPct = 100;
     };
 
     struct NativePlannedStep
@@ -69,10 +129,13 @@ namespace AzerothFriend
         uint32 botGuid = 0;
         uint32 controlRevision = 0;
         uint32 mapId = 0;
+        uint32 instanceId = 0;
+        uint32 masterGuid = 0;
         uint64 generation = 0;
         bool ok = false;
         std::string posture;
         std::string thought;
+        std::string tokenUsage;
         std::string error;
         std::vector<NativePlannedStep> steps;
     };
@@ -80,6 +143,14 @@ namespace AzerothFriend
     class NativeProviderService
     {
     public:
+        struct Diagnostics
+        {
+            uint32 eligibleBots = 0;
+            uint64 requestsScheduled = 0;
+            uint64 validResponses = 0;
+            uint64 failedResponses = 0;
+        };
+
         static NativeProviderService* instance();
 
         void Start();
@@ -88,6 +159,12 @@ namespace AzerothFriend
         void Update(uint32 diffMs);
 
         bool IsRunning() const { return _running.load(); }
+        Diagnostics GetDiagnostics() const { return _diagnostics; }
+
+        std::string DescribeCompanion(Player* bot, Player* owner);
+        bool HasCommittedPlan(uint32 botGuid, time_t now) const;
+        void NotifyChatHeard(uint32 botGuid, std::string const& channel, std::string const& speaker,
+                             std::string const& text, bool isCommand);
 
     private:
         NativeProviderService() = default;
@@ -112,10 +189,16 @@ namespace AzerothFriend
             time_t nextAllowedPlanAt = 0;
             uint32 consecutiveFailures = 0;
             std::string activePlanId;
+            std::string lastSkipReason;
             std::vector<std::string> recentOutcomes;
+            std::vector<NativeStepCorrelation> correlatedOutcomes;
+            std::vector<NativeChatMessage> recentChat;
         };
 
+        Diagnostics _diagnostics;
+
         void WorkerLoop();
+        void EvaluateFallbackPostures(uint32 diffMs);
         void ScheduleNextPlans(uint32 diffMs);
         void DrainResponses();
         void ObserveBotOutcomes(uint32 botGuid, BotNativeState& state);
@@ -129,14 +212,16 @@ namespace AzerothFriend
         std::atomic<bool> _stopping{false};
         std::atomic<uint64> _generation{0};
         uint32 _scheduleTimerMs = 0;
+        uint32 _postureFallbackTimerMs = 0;
 
         mutable std::mutex _mutex;
+        mutable std::mutex _botStatesMutex;
         std::condition_variable _cv;
         std::deque<NativePlanRequest> _requests;
         std::deque<NativePlanResponse> _responses;
         std::unordered_map<uint32, uint64> _inFlightBots;
         std::unordered_map<uint32, BotNativeState> _botStates;
-        std::thread _worker;
+        std::vector<std::thread> _workers;
     };
 }
 

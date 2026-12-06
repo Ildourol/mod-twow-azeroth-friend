@@ -8,21 +8,61 @@
 #include <vector>
 
 struct ItemPrototype;
+class WorldObject;
 
 namespace AzerothFriendBotController
 {
     bool MoveTo(Player* bot, float x, float y, float z, float range = 1.0f);
+    bool MoveToNpcInteractRange(Player* bot, WorldObject const* target);
+    bool MoveToNpcInteractRangeCoords(Player* bot, float x, float y, float z);
+    void UpdatePendingNpcInteractions(uint32 diffMs);
+    bool HasPendingNpcInteraction(uint32 botGuid);
+    void ClearPendingNpcInteractions();
+    void CancelPendingNpcInteraction(uint32 botGuid);
     bool Attack(Player* bot, uint32 targetGuid);
+    bool AttackCreature(Player* bot, Creature* target);
     bool CastSpell(Player* bot, uint32 spellId, uint32 targetGuid = 0, Unit* resolvedTarget = nullptr);
     uint32 ResolveSpellId(Player* bot, std::string const& spellName, uint8 rank = 0);
     bool Interact(Player* bot, uint32 targetGuid);
+    bool TalkToNpc(Player* bot, Player* master, std::string const& targetQuery, std::string const& kind, std::string& outMessage);
     bool Loot(Player* bot);
     bool AcceptQuest(Player* bot, uint32 questId);
+    bool AcceptQuest(Player* bot, uint32 questId, std::string& outMessage, Player* master = nullptr);
+    bool AcceptQuestByQuery(Player* bot, Player* master, std::string const& query, std::string& outMessage);
+    bool ListNearbyEligibleQuests(Player* bot, Player* master, float radius, std::string& outMessage);
+    bool AcceptNearbyEligibleQuests(Player* bot, Player* master, std::string& outMessage);
     bool TurnInQuest(Player* bot, uint32 questId);
+    bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage);
     bool Say(Player* bot, std::string const& message, std::string const& channel = "party");
     bool Emote(Player* bot, std::string const& emoteName);
     bool Follow(Player* bot, Player* master = nullptr);
     bool Stop(Player* bot);
+    bool Come(Player* bot, Player* master, std::string& outMessage);
+    bool Guard(Player* bot, std::string& outMessage);
+    bool Free(Player* bot, std::string& outMessage);
+    bool Flee(Player* bot, Player* master, std::string& outMessage);
+    bool SetFormation(Player* bot, std::string const& formation, std::string& outMessage);
+    bool SetStance(Player* bot, std::string const& stance, std::string& outMessage);
+    bool StopCombat(Player* bot, std::string& outMessage);
+    bool AttackMyTarget(Player* bot, Player* master, std::string& outMessage);
+    bool Interrupt(Player* bot, Player* master, uint32 targetGuid, std::string& outMessage);
+    bool Pull(Player* bot, Player* master, uint32 targetGuid, uint32 joinDelaySeconds,
+              std::string const& mode, bool pullback, std::string& outMessage);
+    bool EndPull(Player* bot, std::string& outMessage);
+    bool Engage(Player* bot, Player* master, std::string& outMessage);
+    bool ControlledSpread(Player* bot, Player* master, float distanceYards, bool hasDistance,
+                          std::string const& mode, std::string& outMessage);
+    bool ResetSpread(Player* bot, Player* master, std::string& outMessage);
+    bool CrowdControlMark(Player* bot, Player* master, std::string const& mark, std::string& outMessage);
+    bool FocusSkull(Player* bot, Player* master, uint32 targetGuid, std::string& outMessage);
+    bool ToggleCombatBehavior(Player* bot, std::string const& key, std::string const& mode, std::string& outMessage);
+    bool EatFood(Player* bot, std::string& outMessage);
+    bool DrinkWater(Player* bot, std::string& outMessage);
+    bool RestRecovery(Player* bot, std::string& outMessage);
+    bool Rebuff(Player* bot, std::string& outMessage);
+    bool ReadyCheck(Player* bot, std::string& outMessage);
+    bool ReleaseSpirit(Player* bot, std::string& outMessage);
+    bool CorpseRun(Player* bot, std::string& outMessage);
     bool AcceptDuel(Player* bot);
     bool DeclineDuel(Player* bot);
     bool InitiateDuel(Player* bot, uint32 targetGuid);
@@ -59,8 +99,10 @@ namespace AzerothFriendBotController
     bool ClaimBot(Player* bot);
     void ReleaseBot(Player* bot);
     bool IsBotClaimed(Player* bot);
+    void PurgeClaimForGuid(ObjectGuid guid);
 
     std::string CollectSelfContext(Player* bot);
+    std::string BuildBoundedActiveQuestsJson(Player* bot, uint32 maxQuests = 6);
 
     bool ExecutePlayerbotCommand(Player* bot, std::string const& command, Player* senderOverride = nullptr);
 

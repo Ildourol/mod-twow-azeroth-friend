@@ -9,6 +9,37 @@
 #define strcasecmp _stricmp
 #endif
 
+namespace
+{
+    std::string TrimConfigValue(std::string value)
+    {
+        auto notSpace = [](unsigned char c) { return !std::isspace(c); };
+        value.erase(value.begin(), std::find_if(value.begin(), value.end(), notSpace));
+        value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(), value.end());
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+        {
+            value = value.substr(1, value.size() - 2);
+            value.erase(value.begin(), std::find_if(value.begin(), value.end(), notSpace));
+            value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(), value.end());
+        }
+        return value;
+    }
+
+    bool IsPlaceholderApiKey(std::string const& value)
+    {
+        return value.empty() || strcasecmp(value.c_str(), "YOUR_API_KEY_HERE") == 0;
+    }
+
+    std::string NormalizeProviderEndpoint(std::string value)
+    {
+        while (value.size() > 8 && value.back() == '/')
+            value.pop_back();
+        if (value.size() >= 3 && value.compare(value.size() - 3, 3, "/v1") == 0)
+            value += "/chat/completions";
+        return value;
+    }
+}
+
 AzerothFriendConfig* AzerothFriendConfig::instance()
 {
     static AzerothFriendConfig instance;
@@ -21,7 +52,7 @@ void AzerothFriendConfig::Load()
 
     enable = GetConfigBool("AzerothFriend.Enable", false);
     botControlEnable = GetConfigBool("AzerothFriend.BotControl.Enable", false);
-    debug = GetConfigBool("AzerothFriend.Debug", false);
+    debug = GetConfigBool("AzerothFriend.Debug", true);
     tickIntervalMs = GetConfigUInt32("AzerothFriend.TickIntervalMs", 500);
 
     maxControlledBots = GetConfigUInt32("AzerothFriend.ControlledBots.MaxCount", 1);
@@ -133,7 +164,7 @@ void AzerothFriendConfig::Load()
     downtimeInns = GetConfigBool("AzerothFriend.Autonomous.DowntimeInns", true);
 
     mindsetEnable = GetConfigBool("AzerothFriend.Mindset.Enable", true);
-    mindsetCommitmentSeconds = GetConfigUInt32("AzerothFriend.Mindset.CommitmentSeconds", 15);
+    mindsetCommitmentSeconds = GetConfigUInt32("AzerothFriend.Mindset.CommitmentSeconds", 20);
     mindsetAllowOpportunistic = GetConfigBool("AzerothFriend.Mindset.AllowOpportunistic", true);
 
     hearOtherBots = GetConfigBool("AzerothFriend.Chatter.HearOtherBots", true);
@@ -144,17 +175,41 @@ void AzerothFriendConfig::Load()
     grindMaxLeashRadius = std::min(150.0f, std::max(20.0f, GetConfigFloat("AzerothFriend.Grind.MaxLeashRadiusYards", 90.0f)));
 
     nativeModeEnable = GetConfigBool("AzerothFriend.NativeMode.Enable", true);
-    nativeModeProviderUrl = GetConfigString("AiPlayerbot.LLMApiEndpoint", "https://api.openai.com/v1/chat/completions");
-    nativeModeModel = GetConfigString("AzerothVoices.Model", "gpt-4.1-mini");
-    nativeModeApiKey = GetConfigString("AiPlayerbot.LLMApiKey", "env:OPENAI_API_KEY");
-    nativeModeCaCertFile = GetConfigString("AzerothVoices.CACertFile", "");
+
+    std::string const friendUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AzerothFriend.LLM.BaseUrl", "")));
+    std::string const botUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiEndpoint", "")));
+    std::string const friendKey = TrimConfigValue(GetConfigString("AzerothFriend.LLM.ApiKey", ""));
+    bool const explicitFriendKey = !IsPlaceholderApiKey(friendKey);
+    nativeModeProviderUrl = friendUrl;
+    if (nativeModeProviderUrl.empty())
+        nativeModeProviderUrl = !explicitFriendKey && !botUrl.empty() ? botUrl : "https://api.openai.com/v1/chat/completions";
+
+    std::string const friendModel = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Model", ""));
+    std::string const voicesModel = TrimConfigValue(GetConfigString("AzerothVoices.Model", ""));
+    nativeModeModel = !friendModel.empty() ? friendModel : (!voicesModel.empty() ? voicesModel : "gpt-4o-mini");
+
+    std::string const botKey = TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiKey", ""));
+    nativeModeApiKey.clear();
+    if (explicitFriendKey)
+        nativeModeApiKey = friendKey;
+    else if (nativeModeProviderUrl == botUrl && !IsPlaceholderApiKey(botKey))
+        nativeModeApiKey = botKey;
+    else if (nativeModeProviderUrl == "https://api.openai.com/v1/chat/completions" ||
+             nativeModeProviderUrl == "https://api.openai.com/v1/responses")
+        nativeModeApiKey = "env:OPENAI_API_KEY";
+
+    nativeModeCaCertFile = TrimConfigValue(GetConfigString("AzerothVoices.CACertFile", ""));
     nativeModeAllowInsecureLocalHttp = GetConfigBool("AzerothVoices.AllowLocalHttp", true);
-    nativeModeAllowedHttpHosts = GetConfigString("AzerothVoices.AllowedHttpHosts", "");
+    nativeModeAllowedHttpHosts = TrimConfigValue(GetConfigString("AzerothVoices.AllowedHttpHosts", ""));
     nativeModeConnectTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(1, GetConfigUInt32("AzerothVoices.ConnectTimeoutSeconds", 10)));
-    nativeModeRequestTimeoutSeconds = std::min<uint32>(120, std::max<uint32>(2, GetConfigUInt32("AiPlayerbot.LLMGenerationTimeout", 20)));
+    nativeModeRequestTimeoutSeconds = std::min<uint32>(120, std::max<uint32>(2, GetConfigUInt32("AiPlayerbot.LLMGenerationTimeout", 60)));
     nativeModeMaxResponseBytes = std::min<uint32>(262144, std::max<uint32>(4096, GetConfigUInt32("AzerothFriend.NativeMode.MaxResponseBytes", 65536)));
-    nativeModePlanIntervalSeconds = std::min<uint32>(300, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NativeMode.PlanIntervalSeconds", 15)));
+    nativeModePlanIntervalSeconds = std::min<uint32>(300, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NativeMode.PlanIntervalSeconds", 30)));
     nativeModeMaxPlanSteps = std::min<uint32>(5, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.NativeMode.MaxPlanSteps", 3)));
+
+    npcInteractApproachDistance = std::min(3.0f, std::max(1.0f, GetConfigFloat("AzerothFriend.NpcInteract.ApproachDistance", 2.2f)));
+    npcInteractHoldSeconds = std::min<uint32>(60, GetConfigUInt32("AzerothFriend.NpcInteract.HoldSeconds", 12));
+    npcInteractApproachTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NpcInteract.ApproachTimeoutSeconds", 20)));
 
     AF_LOG_INFO("[AzerothFriend] Configuration loaded (Enabled: {}, StorageMode: {}, Controlled bots: {} (max: {}), Primary: '{}')",
                 enable ? "Yes" : "No", storageMode == 1 ? "RAM" : "SQL", controlledBots.size(), maxControlledBots, GetPrimaryBotName());

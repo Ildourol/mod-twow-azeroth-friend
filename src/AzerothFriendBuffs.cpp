@@ -174,6 +174,12 @@ void Buffs_LoadConfig()
     c.minManaPct    = std::min<uint32_t>(100, AzerothFriendCompat::GetConfigUInt32("AzerothFriend.Buff.MinManaPct", 40));
     g_bc = c;
     g_bots.clear();
+    g_refused.clear();
+}
+
+void ClearBot(uint64_t botGuid)
+{
+    g_bots.erase(botGuid);
 }
 
 void Buffs_Update(uint32_t diff)
@@ -203,8 +209,13 @@ void Buffs_Update(uint32_t diff)
         if (!ai)
             continue;
 
+        Player* master = ai->GetLiveMaster();
         std::string denyReason;
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, denyReason))
+            continue;
+
+        // TortoiseBots already manages buffs for its own party.
+        if (bot->GetGroup() && bot->GetGroup() == master->GetGroup())
             continue;
 
         uint64_t const guid = bot->GetObjectGuid().GetRawValue();
@@ -219,7 +230,6 @@ void Buffs_Update(uint32_t diff)
         if (mine.spells.empty() || !CanBuffNow(bot))
             continue;
 
-        Player* master = ai->GetLiveMaster();
         if (master && master->IsInWorld() && master->IsAlive() && bot->IsWithinDistInMap(master, g_bc.range))
         {
             uint64_t const key = PairKey(guid, master->GetObjectGuid().GetRawValue());

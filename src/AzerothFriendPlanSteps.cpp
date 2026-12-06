@@ -1,9 +1,17 @@
 #include "AzerothFriendPlanSteps.h"
 #include "AzerothFriendActionDispatcher.h"
+#include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendCompat.h"
+#include "AzerothFriendLiveState.h"
 #include "AzerothFriendMovement.h"
+#include "AzerothFriendNavHops.h"
 #include "AzerothFriendPlayerbot.h"
+#include "AzerothFriendShared.h"
+#if HAVE_TORTOISEBOTS
+#include "ai/playerbot/PlayerbotAIConfig.h"
+#endif
 #include "Maps/Map.h"
+#include "ObjectAccessor.h"
 #include "Objects/Player.h"
 #include "World.h"
 
@@ -30,6 +38,9 @@ namespace
     {
         uint32 mapId = 0;
         uint32 instanceId = 0;
+        uint32 hopBotGuid = 0;
+        uint32 hopControlRevision = 0;
+        std::string hopSectorKey;
         std::chrono::steady_clock::time_point waitUntil{};
     };
 
@@ -166,6 +177,45 @@ namespace
         return true;
     }
 
+    bool TryExtractJsonString(std::string const& json, std::string const& key, std::string& outVal, bool& outPresent)
+    {
+        outPresent = false;
+        outVal.clear();
+
+        std::regex keyPattern("\"" + key + "\"\\s*:\\s*");
+        std::smatch keyMatch;
+        if (!std::regex_search(json, keyMatch, keyPattern))
+            return true;
+
+        outPresent = true;
+        auto it = keyMatch.suffix().first;
+        auto const end = json.end();
+        while (it != end && std::isspace(static_cast<unsigned char>(*it)))
+            ++it;
+        if (it == end || *it != '"')
+            return false;
+
+        ++it;
+        auto const strStart = it;
+        while (it != end && *it != '"')
+        {
+            if (*it == '\\')
+                return false;
+            ++it;
+        }
+        if (it == end)
+            return false;
+
+        outVal.assign(strStart, it);
+        ++it;
+        while (it != end && std::isspace(static_cast<unsigned char>(*it)))
+            ++it;
+        if (it != end && *it != ',' && *it != '}' && *it != ']')
+            return false;
+
+        return true;
+    }
+
     bool ValidateOptionalMapMatch(Player* bot, std::string const& paramsJson, std::string& outMessage)
     {
         uint32 mapId = 0;
@@ -201,7 +251,7 @@ namespace
 #endif
 }
 
-bool StartAzerothFriendPlanStep(Player* bot, BotActiveAction& step, std::string& outMessage)
+bool StartAzerothFriendPlanStepImpl(Player* bot, BotActiveAction& step, std::string& outMessage)
 {
 #if !HAVE_TORTOISEBOTS
     (void)bot;
@@ -341,12 +391,132 @@ bool StartAzerothFriendPlanStep(Player* bot, BotActiveAction& step, std::string&
         return true;
     }
 
+    if (step.actionType == "move_hop")
+    {
+        uint32 navEpoch = 0;
+        bool hasEpoch = false;
+        std::string candidateId;
+        bool hasCandidate = false;
+        uint32 planOwnerGuid = 0;
+        bool hasPlanOwner = false;
+
+        if (!TryExtractJsonUint32(step.paramsJson, "nav_epoch", navEpoch, hasEpoch) || !hasEpoch || navEpoch == 0 ||
+            !TryExtractJsonString(step.paramsJson, "candidate_id", candidateId, hasCandidate) || !hasCandidate ||
+            !AzerothFriendNavHops::IsValidCandidateId(candidateId))
+        {
+            step.outcomeCode = "rejected_invalid_params";
+            outMessage = "move_hop requires positive nav_epoch and valid candidate_id.";
+            return false;
+        }
+
+        if (!TryExtractJsonUint32(step.paramsJson, "_plan_owner_guid", planOwnerGuid, hasPlanOwner))
+        {
+            step.outcomeCode = "hop_owner_mismatch";
+            outMessage = "move_hop invalid _plan_owner_guid parameter.";
+            return false;
+        }
+
+        if (!sAFLiveState)
+        {
+            step.outcomeCode = "hop_owner_mismatch";
+            outMessage = "move_hop unavailable: LiveState service missing.";
+            return false;
+        }
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        AzerothFriend::BotControlRecord liveControl;
+        if (!sAFLiveState->GetBotControl(botGuid, liveControl) || !liveControl.enabled || liveControl.masterGuid == 0)
+        {
+            step.outcomeCode = "hop_owner_mismatch";
+            outMessage = "move_hop rejected: bot has no active owner control record.";
+            return false;
+        }
+
+        if (hasPlanOwner && planOwnerGuid != liveControl.masterGuid)
+        {
+            step.outcomeCode = "hop_owner_mismatch";
+            outMessage = "move_hop rejected: plan owner does not match current bot master.";
+            return false;
+        }
+
+        if (step.controlRevision != 0 && step.controlRevision != liveControl.controlRevision)
+        {
+            step.outcomeCode = "hop_stale_revision";
+            outMessage = "move_hop rejected: step control_revision is stale.";
+            return false;
+        }
+
+        Player* owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, liveControl.masterGuid));
+        AzerothFriendNavHops::ResolvedHopTarget resolved;
+        std::string outcomeCode;
+        if (!AzerothFriendNavHops::ResolveAndValidateForDispatch(
+                bot, owner, liveControl.controlRevision, navEpoch, candidateId, resolved, outcomeCode, outMessage))
+        {
+            step.outcomeCode = outcomeCode.empty() ? "start_failed" : outcomeCode;
+            return false;
+        }
+
+        time_t const now = sWorld.GetGameTime();
+        step.kind = AFStepKind::Move;
+        step.targetX = resolved.x;
+        step.targetY = resolved.y;
+        step.targetZ = resolved.z;
+        step.targetRange = resolved.arrivalRange;
+        step.startTime = now;
+        step.lastProgressCheck = now;
+        step.lastCheckX = bot->GetPositionX();
+        step.lastCheckY = bot->GetPositionY();
+        step.attempts = 1;
+        step.verified = false;
+
+        ActiveStepMeta meta;
+        meta.mapId = resolved.mapId;
+        meta.instanceId = resolved.instanceId;
+        meta.hopBotGuid = botGuid;
+        meta.hopControlRevision = liveControl.controlRevision;
+        meta.hopSectorKey = resolved.sectorKey;
+        SaveStepMeta(bot, step, meta);
+
+        if (bot->GetDistance(resolved.x, resolved.y, resolved.z) <= resolved.arrivalRange)
+        {
+            AzerothFriendMovement::Stop(ai);
+            AzerothFriendNavHops::ClearSectorPenalty(botGuid, resolved.sectorKey);
+            step.verified = true;
+            outMessage = "move_hop already within arrival range.";
+            return true;
+        }
+
+        if (!AzerothFriendMovement::MoveTo(ai, resolved.x, resolved.y, resolved.z, true))
+        {
+            EraseStepMeta(bot, step);
+            AzerothFriendNavHops::PenalizeSector(botGuid, resolved.sectorKey);
+            step.outcomeCode = "start_failed";
+            outMessage = "move_hop failed: no valid path or bot cannot move.";
+            return false;
+        }
+
+        outMessage = "move_hop started.";
+        return true;
+    }
+
     outMessage = "Unsupported queued step action.";
     return false;
 #endif
 }
 
-AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction const& step, std::string& outMessage)
+bool StartAzerothFriendPlanStep(Player* bot, BotActiveAction& step, std::string& outMessage)
+{
+    bool const ok = StartAzerothFriendPlanStepImpl(bot, step, outMessage);
+    if (!ok)
+    {
+        uint32 const botGuid = bot ? bot->GetObjectGuid().GetCounter() : 0;
+        AzerothFriendShared::RecordDiagnostic("warn", "plan_step", botGuid,
+                                              step.actionType + ": " + outMessage);
+    }
+    return ok;
+}
+
+AFQueuedStepResult ObserveAzerothFriendPlanStepImpl(Player* bot, BotActiveAction const& step, std::string& outMessage)
 {
 #if !HAVE_TORTOISEBOTS
     (void)bot;
@@ -381,6 +551,32 @@ AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction con
         return AFQueuedStepResult::Failed;
     }
 
+    if (step.kind == AFStepKind::AttackEngagement)
+    {
+        Unit* target = bot->GetMap()->GetUnit(step.engagementTarget);
+        if (target && !target->IsAlive())
+        {
+            outMessage = "Ordered target died during engagement.";
+            return AFQueuedStepResult::Succeeded;
+        }
+        if (!target || !bot->IsValidAttackTarget(target))
+        {
+            outMessage = "Ordered target became unavailable before engagement.";
+            return AFQueuedStepResult::Failed;
+        }
+        bool const ranged = ai->HasStrategy("ranged", BotState::BOT_STATE_COMBAT) &&
+            !ai->HasStrategy("close", BotState::BOT_STATE_COMBAT);
+        bool const inRange = ranged ? bot->IsWithinDistInMap(target, sPlayerbotAIConfig.spellDistance)
+                                    : bot->IsWithinDistInMap(target, sPlayerbotAIConfig.meleeDistance);
+        if (bot->GetVictim() == target && bot->IsInCombat() && inRange && bot->IsWithinLOSInMap(target))
+        {
+            outMessage = "Engaged the ordered target in range.";
+            return AFQueuedStepResult::Succeeded;
+        }
+        outMessage = "Waiting to engage the ordered target in range.";
+        return AFQueuedStepResult::Pending;
+    }
+
     ActiveStepMeta meta;
     bool const hasMeta = LoadStepMeta(bot, step, meta);
 
@@ -411,14 +607,38 @@ AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction con
 
     if (step.kind == AFStepKind::Move)
     {
+        bool const isHop = (step.actionType == "move_hop");
         if (hasMeta && (bot->GetMapId() != meta.mapId || bot->GetMap()->GetInstanceId() != meta.instanceId))
         {
             EraseStepMeta(bot, step);
-            outMessage = "Bot changed map or instance during move_to.";
+            outMessage = isHop ? "Bot changed map or instance during move_hop."
+                               : "Bot changed map or instance during move_to.";
             return AFQueuedStepResult::Failed;
         }
 
-        if (!ValidateOptionalMapMatch(bot, step.paramsJson, outMessage))
+        if (isHop)
+        {
+            if (!sAFLiveState)
+            {
+                EraseStepMeta(bot, step);
+                outMessage = "move_hop aborted: LiveState unavailable.";
+                return AFQueuedStepResult::Failed;
+            }
+            uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+            AzerothFriend::BotControlRecord liveControl;
+            std::string denyReason;
+            Player* owner = nullptr;
+            if (!sAFLiveState->GetBotControl(botGuid, liveControl) || !liveControl.enabled || liveControl.masterGuid == 0 ||
+                (hasMeta && meta.hopControlRevision != 0 && liveControl.controlRevision != meta.hopControlRevision) ||
+                !(owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, liveControl.masterGuid))) ||
+                !AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason))
+            {
+                EraseStepMeta(bot, step);
+                outMessage = "move_hop aborted: owner or control revision changed.";
+                return AFQueuedStepResult::Failed;
+            }
+        }
+        else if (!ValidateOptionalMapMatch(bot, step.paramsJson, outMessage))
         {
             EraseStepMeta(bot, step);
             return AFQueuedStepResult::Failed;
@@ -426,20 +646,25 @@ AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction con
 
         if (bot->GetDistance(step.targetX, step.targetY, step.targetZ) <= step.targetRange)
         {
+            if (isHop && hasMeta && !meta.hopSectorKey.empty())
+                AzerothFriendNavHops::ClearSectorPenalty(bot->GetObjectGuid().GetCounter(), meta.hopSectorKey);
             EraseStepMeta(bot, step);
             AzerothFriendMovement::Stop(ai);
-            outMessage = "move_to arrived within range.";
+            outMessage = isHop ? "move_hop arrived within range." : "move_to arrived within range.";
             return AFQueuedStepResult::Succeeded;
         }
 
         if (!AzerothFriendMovement::IsMoving(ai))
         {
+            if (isHop && hasMeta && !meta.hopSectorKey.empty())
+                AzerothFriendNavHops::PenalizeSector(bot->GetObjectGuid().GetCounter(), meta.hopSectorKey);
             EraseStepMeta(bot, step);
-            outMessage = "move_to stopped before reaching arrival range.";
+            outMessage = isHop ? "move_hop stopped before reaching arrival range."
+                               : "move_to stopped before reaching arrival range.";
             return AFQueuedStepResult::Failed;
         }
 
-        outMessage = "move_to in progress.";
+        outMessage = isHop ? "move_hop in progress." : "move_to in progress.";
         return AFQueuedStepResult::Pending;
     }
 
@@ -449,9 +674,27 @@ AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction con
 #endif
 }
 
+AFQueuedStepResult ObserveAzerothFriendPlanStep(Player* bot, BotActiveAction const& step, std::string& outMessage)
+{
+    AFQueuedStepResult const res = ObserveAzerothFriendPlanStepImpl(bot, step, outMessage);
+    if (res == AFQueuedStepResult::Failed)
+    {
+        uint32 const botGuid = bot ? bot->GetObjectGuid().GetCounter() : 0;
+        AzerothFriendShared::RecordDiagnostic("warn", "plan_step", botGuid,
+                                              step.actionType + ": " + outMessage);
+    }
+    return res;
+}
+
 void CancelAzerothFriendPlanStep(Player* bot, BotActiveAction const& step)
 {
 #if HAVE_TORTOISEBOTS
+    ActiveStepMeta meta;
+    if (step.actionType == "move_hop" && LoadStepMeta(bot, step, meta) &&
+        meta.hopBotGuid != 0 && !meta.hopSectorKey.empty())
+    {
+        AzerothFriendNavHops::PenalizeSector(meta.hopBotGuid, meta.hopSectorKey);
+    }
     EraseStepMeta(bot, step);
     if (!bot || !bot->IsInWorld())
         return;

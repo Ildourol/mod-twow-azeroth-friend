@@ -7,6 +7,7 @@
 local ADDON_NAME = "AzerothFriendUI"
 local ADDON_PREFIX = "AZEROTH_FRIEND"
 local BotCache
+local NativeSendChatMessage = SendChatMessage
 local function AF_HasAddonChannel()
     if GetNumRaidMembers and GetNumRaidMembers() > 0 then return true end
     if GetNumPartyMembers and GetNumPartyMembers() > 0 then return true end
@@ -25,9 +26,24 @@ local function AF_SendMonitorAddon(payload)
         SendAddonMessage("AFUI", payload, "PARTY")
     elseif IsInGuild and IsInGuild() then
         SendAddonMessage("AFUI", payload, "GUILD")
+    elseif NativeSendChatMessage then
+        local chatCmd = ".azerothfriend monitor " .. string.gsub(payload, "\t", " ")
+        if string.len(chatCmd) > 255 then
+            chatCmd = string.sub(chatCmd, 1, 255)
+        end
+        NativeSendChatMessage(chatCmd, "SAY")
     end
 end
-local NativeSendChatMessage = SendChatMessage
+local function AF_IsValidFriendlyTarget()
+    if UnitExists and not UnitExists("target") then return nil end
+    local name = UnitName("target")
+    local isSelf = (UnitIsUnit and UnitIsUnit("target", "player")) and true or false
+    local isEnemy = ((UnitIsFriend and not UnitIsFriend("player", "target")) or (UnitCanAttack and UnitCanAttack("player", "target"))) and true or false
+    if not name or not UnitIsPlayer("target") or isSelf or isEnemy or name == "Unknown" or not AF_Match(name, "^[^%s%z%c]+$") then
+        return nil
+    end
+    return name
+end
 local function SendChatMessage(message, channel, language, target)
     -- One authoritative route per click. Legacy paired whispers are redundant.
     if channel == "WHISPER" then return end
@@ -53,14 +69,21 @@ local function SendChatMessage(message, channel, language, target)
             rest = AF_Match(cap or "", "^(%S+)") or ""
         end
     end
-    if BotCache and BotCache.name ~= "" and (
+    if command == "inspect" or command == "sync" or command == "claim" or command == "release" or
+       command == "results" or command == "gear" or command == "bags" then
+        if rest == "" and BotCache and BotCache.name ~= "" then
+            rest = BotCache.name
+        end
+    elseif BotCache and BotCache.name ~= "" and (
         command == "bot" or command == "autonomy" or command == "autopilot" or
-        command == "goal" or command == "mode" or command == "claim" or
-        command == "release" or command == "inspect" or command == "sync" or
+        command == "goal" or command == "mode" or
         command == "run" or command == "suggest"
     ) then
         local first = AF_Match(rest, "^(%S+)")
-        if first ~= BotCache.name then
+        local firstLower = first and string.lower(first) or ""
+        local isRoleSelector = (command == "run") and first and string.sub(first, 1, 1) == "@"
+        local isRunHelp = (command == "run") and (firstLower == "help" or firstLower == "?")
+        if first ~= BotCache.name and not isRoleSelector and not isRunHelp then
             if rest ~= "" then
                 rest = BotCache.name .. " " .. rest
             else
@@ -70,6 +93,9 @@ local function SendChatMessage(message, channel, language, target)
     end
     if (command == "inspect" or command == "sync") and rest == "" then
         NativeSendChatMessage(".azerothfriend bots", "SAY")
+        return
+    end
+    if (command == "claim" or command == "release") and rest == "" then
         return
     end
     local out = ".azerothfriend " .. command
@@ -121,7 +147,7 @@ end
 -- Default Configuration
 local DEFAULT_SETTINGS = {
     showMaster = true,
-    activeTab = 1, -- 1: Overview, 2: Context, 3: Mindset/Debug, 4: Actions, 5: Bot API, 6: Thoughts, 7: Travel, 8: Planner, 9: Events
+    activeTab = 1, -- 1: Overview, 2: Context, 3: Mindset/Debug, 4: Actions, 5: Bot API, 6: Thoughts, 8: Planner & Travel, 9: Events
     layoutMode = "tabbed", -- "tabbed" or "floating"
     showMinimap = true,
     minimapPos = 200, -- angle in degrees (default 200 matches original autopilot position)
@@ -132,8 +158,104 @@ local DEFAULT_SETTINGS = {
     showMemory = false,
     filterChat = true,
     locked = false,
-    frames = {}
+    frames = {},
+    feedbackLog = {},
+    favorites = {}
 }
+
+local MODE_DEFS = {
+    {
+        key = "combat",
+        btn = "AzerothFriendBtnModeCombat",
+        label = "Combat",
+        color = "|cFFFF4444",
+        rgb = { 1, 0.3, 0.3 },
+        summary = "Engages aggressive stance: +follow, +grind, +combat, +loot.",
+        detail = "Bot follows master, assists on pull, and clears nearby hostiles."
+    },
+    {
+        key = "travel",
+        btn = "AzerothFriendBtnModeTravel",
+        label = "Travel",
+        color = "|cFF00BFFF",
+        rgb = { 0.2, 0.8, 1 },
+        summary = "Engages traveling stance: +travel, +follow, -stay.",
+        detail = "Bot maintains close formation with master and pathfinds along route."
+    },
+    {
+        key = "idle",
+        btn = "AzerothFriendBtnModeIdle",
+        label = "Idle",
+        color = "|cFF55FF55",
+        rgb = { 0.3, 1, 0.3 },
+        summary = "Engages resting stance: +stay, -follow.",
+        detail = "Bot holds position, eats/drinks to recover, and sits/relaxes."
+    },
+    {
+        key = "social",
+        btn = "AzerothFriendBtnModeSocial",
+        label = "Social",
+        color = "|cFFDA70D6",
+        rgb = { 0.85, 0.44, 0.84 },
+        summary = "Engages social/RPG stance: +rpg, -grind.",
+        detail = "Bot interacts with nearby NPCs, vendors, and friendly adventurers."
+    },
+    {
+        key = "automatic",
+        btn = "AzerothFriendBtnModeAutomatic",
+        label = "Automatic",
+        color = "|cFFFFD100",
+        rgb = { 1, 0.82, 0 },
+        summary = "Server-managed automatic posture selection.",
+        detail = "Server picks effective mode (Combat/Travel/Idle/Social) from live state."
+    }
+}
+
+local function FindModeDef(modeKey)
+    local norm = string.lower(tostring(modeKey or ""))
+    if norm == "" then return nil end
+    for _, def in ipairs(MODE_DEFS) do
+        if def.key == norm then
+            return def
+        end
+    end
+    return nil
+end
+
+local function FormatModeLabel(modeKey, includeColor)
+    local norm = string.lower(tostring(modeKey or ""))
+    if norm == "" then
+        return includeColor and "|cff909090--|r" or "--"
+    end
+    local def = FindModeDef(norm)
+    if def then
+        return includeColor and (def.color .. def.label .. COLORS.RESET) or def.label
+    end
+    local upper = string.upper(norm)
+    return includeColor and (COLORS.VALUE .. upper .. COLORS.RESET) or upper
+end
+
+local function FormatModeStatusSummary()
+    local cfg = string.lower(tostring((BotCache and BotCache.actionMode) or ""))
+    local eff = string.lower(tostring((BotCache and BotCache.effectiveMode) or ""))
+    local reason = tostring((BotCache and BotCache.modeReason) or "")
+    if not BotCache or (BotCache.name or "") == "" or (cfg == "" and eff == "") then
+        return "|cff909090Behavior: Automatic (awaiting state)|r"
+    end
+    local parts = {}
+    table.insert(parts, COLORS.LABEL .. "Behavior: " .. COLORS.RESET .. FormatModeLabel(cfg ~= "" and cfg or "automatic", true))
+    if eff ~= "" then
+        if cfg ~= eff then
+            table.insert(parts, COLORS.MUTED .. "-> Effective: " .. COLORS.RESET .. FormatModeLabel(eff, true))
+        else
+            table.insert(parts, COLORS.MUTED .. "(Effective: " .. COLORS.RESET .. FormatModeLabel(eff, true) .. COLORS.MUTED .. ")" .. COLORS.RESET)
+        end
+    end
+    if reason ~= "" then
+        table.insert(parts, COLORS.MUTED .. "| " .. COLORS.VALUE .. reason .. COLORS.RESET)
+    end
+    return table.concat(parts, " ")
+end
 
 -- Live Companion Bot Cache. Assigned to the forward-declared local at the top of
 -- the file so AFRequestSuggestions and every other helper share one binding.
@@ -175,7 +297,9 @@ BotCache = {
     masterCasting = "None",
     -- Mindset & Debug
     mindset = "IDLE",
-    actionMode = "travel",
+    actionMode = "",
+    effectiveMode = "",
+    modeReason = "",
     claimed = "RELEASED",
     bridgeEnabled = true,
     commitmentWindow = "15s",
@@ -213,6 +337,8 @@ BotCache = {
     actionParams = "{}",
     actionResult = "",
     actionError = "",
+    lastQueuedActions = "",
+    lastThoughtPlanId = "",
     actionVerified = "pending",
     actionAuthority = "unknown",
     actionBinding = "unknown",
@@ -245,7 +371,6 @@ BotCache = {
     deepReasoning = "",
     model = "Default",
     tokenUsage = "None",
-    lastTokens = { prompt = 0, completion = 0, reasoning = 0, total = 0 },
     sessionTokens = 0,
     sessionCalls = 0,
     activityLevel = "NORMAL",
@@ -255,6 +380,7 @@ BotCache = {
     planId = "None",
     triggerEvent = "None",
     memories = {},
+    memorySummary = "",
     heardLog = {},
     thoughtHistory = {},
     surroundings = {},
@@ -324,7 +450,9 @@ end
 local recentChatTimestamps = {}
 local function RecordChat(sender, channel, text)
     if not text or text == "" then return end
-    sender = sender or "Unknown"
+    if not sender or sender == "" or sender == "Unknown" then
+        sender = (UnitName and UnitName("player")) or (BotCache and BotCache.name ~= "" and BotCache.name) or "Player"
+    end
     local cleanSender = AF_Match(sender, "^([^%-]+)") or sender
 
     -- Real chat lines are capped at 255 characters by the client, a speaker name at
@@ -405,6 +533,9 @@ local function GetSettings()
                 s[k] = AF_CopyTable(v)
             end
         end
+        if s.activeTab == 7 then
+            s.activeTab = 8
+        end
     end
     return AzerothFriendUIDB.characters[playerName]
 end
@@ -474,6 +605,8 @@ local STATE_COLORS = {
 }
 
 local TIER_COLORS = {
+    enrolled   = "60e060",
+    owned      = "ffd040",
     foreground = "60e060",
     background = "60a0ff",
     dormant    = "909090",
@@ -487,13 +620,21 @@ local CHIPS = {
 }
 
 local C_THEME = {
-    window  = { 0.055, 0.058, 0.075 },
-    bar     = { 0.09, 0.095, 0.12 },
-    side    = { 0.07, 0.074, 0.095 },
-    content = { 0.035, 0.037, 0.048 },
-    line    = { 0.20, 0.21, 0.26 },
-    accent  = { 0.30, 0.62, 1.00 },
+    window       = { 0.06, 0.07, 0.10 },
+    windowAlpha  = 0.62,
+    bar          = { 0.08, 0.10, 0.14 },
+    barAlpha     = 0.66,
+    side         = { 0.07, 0.08, 0.12 },
+    sideAlpha    = 0.54,
+    content      = { 0.05, 0.06, 0.09 },
+    contentAlpha = 0.52,
+    line         = { 0.38, 0.44, 0.55 },
+    lineAlpha    = 0.85,
+    accent       = { 0.30, 0.62, 1.00 },
 }
+
+local SIDEBAR_WIDTH_DEFAULT = 272
+local SIDEBAR_WIDTH_EXPANDED = 430
 
 local M = {
     bots        = {},     -- list of { guid, name, level, class, zone, tier, state, doing }
@@ -511,12 +652,13 @@ local M = {
     watchNote   = "",
     allowed     = false,
     active      = false,
+    rosterKnown = false,
+    lastError   = nil,
     offReasons  = {},
     filter      = "",
     chip        = nil,
     pages       = {
         [1] = "overview",
-        [7] = "travel",
         [8] = "planner",
         [9] = "events",
     },
@@ -530,8 +672,11 @@ StaticPopupDialogs["AZEROTHFRIEND_TURN_OFF"] = {
     button1 = YES,
     button2 = NO,
     OnAccept = function(a1, a2)
-        local name = (type(a1) == "string" and a1) or (type(a2) == "string" and a2) or (type(a1) == "table" and a1.data) or ""
+        local parentData = (this and this.GetParent and this:GetParent() and this:GetParent().data) or nil
+        local name = (type(a1) == "string" and a1) or (type(a2) == "string" and a2) or (type(a1) == "table" and a1.data) or (type(parentData) == "string" and parentData) or ""
         if name ~= "" then
+            M.requestedBotName = nil
+            M.requestedBotUntil = 0
             AF_SendMonitorAddon("CMD\toff\t" .. name)
             M.listAt = 0
         end
@@ -561,7 +706,7 @@ local function BotByGuid(guid)
     for _, b in ipairs(M.bots) do
         if tostring(b.guid) == sGuid then return b end
     end
-    if BotCache and (tostring(BotCache.guid) == sGuid or sGuid == "companion" or (BotCache.name and sGuid == tostring(BotCache.name))) then
+    if not M.rosterKnown and BotCache and (tostring(BotCache.guid) == sGuid or sGuid == "companion" or (BotCache.name and sGuid == tostring(BotCache.name))) then
         local cId = 1
         for id, f in pairs(CLASS_FILES) do
             if f == BotCache.class or f == BotCache.playerbotClass then
@@ -616,7 +761,7 @@ local function HexColor(hex)
         tonumber(string.sub(hex, 5, 6), 16) / 255
 end
 
-local function FlatBackdrop(f, fill, alpha, border)
+local function FlatBackdrop(f, fill, alpha, border, borderAlpha)
     if not f then return end
     f:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -624,9 +769,56 @@ local function FlatBackdrop(f, fill, alpha, border)
         edgeSize = 1,
         insets = { left = 0, right = 0, top = 0, bottom = 0 }
     })
-    f:SetBackdropColor(fill[1], fill[2], fill[3], alpha or 1)
+    f:SetBackdropColor(fill[1], fill[2], fill[3], alpha or 0.62)
     local b = border or C_THEME.line
-    f:SetBackdropBorderColor(b[1], b[2], b[3], 1)
+    f:SetBackdropBorderColor(b[1], b[2], b[3], borderAlpha or C_THEME.lineAlpha or 0.85)
+end
+
+local function SlatePanelBackdrop(f, fill, alpha, border, borderAlpha)
+    if not f then return end
+    f:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true,
+        tileSize = 10,
+        edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 }
+    })
+    local c = fill or C_THEME.side
+    f:SetBackdropColor(c[1], c[2], c[3], alpha or C_THEME.sideAlpha or 0.54)
+    local b = border or C_THEME.line
+    f:SetBackdropBorderColor(b[1], b[2], b[3], borderAlpha or C_THEME.lineAlpha or 0.85)
+end
+
+local function AddAccentDivider(parent, r, g, b, a)
+    if not parent then return nil end
+    local div = parent:CreateTexture(nil, "ARTWORK")
+    div:SetHeight(1)
+    div:SetTexture(r or C_THEME.accent[1], g or C_THEME.accent[2], b or C_THEME.accent[3], a or 0.45)
+    return div
+end
+
+local function ApplySlateWindowStyle(frame, titleBar)
+    if not frame then return end
+    if frame.SetBackdropColor then
+        frame:SetBackdropColor(C_THEME.window[1], C_THEME.window[2], C_THEME.window[3], C_THEME.windowAlpha)
+    end
+    if frame.SetBackdropBorderColor then
+        frame:SetBackdropBorderColor(C_THEME.line[1], C_THEME.line[2], C_THEME.line[3], C_THEME.lineAlpha)
+    end
+    if titleBar then
+        if titleBar.SetBackdropColor then
+            titleBar:SetBackdropColor(C_THEME.bar[1], C_THEME.bar[2], C_THEME.bar[3], C_THEME.barAlpha)
+        end
+        if not titleBar.__afDivider then
+            local div = AddAccentDivider(titleBar, C_THEME.accent[1], C_THEME.accent[2], C_THEME.accent[3], 0.45)
+            if div then
+                div:SetPoint("BOTTOMLEFT", titleBar, "BOTTOMLEFT", 2, 0)
+                div:SetPoint("BOTTOMRIGHT", titleBar, "BOTTOMRIGHT", -2, 0)
+                titleBar.__afDivider = div
+            end
+        end
+    end
 end
 
 local function SetEnabled(button, on)
@@ -650,16 +842,39 @@ local function Placeholder(box, hint)
     Update()
 end
 
+local function IsTooltipOwnedBy(owner)
+    if not GameTooltip or not owner then return false end
+    if GameTooltip.IsOwned then
+        return GameTooltip:IsOwned(owner) and true or false
+    end
+    if GameTooltip.GetOwner then
+        return GameTooltip:GetOwner() == owner
+    end
+    return false
+end
+
+local function HideOwnedTooltip(owner)
+    if not GameTooltip then return end
+    if owner then
+        if IsTooltipOwnedBy(owner) then
+            GameTooltip:Hide()
+        end
+    else
+        GameTooltip:Hide()
+    end
+end
+
 local function Tooltip(widget, title, body)
     if not widget then return end
     widget:SetScript("OnEnter", function()
-        local self = this
+        local self = this or widget
+        if not self or not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(title, 1, 1, 1)
         if body then GameTooltip:AddLine(body, 0.8, 0.8, 0.8, true) end
         GameTooltip:Show()
     end)
-    widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    widget:SetScript("OnLeave", function() HideOwnedTooltip(this or widget) end)
 end
 
 local chips = {}
@@ -670,7 +885,10 @@ local refreshButton
 local listEmpty
 local serverPill, serverPillText
 local cardIcon, cardName, cardSub, cardDoing, statePill, statePillText, tierText
-local followButton, gotoButton, replanButton, statusButton, onOffButton
+local sidebarToggleBtn, modeStatusPanel, sidebarTopDivider, sidebarBotDivider
+local ApplyMasterLayout
+local followButton, gotoButton, replanButton, statusButton
+local modeStatusText
 local cameraDot, cameraText, sayBox, sendButton, autoCheck, plainCheck, updatedText
 local RefreshRosterList
 local UpdateBotCard
@@ -736,7 +954,7 @@ local function VisibleBots()
             table.insert(list, b)
         end
     end
-    if table.getn(M.bots) == 0 and filter == "" and not M.chip and BotCache and BotCache.name and BotCache.name ~= "" then
+    if not M.rosterKnown and table.getn(M.bots) == 0 and filter == "" and not M.chip and BotCache and BotCache.name and BotCache.name ~= "" then
         local cId = 1
         for id, f in pairs(CLASS_FILES) do
             if f == BotCache.class or f == BotCache.playerbotClass then
@@ -772,9 +990,9 @@ local function UpdateChips()
         local on = (M.chip == chip.key)
         local r, g, b = HexColor(chip.color)
         if on then
-            FlatBackdrop(c, { r * 0.3, g * 0.3, b * 0.3 }, 1, { r, g, b })
+            FlatBackdrop(c, { r * 0.3, g * 0.3, b * 0.3 }, 0.62, { r, g, b }, 0.90)
         else
-            FlatBackdrop(c, C_THEME.window, 1, C_THEME.line)
+            FlatBackdrop(c, C_THEME.window, 0.50, C_THEME.line, 0.70)
         end
         c.text:SetText(string.format("|cff%s%d|r %s", chip.color, counts[chip.key] or 0, chip.label))
     end
@@ -809,7 +1027,7 @@ RefreshRosterList = function()
             end
             row:Show()
         else
-            if GameTooltip:GetOwner() == row then GameTooltip:Hide() end
+            HideOwnedTooltip(row)
             row.guid = nil
             row:Hide()
         end
@@ -818,7 +1036,7 @@ RefreshRosterList = function()
     if table.getn(list) == 0 then
         if listEmpty then
             listEmpty:SetText(M.allowed
-                and "No bots found on autopilot.\n\n|cff909090Target a bot and press Turn on, or let server autopilot enroll bots.|r"
+                and "No owned bots found in world.\n\n|cff909090Summon an owned bot or press Sync.|r"
                 or ("|cff909090" .. (M.denied or "Connecting to companion monitor...") .. "|r"))
             listEmpty:Show()
         end
@@ -832,16 +1050,26 @@ RefreshRosterList = function()
     UpdateChips()
 end
 
+local function IsBotEnrolled(b)
+    if not b then return false end
+    return b.tier == "enrolled" or b.tier == "foreground" or b.tier == "background"
+end
+
 UpdateBotCard = function()
     local b = SelectedBot()
-    local hasRealGuid = (b ~= nil and tonumber(M.selected) ~= nil and AF_HasAddonChannel())
-    if onOffButton then
-        onOffButton:SetText(b and "Turn off" or "Turn on")
-        SetEnabled(onOffButton, AF_HasAddonChannel())
+    if AzerothFriendBtnControl then
+        local goal = AFGetGoalState and AFGetGoalState()
+        local enabled = goal and goal.enabled
+        if enabled == nil then enabled = BotCache.autonomyEnabled end
+        local automatic = enabled and BotCache.claimed ~= "CLAIMED" and BotCache.actionMode == "automatic"
+        AzerothFriendBtnControl:SetText(automatic and "Take Manual Control" or "Resume Full Automation")
+        SetEnabled(AzerothFriendBtnControl, b ~= nil)
     end
+
+    local hasRealGuid = (b ~= nil and tonumber(M.selected) ~= nil)
     if followButton then SetEnabled(followButton, hasRealGuid or M.watching ~= nil) end
     if gotoButton then SetEnabled(gotoButton, hasRealGuid) end
-    if replanButton then SetEnabled(replanButton, b ~= nil and AF_HasAddonChannel()) end
+    if replanButton then SetEnabled(replanButton, b ~= nil) end
     if statusButton then SetEnabled(statusButton, b ~= nil) end
     if sendButton then SetEnabled(sendButton, b ~= nil) end
     if sayBox and sayBox.hint then
@@ -856,7 +1084,7 @@ UpdateBotCard = function()
         cardDoing:SetText((b.doing ~= "") and b.doing or "|cff808080no current task|r")
         local hex = STATE_COLORS[b.state] or "c0c0c0"
         local r, g, bColor = HexColor(hex)
-        FlatBackdrop(statePill, { r * 0.22, g * 0.22, bColor * 0.22 }, 1, { r * 0.7, g * 0.7, bColor * 0.7 })
+        FlatBackdrop(statePill, { r * 0.22, g * 0.22, bColor * 0.22 }, 0.60, { r * 0.7, g * 0.7, bColor * 0.7 }, 0.85)
         statePillText:SetText("|cff" .. hex .. string.upper(b.state) .. "|r")
         statePill:SetWidth(statePillText:GetStringWidth() + 18)
         statePill:Show()
@@ -867,7 +1095,7 @@ UpdateBotCard = function()
         cardIcon:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_03")
         cardIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         cardName:SetText(BotCache.name ~= "" and ("|cffa0a0a0" .. BotCache.name .. "|r") or "No bot selected")
-        cardSub:SetText("|cff909090Pick one on the left, or target a bot and press Turn on.|r")
+        cardSub:SetText("|cff909090Pick one on the left, or target a bot and press Start Autopilot.|r")
         cardDoing:SetText("")
     end
 end
@@ -886,6 +1114,7 @@ UpdateFooterCamera = function()
         cameraText:SetText("|cff909090Camera: your own" ..
             ((M.watchNote and M.watchNote ~= "") and ("  " .. M.watchNote) or "") .. "|r")
     end
+    cameraText:SetWidth(math.max(1, math.min(150, cameraText:GetStringWidth() + 2)))
     SetEnabled(followButton, SelectedBot() ~= nil or M.watching ~= nil)
 end
 
@@ -893,20 +1122,41 @@ UpdateServerState = function()
     if not serverPill or not serverPillText then return end
     if M.allowed then
         local r, g, bColor = HexColor("60e060")
-        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 1, { r * 0.7, g * 0.7, bColor * 0.7 })
+        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 0.60, { r * 0.7, g * 0.7, bColor * 0.7 }, 0.85)
         serverPillText:SetText("|cff60e060MONITOR ONLINE|r")
         serverPill:SetWidth(serverPillText:GetStringWidth() + 18)
     elseif M.denied then
         local r, g, bColor = HexColor("ff6060")
-        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 1, { r * 0.7, g * 0.7, bColor * 0.7 })
+        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 0.60, { r * 0.7, g * 0.7, bColor * 0.7 }, 0.85)
         serverPillText:SetText("|cffff6060NO ACCESS|r")
         serverPill:SetWidth(serverPillText:GetStringWidth() + 18)
     else
         local r, g, bColor = HexColor("a0a0a0")
-        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 1, { r * 0.7, g * 0.7, bColor * 0.7 })
+        FlatBackdrop(serverPill, { r * 0.25, g * 0.25, bColor * 0.25 }, 0.60, { r * 0.7, g * 0.7, bColor * 0.7 }, 0.85)
         serverPillText:SetText("|cffa0a0a0CONNECTING|r")
         serverPill:SetWidth(serverPillText:GetStringWidth() + 18)
     end
+end
+
+local function ClearSelectedBot()
+    local prevErr = BotCache and BotCache.lastActionError or nil
+    local prevErrTime = BotCache and BotCache.lastActionErrorTime or nil
+    local prevErrHist = BotCache and BotCache.errorHistory or nil
+    local prevErrCount = BotCache and BotCache.errorCount or 0
+    if BotCache and BotCache.name ~= "" then
+        CompanionCaches[BotCache.name] = BotCache
+    end
+    M.selected = nil
+    M.selectedName = nil
+    M.pageData, M.pageLines, M.pageText = {}, {}, ""
+    M.pending, M.waiting = nil, false
+    BotCache = AF_CopyTable(DefaultBotCache)
+    BotCache.lastActionError = prevErr
+    BotCache.lastActionErrorTime = prevErrTime
+    BotCache.errorHistory = prevErrHist
+    BotCache.errorCount = prevErrCount
+    if AFSelectGoalBot then AFSelectGoalBot(nil) end
+    if AFSelectInspectorBot then AFSelectInspectorBot(nil, nil) end
 end
 
 SelectBot = function(guid)
@@ -915,12 +1165,17 @@ SelectBot = function(guid)
     M.gone = false
     local picked = BotByGuid(guid)
     if picked then
+        GetSettings().selectedCompanion = picked.name
+        if M.requestedBotName == picked.name then
+            M.requestedBotName = nil
+        end
         if previous ~= M.selected then
             if BotCache.name ~= "" then CompanionCaches[BotCache.name] = BotCache end
             BotCache = CompanionCaches[picked.name] or AF_CopyTable(DefaultBotCache)
             M.pageData, M.pageLines, M.pageText = {}, {}, ""
             M.pending, M.waiting = nil, false
             if AFSelectGoalBot then AFSelectGoalBot(picked.name) end
+            if AFSelectInspectorBot then AFSelectInspectorBot(picked.guid, picked.name) end
         end
         M.selectedName = picked.name
         BotCache.guid = tonumber(guid) and tostring(guid) or nil
@@ -950,6 +1205,7 @@ OnMonitorMessage = function(msg)
 
     if kind == "H" then
         M.allowed = (f[2] ~= "0")
+        if M.allowed then M.denied = nil end
         M.active = (f[3] == "active")
         M.offReasons = {}
         if M.allowed then
@@ -973,7 +1229,36 @@ OnMonitorMessage = function(msg)
         table.sort(M.incoming, function(a, b) return (a.name or "") < (b.name or "") end)
         M.bots = M.incoming
         M.incoming = nil
-        if (not M.selected or not tonumber(M.selected) or not BotByGuid(M.selected)) and table.getn(M.bots) > 0 then
+        M.rosterKnown = true
+        if M.requestedBotName and GetTime() > (M.requestedBotUntil or 0) then
+            M.requestedBotName = nil
+        end
+        local selectedInList = nil
+        if M.selected then
+            for _, bot in ipairs(M.bots) do
+                if tostring(bot.guid) == tostring(M.selected) then
+                    selectedInList = bot
+                    break
+                end
+            end
+        end
+        local preferredName = M.requestedBotName
+        if not preferredName and not selectedInList then
+            preferredName = GetSettings().selectedCompanion
+        end
+        if preferredName then
+            local preferredLower = string.lower(preferredName)
+            for _, bot in ipairs(M.bots) do
+                if string.lower(bot.name or "") == preferredLower then
+                    SelectBot(bot.guid)
+                    selectedInList = bot
+                    break
+                end
+            end
+        end
+        if table.getn(M.bots) == 0 then
+            ClearSelectedBot()
+        elseif not selectedInList then
             local found = nil
             for _, b in ipairs(M.bots) do
                 if b.name == BotCache.name then found = b; break end
@@ -1005,6 +1290,8 @@ OnMonitorMessage = function(msg)
         M.pageAt = GetTime()
         if p.guid == M.selected then
             M.pageLines = p.lines
+            M.pageLinesByPage = M.pageLinesByPage or {}
+            M.pageLinesByPage[p.page] = p.lines
             M.pageData = M.pageData or {}
             M.pageData[p.page] = FormatServerPageText(p.lines)
             M.pageText = M.pageData[p.page]
@@ -1025,6 +1312,7 @@ OnMonitorMessage = function(msg)
         if UpdateFooterCamera then UpdateFooterCamera() end
     elseif kind == "G" then
         M.waiting = false
+        M.listAt = 0
         if f[2] == M.selected then
             table.insert(M.pageLines, 1, "# OFFLINE - last known state below; this page resumes if it logs back in")
             M.pageText = FormatServerPageText(M.pageLines)
@@ -1042,11 +1330,24 @@ OnMonitorMessage = function(msg)
             if UpdateServerState then UpdateServerState() end
             return
         end
-        if not M.allowed or string.find(text, "AzerothFriend.Monitor.", 1, true) or string.find(text, "OllamaChat.Monitor.", 1, true) then
+        if string.find(text, "AzerothFriend.Monitor.", 1, true) or string.find(text, "OllamaChat.Monitor.", 1, true) or string.find(text, "Monitor disabled", 1, true) or string.find(text, "insufficient privileges", 1, true) then
             M.allowed = false
             M.denied = text
+            M.requestedBotName = nil
+            M.requestedBotUntil = 0
             if UpdateServerState then UpdateServerState() end
             if RefreshRosterList then RefreshRosterList() end
+        elseif text ~= "" then
+            M.lastError = text
+            M.requestedBotName = nil
+            M.requestedBotUntil = 0
+            if BotCache then
+                BotCache.lastActionError = text
+                BotCache.lastActionErrorTime = date("%H:%M:%S")
+            end
+            print(COLORS.ALERT .. "AzerothFriend: " .. COLORS.RESET .. text)
+            if UpdateBotCard then UpdateBotCard() end
+            if RefreshMasterTab then RefreshMasterTab() end
         end
     end
 end
@@ -1055,6 +1356,9 @@ end
 local function SetContainerText(container, text)
     if not container then return end
     text = text or ""
+    if M and M.plain then
+        text = string.gsub(string.gsub(text, "|c%x%x%x%x%x%x%x%x", ""), "|r", "")
+    end
     local parent = container:GetParent()
     local minHeight = (parent and parent.GetHeight and parent:GetHeight()) or 330
     local parentW = (parent and parent.GetWidth and parent:GetWidth()) or (container.GetWidth and container:GetWidth()) or 646
@@ -1066,6 +1370,9 @@ local function SetContainerText(container, text)
     local fs = (name ~= "" and getglobal(name .. "Text")) or (container.GetFontString and container:GetFontString()) or container.text
 
     if fs and fs.SetText then
+        if container.SetWidth then
+            container:SetWidth(math.max(parentW - 8, 220))
+        end
         if fs.SetWidth then
             fs:SetWidth(math.max(parentW - 20, 200))
         end
@@ -1078,7 +1385,9 @@ local function SetContainerText(container, text)
         if fs.SetHeight then
             fs:SetHeight(totalH)
         end
-        if parent and parent.UpdateScrollChildRect then
+        if AF_SyncScrollFrame then
+            AF_SyncScrollFrame(parent, false)
+        elseif parent and parent.UpdateScrollChildRect then
             parent:UpdateScrollChildRect()
         end
         return
@@ -1094,7 +1403,9 @@ local function SetContainerText(container, text)
         if container.SetHeight then
             container:SetHeight(math.max(contentHeight + 24, minHeight))
         end
-        if parent and parent.UpdateScrollChildRect then
+        if AF_SyncScrollFrame then
+            AF_SyncScrollFrame(parent, false)
+        elseif parent and parent.UpdateScrollChildRect then
             parent:UpdateScrollChildRect()
         end
     end
@@ -1152,7 +1463,7 @@ local function FormatOverviewText()
     local race = (BotCache and BotCache.race) or ""
 
     table.insert(out, COLORS.HEADER .. "Companion Tactical Overview & Dashboard" .. COLORS.RESET)
-    table.insert(out, COLORS.CYAN .. "Real-time companion vitals, posture, goals, location, and thoughts" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "Real-time companion vitals, posture, location, and thoughts" .. COLORS.RESET)
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
 
     -- Bot Profile & Posture
@@ -1162,35 +1473,38 @@ local function FormatOverviewText()
                  COLORS.MUTED .. " | Power: " .. COLORS.RESET .. COLORS.VALUE .. ((BotCache and BotCache.power) or "100%") .. COLORS.RESET)
 
     -- Tactical Posture & Autonomy Switches
-    local actMode = string.upper((BotCache and BotCache.actionMode) or "travel")
-    local modeColor = COLORS.CYAN
-    if actMode == "COMBAT" then modeColor = COLORS.ALERT
-    elseif actMode == "IDLE" then modeColor = COLORS.SUCCESS
-    elseif actMode == "SOCIAL" then modeColor = "|cFFDA70D6"
-    end
+    local cfgMode = string.lower(tostring((BotCache and BotCache.actionMode) or ""))
+    local effMode = string.lower(tostring((BotCache and BotCache.effectiveMode) or ""))
+    local modeReason = tostring((BotCache and BotCache.modeReason) or "")
     local isClaimed = (string.upper(tostring(BotCache and BotCache.claimed)) == "CLAIMED")
-    local claimText = isClaimed and (COLORS.ALERT .. "CLAIMED (Autonomous bridge paused)" .. COLORS.RESET) or (COLORS.SUCCESS .. "RELEASED (Bridge linked)" .. COLORS.RESET)
-    local isAuto = (BotCache and BotCache.autonomyEnabled) or (AFGetGoalState and AFGetGoalState() and AFGetGoalState().enabled)
-    local autoText = isAuto and (COLORS.CYAN .. "ON" .. COLORS.RESET) or (COLORS.MUTED .. "OFF" .. COLORS.RESET)
-
-    table.insert(out, COLORS.LABEL .. "Tactical Mode: " .. COLORS.RESET .. modeColor .. actMode .. COLORS.RESET ..
-                 COLORS.MUTED .. " | Autonomy: " .. COLORS.RESET .. autoText ..
-                 COLORS.MUTED .. " | Claim: " .. COLORS.RESET .. claimText ..
-                 COLORS.MUTED .. " | Mindset: " .. COLORS.RESET .. COLORS.VALUE .. ((BotCache and BotCache.mindset) or "IDLE") .. COLORS.RESET)
-
-    -- Goals (Core Purpose & Objective)
+    local claimText = isClaimed and (COLORS.ALERT .. "Manual control" .. COLORS.RESET) or (COLORS.SUCCESS .. "Manual control off" .. COLORS.RESET)
     local goal = AFGetGoalState and AFGetGoalState() or nil
-    local longGoal = (goal and goal.long_goal and goal.long_goal ~= "") and goal.long_goal or ((BotCache and BotCache.longTermGoal ~= "") and BotCache.longTermGoal or "Awaiting instructions")
-    local shortGoal = (goal and goal.goal and goal.goal ~= "") and goal.goal or ((BotCache and BotCache.currentGoal ~= "") and BotCache.currentGoal or "Accompanying master")
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Goals & Objective Hierarchy:" .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Core Purpose (Long-Term): " .. COLORS.RESET .. COLORS.VALUE .. longGoal .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Current Objective (Short-Term): " .. COLORS.RESET .. COLORS.VALUE .. shortGoal .. COLORS.RESET)
+    local isAuto = goal and goal.enabled
+    if isAuto == nil then isAuto = BotCache.autonomyEnabled end
+    local autoText = isClaimed and "Paused for manual control" or (isAuto and "ON" or "OFF")
 
-    -- Active Action Execution
+    table.insert(out, COLORS.LABEL .. "Configured Mode: " .. COLORS.RESET .. FormatModeLabel(cfgMode, true) ..
+                 COLORS.MUTED .. " | Effective Mode: " .. COLORS.RESET .. FormatModeLabel(effMode, true) ..
+                 COLORS.MUTED .. " | Autonomy: " .. COLORS.RESET .. autoText ..
+                 COLORS.MUTED .. " | Control: " .. COLORS.RESET .. claimText ..
+                 COLORS.MUTED .. " | Mindset: " .. COLORS.RESET .. COLORS.VALUE .. ((BotCache and BotCache.mindset) or "IDLE") .. COLORS.RESET)
+    if modeReason ~= "" then
+        table.insert(out, COLORS.LABEL .. "Mode Reason: " .. COLORS.RESET .. COLORS.VALUE .. modeReason .. COLORS.RESET)
+    end
+
+    table.insert(out, "Autopilot handles routine behavior. Autonomy lets the planner choose actions toward a goal.")
+
+    -- Active Action Execution (Thought -> Queued Action -> Result)
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Physical Execution Pipeline:" .. COLORS.RESET)
     local actName = (BotCache and BotCache.activeAction) or "None"
     local actSt = (BotCache and BotCache.actionStatus) or "IDLE"
     local actSp = (BotCache and BotCache.actionStep) or "0 of 1"
+    local queuedText = (BotCache and BotCache.lastQueuedActions and BotCache.lastQueuedActions ~= "" and BotCache.lastQueuedActions)
+        or (BotCache and BotCache.nextAction and BotCache.nextAction ~= "None" and BotCache.nextAction)
+        or ""
+    if queuedText ~= "" then
+        table.insert(out, COLORS.LABEL .. "Queued Action(s): " .. COLORS.RESET .. COLORS.CYAN .. queuedText .. COLORS.RESET)
+    end
     local outcomeSuffix = ""
     if BotCache and BotCache.outcomeCode and BotCache.outcomeCode ~= "" then
         local oc = tostring(BotCache.outcomeCode)
@@ -1201,6 +1515,12 @@ local function FormatOverviewText()
     table.insert(out, COLORS.LABEL .. "Active Action: " .. COLORS.RESET .. COLORS.SUCCESS .. string.upper(actName) .. COLORS.RESET ..
                  COLORS.MUTED .. " | Status: " .. COLORS.RESET .. COLORS.VALUE .. actSt .. COLORS.RESET ..
                  COLORS.MUTED .. " | Step: " .. COLORS.RESET .. COLORS.ORANGE .. actSp .. COLORS.RESET .. outcomeSuffix)
+    if BotCache and BotCache.actionResult and BotCache.actionResult ~= "" then
+        table.insert(out, COLORS.LABEL .. "Action Result: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring(BotCache.actionResult) .. COLORS.RESET)
+    end
+    if BotCache and BotCache.actionError and BotCache.actionError ~= "" then
+        table.insert(out, COLORS.LABEL .. "Action Error: " .. COLORS.RESET .. COLORS.ALERT .. tostring(BotCache.actionError) .. COLORS.RESET)
+    end
     if BotCache and BotCache.planEvents and table.getn(BotCache.planEvents) > 0 then
         local latest = BotCache.planEvents[table.getn(BotCache.planEvents)]
         if type(latest) == "table" and latest.kind and latest.kind ~= "" then
@@ -1443,27 +1763,10 @@ local function FormatMindsetDebugText()
     local curClaimed = tostring(BotCache.claimed or "RELEASED")
     local claimColor = curClaimed == "CLAIMED" and COLORS.SUCCESS or COLORS.MUTED
     table.insert(out, COLORS.LABEL .. "Bot Agency Lock: " .. COLORS.RESET .. claimColor .. curClaimed .. COLORS.RESET ..
-                 COLORS.MUTED .. " (" .. (curClaimed == "CLAIMED" and "AzerothFriend bridge disconnected" or "bridge connected") .. ")" .. COLORS.RESET)
-
-    -- Token Telemetry & Activity Level
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Real-Time Token Telemetry & Activity Level:" .. COLORS.RESET)
-    local actBadge = COLORS.SUCCESS .. "[NORMAL]" .. COLORS.RESET
-    if BotCache.activityLevel == "HIGH" then
-        actBadge = COLORS.ALERT .. "[HIGH ACTIVITY SPIKE]" .. COLORS.RESET
-    elseif BotCache.activityLevel == "ELEVATED" then
-        actBadge = COLORS.WARNING .. "[ELEVATED ACTIVITY]" .. COLORS.RESET
-    end
-    table.insert(out, COLORS.LABEL .. "Activity Status: " .. COLORS.RESET .. actBadge .. COLORS.MUTED .. " (" .. tostring(BotCache.activityReason or "Stable") .. ")" .. COLORS.RESET)
-    local tok = BotCache.lastTokens or {}
-    local tTotal = tonumber(tok.total) or 0
-    local tPrompt = tonumber(tok.prompt) or 0
-    local tComp = tonumber(tok.completion) or 0
-    local tReas = tonumber(tok.reasoning) or 0
-    local reasText = (tReas > 0) and (", Reasoning: " .. tReas) or ""
-    table.insert(out, COLORS.LABEL .. "Latest Call Tokens: " .. COLORS.RESET .. COLORS.SUCCESS .. tTotal .. COLORS.RESET ..
-                 COLORS.MUTED .. " (Prompt: " .. tPrompt .. ", Completion: " .. tComp .. reasText .. ")" .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Session Cumulative: " .. COLORS.RESET .. COLORS.GOLD .. (tonumber(BotCache.sessionTokens) or 0) .. " tokens" .. COLORS.RESET ..
-                 COLORS.MUTED .. " (" .. (tonumber(BotCache.sessionCalls) or 0) .. " calls total | Model: " .. tostring(BotCache.model or "Default") .. ")" .. COLORS.RESET)
+                 COLORS.MUTED .. " (" .. (curClaimed == "CLAIMED" and "manual control" or "available for automation") .. ")" .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "Action Mode: " .. COLORS.RESET .. FormatModeLabel(BotCache.actionMode, true) ..
+                 COLORS.MUTED .. " | Effective: " .. COLORS.RESET .. FormatModeLabel(BotCache.effectiveMode, true) ..
+                 (((BotCache.modeReason or "") ~= "") and (COLORS.MUTED .. " | Reason: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.modeReason) .. COLORS.RESET) or ""))
 
     -- Token Synergy with mod-llm-chatter
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Token Sharing & Synergy Dashboard:" .. COLORS.RESET)
@@ -1643,8 +1946,15 @@ local function FormatActionsText()
     table.insert(out, COLORS.CYAN .. "  /af co" .. COLORS.RESET .. COLORS.MUTED .. "            - Toggle major offensive cooldowns" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af open" .. COLORS.RESET .. COLORS.MUTED .. "          - Open lockboxes, clams, containers" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af trainer" .. COLORS.RESET .. COLORS.MUTED .. "       - Learn available class spells" .. COLORS.RESET)
-    table.insert(out, COLORS.CYAN .. "  /af claim / release" .. COLORS.RESET .. COLORS.MUTED .. " - Toggle companion agency lock" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af grind [rad]" .. COLORS.RESET .. COLORS.MUTED .. "   - Grind & roam nearby (10..100y)" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af mode <mode>" .. COLORS.RESET .. COLORS.MUTED .. "   - combat|travel|idle|social|automatic" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af claim / release" .. COLORS.RESET .. COLORS.MUTED .. " - Take or end manual control" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af action [cmd]" .. COLORS.RESET .. COLORS.MUTED .. "   - Dispatch any catalog action directly" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af run <act|@role>" .. COLORS.RESET .. COLORS.MUTED .. " - Typed action or @role order (/af run help)" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af order <@role> <act>" .. COLORS.RESET .. COLORS.MUTED .. " - Role-targeted order (@all/@tank/@heal/@dps)" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af cancel [scope]" .. COLORS.RESET .. COLORS.MUTED .. " - Cancel pending queue/plan/fishing/hunt" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af ready [@role]" .. COLORS.RESET .. COLORS.MUTED .. "  - Check party readiness & blocks" .. COLORS.RESET)
+    table.insert(out, COLORS.CYAN .. "  /af gear | /af bags" .. COLORS.RESET .. COLORS.MUTED .. " - Inspect companion gear and bags" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af goal generate [scope]" .. COLORS.RESET .. COLORS.MUTED .. " - Generate contextual goals (both|long|short)" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af goal set [text]" .. COLORS.RESET .. COLORS.MUTED .. " - Set the focused goal (panel: /af goals)" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "  /af autonomy on|off" .. COLORS.RESET .. COLORS.MUTED .. " - Opt in to self-directed operation" .. COLORS.RESET)
@@ -1820,34 +2130,16 @@ end
 -- 5. Format Thoughts, Speech & Overheard Dialogue Stream
 local function FormatThoughtsText()
     local out = {}
-    table.insert(out, COLORS.HEADER .. "Cognitive Reasoning, Speech & Dialogue Stream" .. COLORS.RESET)
+    table.insert(out, COLORS.HEADER .. "Cognitive Reasoning, Memory & Dialogue Stream" .. COLORS.RESET)
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
-
-    -- The agent's enduring purpose and current objective: the basis for everything
-    -- it decides, so it stays visible next to the reasoning it produces.
-    local goalState = AFGetGoalState and AFGetGoalState() or nil
-    if goalState then
-        local longGoal = (goalState.long_goal and goalState.long_goal ~= "") and goalState.long_goal or "not set"
-        local shortGoal = (goalState.goal and goalState.goal ~= "") and goalState.goal or "not set"
-        table.insert(out, COLORS.SUBHEADER .. "[Core Purpose - long-term goal]:" .. COLORS.RESET)
-        table.insert(out, COLORS.VALUE .. tostring(longGoal) .. COLORS.RESET)
-        table.insert(out, COLORS.SUBHEADER .. "[Current Objective - short-term goal]:" .. COLORS.RESET)
-        table.insert(out, COLORS.VALUE .. tostring(shortGoal) .. COLORS.RESET ..
-                     COLORS.MUTED .. " (status: " .. tostring(goalState.status or "Unknown") .. ")" .. COLORS.RESET)
-        table.insert(out, COLORS.MUTED .. string.rep("-", 42) .. COLORS.RESET)
-    end
-
-    table.insert(out, COLORS.LABEL .. "Trigger Event: " .. COLORS.RESET .. COLORS.SUBHEADER .. tostring(BotCache.triggerEvent or "None") .. COLORS.RESET ..
-                 COLORS.MUTED .. " | Plan ID: " .. COLORS.RESET .. COLORS.WARNING .. tostring(BotCache.planId or "0") .. COLORS.RESET)
-
-    if BotCache.model and BotCache.model ~= "Default" then
-        table.insert(out, COLORS.LABEL .. "LLM Engine: " .. COLORS.RESET .. COLORS.CYAN .. tostring(BotCache.model) .. COLORS.RESET ..
-                     COLORS.MUTED .. " | Usage: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring(BotCache.tokenUsage or "None") .. COLORS.RESET)
-    end
 
     -- Real-Time Inner Thought Reasoning
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Current Cognitive Reasoning / Thought]:" .. COLORS.RESET)
     table.insert(out, COLORS.VALUE .. "\"" .. tostring(BotCache.thought or "Awaiting companion guidance...") .. "\"" .. COLORS.RESET)
+    if (BotCache.model and BotCache.model ~= "" and BotCache.model ~= "Default") or (BotCache.tokenUsage and BotCache.tokenUsage ~= "") then
+        table.insert(out, COLORS.LABEL .. "LLM Engine: " .. COLORS.RESET .. COLORS.CYAN .. tostring(BotCache.model or "Default") .. COLORS.RESET ..
+                     COLORS.MUTED .. " | Tokens: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.tokenUsage or "Unavailable") .. COLORS.RESET)
+    end
 
     -- Deep Reasoning / Chain of Thought if available from thinking models (0 extra tokens)
     if BotCache.deepReasoning and BotCache.deepReasoning ~= "" and BotCache.deepReasoning ~= "None" then
@@ -1861,27 +2153,14 @@ local function FormatThoughtsText()
         table.insert(out, COLORS.CYAN .. "\"" .. tostring(BotCache.speech) .. "\"" .. COLORS.RESET)
     end
 
-    -- Token Usage & Activity Telemetry Block
-    table.insert(out, "\n" .. COLORS.HEADER .. "[Token Usage & LLM Activity Telemetry]:" .. COLORS.RESET)
-    local tok = BotCache.lastTokens or {}
-    local tTotal = tonumber(tok.total) or 0
-    local tPrompt = tonumber(tok.prompt) or 0
-    local tComp = tonumber(tok.completion) or 0
-    local tReas = tonumber(tok.reasoning) or 0
-    local reasText = (tReas > 0) and (", Reasoning: " .. tReas) or ""
-    local actBadge = COLORS.SUCCESS .. "[NORMAL]" .. COLORS.RESET
-    if BotCache.activityLevel == "HIGH" then
-        actBadge = COLORS.ALERT .. "[HIGH ACTIVITY SPIKE]" .. COLORS.RESET
-    elseif BotCache.activityLevel == "ELEVATED" then
-        actBadge = COLORS.WARNING .. "[ELEVATED ACTIVITY]" .. COLORS.RESET
+    -- Unified Memory & Log Summary
+    table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Memory & Log Summary]:" .. COLORS.RESET)
+    local memSummary = tostring(BotCache.memorySummary or "")
+    if memSummary ~= "" then
+        table.insert(out, COLORS.VALUE .. memSummary .. COLORS.RESET)
+    else
+        table.insert(out, COLORS.MUTED .. "  No memory summary reported yet." .. COLORS.RESET)
     end
-    table.insert(out, COLORS.LABEL .. "Activity Status: " .. COLORS.RESET .. actBadge ..
-                 COLORS.MUTED .. " | Rate: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.activityReason or "Stable") .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Latest Call: " .. COLORS.RESET .. COLORS.SUCCESS .. "Total: " .. tTotal .. " tokens" .. COLORS.RESET ..
-                 COLORS.MUTED .. " (Prompt: " .. tPrompt .. ", Completion: " .. tComp .. reasText .. ")" .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Session Total: " .. COLORS.RESET .. COLORS.GOLD .. (tonumber(BotCache.sessionTokens) or 0) .. " tokens" .. COLORS.RESET ..
-                 COLORS.MUTED .. " across " .. COLORS.RESET .. COLORS.VALUE .. (tonumber(BotCache.sessionCalls) or 0) .. " calls" .. COLORS.RESET ..
-                 COLORS.MUTED .. " | Engine: " .. COLORS.RESET .. COLORS.CYAN .. tostring(BotCache.model or "Default") .. COLORS.RESET)
 
     -- Overheard dialogue: only real speech. Server telemetry frames, addon-channel
     -- payloads, localisation dumps and oversized machine blobs are rejected upstream
@@ -1911,7 +2190,9 @@ local function FormatThoughtsText()
             local isMaster = (sName == pName) or (BotCache.masterName and sName == string.lower(BotCache.masterName))
             local isCompanion = (sName == bName) and (bName ~= "")
             local spkTag
-            local senderDisplay = tostring(d.sender or "Unknown")
+            local senderDisplay = (d.sender and d.sender ~= "" and d.sender ~= "Unknown")
+                and tostring(d.sender)
+                or tostring((UnitName and UnitName("player")) or "Player")
             if d.isAck or dChan == "ack" then
                 spkTag = COLORS.MUTED .. "[BOT ACK] " .. senderDisplay .. COLORS.RESET
             elseif isMaster then
@@ -1971,6 +2252,38 @@ local function FormatThoughtsText()
                     local repeatTag = (h.count and h.count > 1) and (" " .. COLORS.GOLD .. "(x" .. h.count .. ")" .. COLORS.RESET) or ""
                     table.insert(out, COLORS.MUTED .. "[" .. timeRange .. "] " .. badgeTag .. " " .. COLORS.VALUE .. tostring(h.thought or "") .. repeatTag .. COLORS.RESET)
                 end
+                if h.queued_actions and h.queued_actions ~= "" then
+                    table.insert(out, "    " .. COLORS.LABEL .. "Queued: " .. COLORS.RESET .. COLORS.CYAN .. tostring(h.queued_actions) .. COLORS.RESET)
+                end
+                local matchedResult = false
+                if h.plan_id and h.plan_id ~= "" then
+                    local events = BotCache.planEvents or {}
+                    for j = table.getn(events), 1, -1 do
+                        local ev = events[j]
+                        if ev.plan_id == h.plan_id then
+                            local labels = {
+                                plan_claimed = "Claimed", plan_step_started = "Started",
+                                plan_step_completed = "Completed", plan_step_failed = "Failed",
+                                plan_interrupted = "Interrupted"
+                            }
+                            local ocTag = (ev.outcome_code and ev.outcome_code ~= "") and (" [" .. tostring(ev.outcome_code) .. "]") or ""
+                            local detail = ev.detail or ""
+                            table.insert(out, "    " .. COLORS.LABEL .. "Result: " .. COLORS.RESET .. (labels[ev.kind] or ev.kind) ..
+                                " " .. (ev.action_type or "") .. ocTag .. (detail ~= "" and (" - " .. detail) or ""))
+                            matchedResult = true
+                            break
+                        end
+                    end
+                end
+                if not matchedResult and i == table.getn(thHistory) then
+                    if BotCache.actionError and BotCache.actionError ~= "" then
+                        table.insert(out, "    " .. COLORS.LABEL .. "Result: " .. COLORS.RESET .. COLORS.ALERT .. tostring(BotCache.actionError) .. COLORS.RESET)
+                    elseif BotCache.actionResult and BotCache.actionResult ~= "" then
+                        table.insert(out, "    " .. COLORS.LABEL .. "Result: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring(BotCache.actionResult) .. COLORS.RESET)
+                    elseif BotCache.outcomeCode and BotCache.outcomeCode ~= "" then
+                        table.insert(out, "    " .. COLORS.LABEL .. "Result: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.outcomeCode) .. COLORS.RESET)
+                    end
+                end
             end
         end
     end
@@ -2008,16 +2321,6 @@ local function FormatAutopilotText()
 
     table.insert(out, COLORS.LABEL .. "Current Task: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.doing or "Normal companion play") .. COLORS.RESET)
 
-    -- Active Goal & Progress Telemetry
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Measurable Goals & Progress Diary]:" .. COLORS.RESET)
-    local goalState = AFGetGoalState and AFGetGoalState() or nil
-    if goalState and goalState.goal and goalState.goal ~= "" then
-        table.insert(out, COLORS.LABEL .. "Current Goal: " .. COLORS.RESET .. COLORS.VALUE .. tostring(goalState.goal) .. COLORS.RESET ..
-                     COLORS.MUTED .. " (status: " .. tostring(goalState.status or "active") .. ")" .. COLORS.RESET)
-    else
-        table.insert(out, COLORS.MUTED .. "  No specific measurable goal active." .. COLORS.RESET)
-    end
-
     -- Travel & Routing Telemetry
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Multi-Modal Travel & Navmesh Routing]:" .. COLORS.RESET)
     table.insert(out, COLORS.LABEL .. "Transit Engine: " .. COLORS.RESET .. COLORS.CYAN .. "2-Pass Navmesh + Boat/Zeppelin/Taxi Graph" .. COLORS.RESET)
@@ -2052,16 +2355,23 @@ end
 -- 8. Format Planner & AI Decision Engine (Master Tab 8)
 local function FormatPlannerText()
     local out = {}
-    table.insert(out, COLORS.HEADER .. "AI Cognitive Planner & Decision Engine" .. COLORS.RESET)
+    if AFFormatPlannerDiagnosticsText and M.selected then
+        table.insert(out, AFFormatPlannerDiagnosticsText(M.selected, true))
+    end
+    table.insert(out, COLORS.HEADER .. "Planner & Travel" .. COLORS.RESET)
     table.insert(out, COLORS.CYAN .. "Compound multi-action planning, thinking protocol and token telemetry" .. COLORS.RESET)
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
 
     table.insert(out, COLORS.LABEL .. "AI Model: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring(BotCache and BotCache.model or "Default") .. COLORS.RESET)
-    local tok = (BotCache and BotCache.lastTokens) or { prompt = 0, completion = 0, reasoning = 0, total = 0 }
-    table.insert(out, COLORS.LABEL .. "Last Planning Tokens: " .. COLORS.RESET .. COLORS.VALUE .. (tok.total or 0) .. COLORS.RESET ..
-                 COLORS.MUTED .. " (Prompt: " .. (tok.prompt or 0) .. " | Output: " .. (tok.completion or 0) .. " | Reasoning: " .. (tok.reasoning or 0) .. ")" .. COLORS.RESET)
-    table.insert(out, COLORS.LABEL .. "Session Usage: " .. COLORS.RESET .. COLORS.VALUE .. (BotCache and BotCache.sessionTokens or 0) .. " tokens" .. COLORS.RESET ..
-                 COLORS.MUTED .. " across " .. (BotCache and BotCache.sessionCalls or 0) .. " planning cycles" .. COLORS.RESET)
+    local tok = (BotCache and BotCache.lastTokens) or {}
+    if tok.total ~= nil then
+        table.insert(out, COLORS.LABEL .. "Last Planning Tokens: " .. COLORS.RESET .. COLORS.VALUE .. tok.total .. COLORS.RESET ..
+                     COLORS.MUTED .. " (Prompt: " .. tok.prompt .. " | Output: " .. tok.completion .. " | Reasoning: " .. tok.reasoning .. ")" .. COLORS.RESET)
+    else
+        table.insert(out, "Last Planning Tokens: unavailable")
+    end
+    table.insert(out, COLORS.LABEL .. "Reported Session Usage: " .. COLORS.RESET .. COLORS.VALUE .. (BotCache and BotCache.sessionTokens or 0) .. " tokens" .. COLORS.RESET ..
+                 COLORS.MUTED .. " across " .. (BotCache and BotCache.sessionCalls or 0) .. " replies with usage data" .. COLORS.RESET)
     local actLvl = (BotCache and BotCache.activityLevel) or "NORMAL"
     table.insert(out, COLORS.LABEL .. "Activity Velocity: " .. COLORS.RESET ..
                  (actLvl == "HIGH" and (COLORS.ALERT .. "HIGH ACTIVITY SPIKE" .. COLORS.RESET) or
@@ -2075,18 +2385,7 @@ local function FormatPlannerText()
     table.insert(out, COLORS.LABEL .. "Authority: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.actionAuthority or "unknown") .. COLORS.RESET ..
                  COLORS.MUTED .. " | Binding: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.actionBinding or "unknown") .. COLORS.RESET)
 
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Cognitive Thought & Reasoning:" .. COLORS.RESET)
-    local th = (BotCache and BotCache.thought and BotCache.thought ~= "" and BotCache.thought ~= "None") and BotCache.thought or "(none recorded)"
-    table.insert(out, COLORS.CYAN .. '"' .. th .. '"' .. COLORS.RESET)
-    if BotCache and BotCache.deepReasoning and BotCache.deepReasoning ~= "" then
-        table.insert(out, "\n" .. COLORS.SUBHEADER .. "Deep Reasoning Trace:" .. COLORS.RESET)
-        table.insert(out, COLORS.MUTED .. BotCache.deepReasoning .. COLORS.RESET)
-    end
-
-    if M.pageData and M.pageData["planner"] then
-        table.insert(out, "\n" .. COLORS.SUBHEADER .. "Server Exchange Telemetry:" .. COLORS.RESET)
-        table.insert(out, M.pageData["planner"])
-    end
+    table.insert(out, "\n" .. FormatAutopilotText())
 
     return table.concat(out, "\n")
 end
@@ -2099,8 +2398,13 @@ local function FormatEventsText()
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
 
     -- Plan Step Lifecycle Events (server-published plan_step_* / plan_interrupted)
-    table.insert(out, COLORS.SUBHEADER .. "Plan Step Lifecycle Events:" .. COLORS.RESET)
-    if BotCache and BotCache.planEvents and table.getn(BotCache.planEvents) > 0 then
+    local inspectorState = AFGetInspectorState and M.selected and AFGetInspectorState(M.selected)
+    local hasInspectorEvents = inspectorState and inspectorState.events and table.getn(inspectorState.events) > 0 and AFFormatActionResultsText
+    local hasPlanEvents = BotCache and BotCache.planEvents and table.getn(BotCache.planEvents) > 0
+    if hasInspectorEvents then
+        table.insert(out, AFFormatActionResultsText(M.selected))
+    end
+    if hasPlanEvents then
         for i = table.getn(BotCache.planEvents), 1, -1 do
             local ev = BotCache.planEvents[i]
             if type(ev) == "table" and ev.kind and ev.kind ~= "" then
@@ -2128,7 +2432,7 @@ local function FormatEventsText()
                 table.insert(out, line)
             end
         end
-    else
+    elseif not hasInspectorEvents then
         table.insert(out, COLORS.MUTED .. "  No plan step lifecycle events received yet." .. COLORS.RESET)
     end
 
@@ -2144,34 +2448,6 @@ local function FormatEventsText()
                      COLORS.MUTED .. " (" .. (BotCache.lastActionErrorTime or "recent") .. " | " .. (BotCache.errorCount or 1) .. "x)" .. COLORS.RESET)
     else
         table.insert(out, COLORS.MUTED .. "  No errors suppressed. All actions clean." .. COLORS.RESET)
-    end
-
-    -- Recent Dialogue / Heard Log
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Recent Dialogue & Sensory Perception Log:" .. COLORS.RESET)
-    if BotCache and BotCache.heardLog and table.getn(BotCache.heardLog) > 0 then
-        for i = math.max(1, table.getn(BotCache.heardLog) - 10), table.getn(BotCache.heardLog) do
-            local item = BotCache.heardLog[i]
-            if type(item) == "table" then
-                table.insert(out, COLORS.MUTED .. "  [" .. (item.time or "now") .. "] " .. COLORS.RESET ..
-                             COLORS.PURPLE .. (item.speaker or "Unknown") .. ": " .. COLORS.RESET ..
-                             COLORS.VALUE .. (item.text or "") .. COLORS.RESET)
-            else
-                table.insert(out, COLORS.VALUE .. "  " .. tostring(item) .. COLORS.RESET)
-            end
-        end
-    else
-        table.insert(out, COLORS.MUTED .. "  No dialogue heard yet." .. COLORS.RESET)
-    end
-
-    -- Recent Thoughts
-    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Recent Thought Stream (Newest First):" .. COLORS.RESET)
-    if BotCache and BotCache.thoughtHistory and table.getn(BotCache.thoughtHistory) > 0 then
-        for i = table.getn(BotCache.thoughtHistory), math.max(1, table.getn(BotCache.thoughtHistory) - 5), -1 do
-            local t = BotCache.thoughtHistory[i]
-            table.insert(out, COLORS.CYAN .. "  * " .. tostring(type(t) == "table" and t.thought or t) .. COLORS.RESET)
-        end
-    else
-        table.insert(out, COLORS.MUTED .. "  (no thought history recorded)" .. COLORS.RESET)
     end
 
     if M.pageData and M.pageData["events"] then
@@ -2201,11 +2477,15 @@ RefreshMasterTab = function()
         SetContainerText(AzerothFriendMemoryFrameHTML, FormatMindsetDebugText())
     end
 
-    if not AzerothFriendMasterFrame or not AzerothFriendMasterFrame:IsShown() then return end
+    if not AzerothFriendMasterFrame then return end
     if cardIcon then UpdateBotCard() end
 
     local s = GetSettings()
     local tab = s.activeTab or 1
+    if tab == 7 then
+        tab = 8
+        s.activeTab = tab
+    end
     if tab > 9 then tab = 9 end
 
     -- Reset button highlights
@@ -2224,9 +2504,11 @@ RefreshMasterTab = function()
         AzerothFriendMasterFrameTitle:SetText("AzerothFriend: " .. tostring(BotCache.name or "Companion") .. " (" .. tostring(BotCache.mindset or "IDLE") .. ")")
     end
     if AzerothFriendMasterFrameSubtitle then
-        local tok = (BotCache.lastTokens and tonumber(BotCache.lastTokens.total)) or 0
+        local tok = BotCache.lastTokens and tonumber(BotCache.lastTokens.total)
         local badge
-        if BotCache.activityLevel == "HIGH" then
+        if tok == nil then
+            badge = "|cff909090[Tokens: unavailable]|r"
+        elseif BotCache.activityLevel == "HIGH" then
             badge = string.format("|cFFFF2020[Tokens: %d | HIGH ACTIVITY SPIKE]|r", tok)
         elseif BotCache.activityLevel == "ELEVATED" then
             badge = string.format("|cFFFFFF00[Tokens: %d | Elevated Activity]|r", tok)
@@ -2236,68 +2518,13 @@ RefreshMasterTab = function()
         AzerothFriendMasterFrameSubtitle:SetText(badge)
     end
 
-    -- Update Claim switch from server telemetry (BotCache.claimed)
-    if AzerothFriendBtnClaim then
-        local isClaimed = (string.upper(tostring(BotCache.claimed)) == "CLAIMED")
-        if AzerothFriendBtnClaim.SetChecked then
-            AzerothFriendBtnClaim:SetChecked(isClaimed and 1 or nil)
-        end
-        AzerothFriendBtnClaim:SetText(isClaimed and "|cff00ff00Claim: ON|r" or "Claim: OFF")
-    end
-
-    -- Update Autonomy switch from server telemetry. The switch never guesses:
-    -- FRIEND_GOAL carries autonomy_enabled and goal_status straight from the database.
-    if AzerothFriendBtnAutonomy then
-        local goal = AFGetGoalState and AFGetGoalState() or nil
-        local enabled = (goal and goal.enabled) and true or false
-        if AzerothFriendBtnAutonomy.SetChecked then
-            AzerothFriendBtnAutonomy:SetChecked(enabled and 1 or nil)
-        end
-        AzerothFriendBtnAutonomy:SetText(enabled and "|cff00e5ffAuto: ON|r" or "Auto: OFF")
-    end
-
-    -- Update Action Mode toggles from server telemetry (BotCache.actionMode)
-    local actMode = string.lower(BotCache.actionMode or "travel")
-    if AzerothFriendBtnModeCombat then
-        if actMode == "combat" then
-            AzerothFriendBtnModeCombat:SetText("|cFFFF4444[Combat]|r")
-            AzerothFriendBtnModeCombat:LockHighlight()
-        else
-            AzerothFriendBtnModeCombat:SetText("Combat")
-            AzerothFriendBtnModeCombat:UnlockHighlight()
-        end
-    end
-    if AzerothFriendBtnModeTravel then
-        if actMode == "travel" then
-            AzerothFriendBtnModeTravel:SetText("|cFF00BFFF[Travel]|r")
-            AzerothFriendBtnModeTravel:LockHighlight()
-        else
-            AzerothFriendBtnModeTravel:SetText("Travel")
-            AzerothFriendBtnModeTravel:UnlockHighlight()
-        end
-    end
-    if AzerothFriendBtnModeIdle then
-        if actMode == "idle" then
-            AzerothFriendBtnModeIdle:SetText("|cFF55FF55[Idle]|r")
-            AzerothFriendBtnModeIdle:LockHighlight()
-        else
-            AzerothFriendBtnModeIdle:SetText("Idle")
-            AzerothFriendBtnModeIdle:UnlockHighlight()
-        end
-    end
-    if AzerothFriendBtnModeSocial then
-        if actMode == "social" then
-            AzerothFriendBtnModeSocial:SetText("|cFFDA70D6[Social]|r")
-            AzerothFriendBtnModeSocial:LockHighlight()
-        else
-            AzerothFriendBtnModeSocial:SetText("Social")
-            AzerothFriendBtnModeSocial:UnlockHighlight()
-        end
+    if modeStatusText then
+        modeStatusText:SetText(FormatModeStatusSummary())
     end
 
     -- Render active tab content
+    if AzerothFriendMasterContentBg then AzerothFriendMasterContentBg:Show() end
     if tab == 4 then
-        if AzerothFriendMasterContentBg then AzerothFriendMasterContentBg:Hide() end
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:Hide() end
         if AzerothFriendApiPanel then AzerothFriendApiPanel:Hide() end
         if AzerothFriendActionsPanel then
@@ -2318,36 +2545,6 @@ RefreshMasterTab = function()
             end
             -- Thinking state management & debounce protection
             local now = GetTime()
-            local btnBoth = getglobal("AzerothFriendSuggestBothBtn")
-            if btnBoth then
-                if AFThinking["both"] and AFThinking["both"] > now then
-                    btnBoth:SetText("Thinking...")
-                    btnBoth:Disable()
-                else
-                    btnBoth:SetText("Suggest All")
-                    btnBoth:Enable()
-                end
-            end
-            local btnLong = getglobal("AzerothFriendLongSuggestBtn")
-            if btnLong then
-                if AFThinking["long"] and AFThinking["long"] > now then
-                    btnLong:SetText("Thinking...")
-                    btnLong:Disable()
-                else
-                    btnLong:SetText("Suggest")
-                    btnLong:Enable()
-                end
-            end
-            local btnShort = getglobal("AzerothFriendShortSuggestBtn")
-            if btnShort then
-                if AFThinking["short"] and AFThinking["short"] > now then
-                    btnShort:SetText("Thinking...")
-                    btnShort:Disable()
-                else
-                    btnShort:SetText("Suggest")
-                    btnShort:Enable()
-                end
-            end
             local btnAct = getglobal("AzerothFriendActionSuggestBtn")
             if btnAct then
                 if AFThinking["actions"] and AFThinking["actions"] > now then
@@ -2361,8 +2558,6 @@ RefreshMasterTab = function()
 
             local goal = AFGetGoalState and AFGetGoalState() or nil
             local goalStatus = getglobal("AzerothFriendGoalStatusText")
-            local longGoal = (goal and goal.long_goal and goal.long_goal ~= "") and goal.long_goal or (BotCache.longTermGoal ~= "" and BotCache.longTermGoal or "not set")
-            local shortGoal = (goal and goal.goal and goal.goal ~= "") and goal.goal or (BotCache.currentGoal ~= "" and BotCache.currentGoal or "not set")
             local suggestedActions = (goal and goal.suggested_actions and goal.suggested_actions ~= "") and goal.suggested_actions or (BotCache.suggestedActions or "")
             local actionSummary = (goal and goal.action_summary and goal.action_summary ~= "") and goal.action_summary or (BotCache.actionSummary or "")
             local status = (goal and goal.status) or BotCache.goalStatus or "Unknown"
@@ -2385,18 +2580,6 @@ RefreshMasterTab = function()
             end
 
             if goalStatus then
-                local actColor = COLORS.CYAN
-                local actDesc = "+travel,+follow"
-                if actMode == "combat" then
-                    actColor = COLORS.ALERT
-                    actDesc = "+follow,+grind,+combat,+loot"
-                elseif actMode == "idle" then
-                    actColor = COLORS.SUCCESS
-                    actDesc = "+stay,-follow"
-                elseif actMode == "social" then
-                    actColor = "|cFFDA70D6"
-                    actDesc = "+rpg,-grind"
-                end
                 local sugActionLine = ""
                 if suggestedActions ~= "" then
                     sugActionLine = "\n" .. COLORS.SUBHEADER .. "RECOMMENDED ACTIONS: " .. COLORS.RESET ..
@@ -2404,35 +2587,22 @@ RefreshMasterTab = function()
                         (actionSummary ~= "" and (COLORS.MUTED .. " (" .. actionSummary .. ")" .. COLORS.RESET) or "")
                 end
                 goalStatus:SetText(
-                    COLORS.SUBHEADER .. "ACTION MODE (Tactical Posture): " .. COLORS.RESET ..
-                    actColor .. string.upper(actMode) .. COLORS.RESET .. COLORS.MUTED .. " (" .. actDesc .. ")" .. COLORS.RESET .. "\n" ..
-                    COLORS.SUBHEADER .. "CORE PURPOSE (Long-Term): " .. COLORS.RESET .. "\n" ..
-                    COLORS.VALUE .. longGoal .. COLORS.RESET .. "\n" ..
-                    COLORS.SUBHEADER .. "CURRENT OBJECTIVE (Short-Term): " .. COLORS.RESET .. "\n" ..
-                    COLORS.VALUE .. shortGoal .. COLORS.RESET ..
+                    FormatModeStatusSummary() ..
                     sugActionLine .. "\n" ..
                     COLORS.MUTED .. "Status: " .. COLORS.RESET .. COLORS.VALUE .. status .. COLORS.RESET ..
                     COLORS.MUTED .. " | Autonomy: " .. COLORS.RESET .. COLORS.VALUE .. enabled .. COLORS.RESET ..
                     COLORS.MUTED .. " | Mindset (read-only): " .. COLORS.RESET .. COLORS.VALUE .. (BotCache.mindset or "IDLE") .. COLORS.RESET)
-
-                local longEditBox = getglobal("AzerothFriendLongGoalEdit")
-                local shortEditBox = getglobal("AzerothFriendShortGoalEdit")
-                if longEditBox and not AF_HasFocus(longEditBox) then
-                    longEditBox:SetText(longGoal ~= "not set" and longGoal or "")
-                end
-                if shortEditBox and not AF_HasFocus(shortEditBox) then
-                    shortEditBox:SetText(shortGoal ~= "not set" and shortGoal or "")
-                end
+            end
+            if AFFavorites and AFFavorites.Refresh then
+                AFFavorites.Refresh()
             end
         end
     elseif tab == 5 then
-        if AzerothFriendMasterContentBg then AzerothFriendMasterContentBg:Hide() end
         if AzerothFriendActionsPanel then AzerothFriendActionsPanel:Hide() end
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:Hide() end
         if AzerothFriendApiPanel then AzerothFriendApiPanel:Show() end
         RefreshBotApiPanel()
     else
-        if AzerothFriendMasterContentBg then AzerothFriendMasterContentBg:Show() end
         if AzerothFriendActionsPanel then AzerothFriendActionsPanel:Hide() end
         if AzerothFriendApiPanel then AzerothFriendApiPanel:Hide() end
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:Show() end
@@ -2444,8 +2614,6 @@ RefreshMasterTab = function()
             SetContainerText(AzerothFriendMasterHTML, FormatMindsetDebugText())
         elseif tab == 6 then
             SetContainerText(AzerothFriendMasterHTML, FormatThoughtsText())
-        elseif tab == 7 then
-            SetContainerText(AzerothFriendMasterHTML, (M.pageData and M.pageData["travel"]) or FormatAutopilotText())
         elseif tab == 8 then
             SetContainerText(AzerothFriendMasterHTML, FormatPlannerText())
         elseif tab == 9 then
@@ -2461,6 +2629,7 @@ end
 local refreshQueued = false
 local refreshElapsed = 0
 RequestRefresh = function()
+    if M and M.autoRefresh == false then return end
     refreshQueued = true
 end
 
@@ -2508,17 +2677,42 @@ local function ProcessMessage(msg)
     end
     if AF_Match(msg, "^Azeroth Friend Bots: none verified") then
         M.allowed = true
+        M.denied = nil
+        M.rosterKnown = true
         M.bots = {}
+        M.requestedBotName = nil
+        M.requestedBotUntil = 0
+        M.sysRosterPending = nil
+        ClearSelectedBot()
         if RefreshRosterList then RefreshRosterList() end
         if UpdateBotCard then UpdateBotCard() end
         if UpdateServerState then UpdateServerState() end
         return true
     end
 
+    local modeBot, confirmedMode = AF_Match(msg, "^Azeroth Friend %[Mode%]: (%S+) %-> (%a+)$")
+    if modeBot and BotCache.name and string.lower(modeBot) == string.lower(BotCache.name) then
+        BotCache.actionMode = string.lower(confirmedMode)
+        if RefreshMasterTab then RefreshMasterTab() end
+        return false
+    end
+
+    if AF_Match(msg, "^Azeroth Friend %[Denied%]:") then
+        M.requestedBotName = nil
+        M.requestedBotUntil = 0
+        if BotCache then
+            BotCache.lastActionError = msg
+            BotCache.lastActionErrorTime = date("%H:%M:%S")
+        end
+        if UpdateBotCard then UpdateBotCard() end
+        return false
+    end
+
     local expectedBotsCount = AF_Match(msg, "^Azeroth Friend Bots %((%d+)%):")
     if expectedBotsCount then
         M.sysRosterPending = { expected = tonumber(expectedBotsCount) or 0, list = {} }
         M.allowed = true
+        M.denied = nil
         return true
     end
 
@@ -2531,19 +2725,41 @@ local function ProcessMessage(msg)
             elseif bcombat == "Combat" then
                 st = "fighting"
             end
-            table.insert(M.sysRosterPending.list, {
-                guid = bname,
-                name = bname,
-                level = 60,
-                class = 1,
-                zone = "In World",
-                tier = "foreground",
-                state = st,
-                doing = ""
-            })
+            local existing = nil
+            for _, eb in ipairs(M.bots) do
+                if eb.name == bname and tonumber(eb.guid) then
+                    existing = eb
+                    break
+                end
+            end
+            if existing then
+                existing.state = st
+                table.insert(M.sysRosterPending.list, existing)
+            else
+                table.insert(M.sysRosterPending.list, {
+                    guid = bname,
+                    name = bname,
+                    level = 60,
+                    class = 1,
+                    zone = "In World",
+                    tier = "owned",
+                    state = st,
+                    doing = ""
+                })
+            end
             if table.getn(M.sysRosterPending.list) >= M.sysRosterPending.expected then
                 M.bots = M.sysRosterPending.list
                 M.sysRosterPending = nil
+                M.rosterKnown = true
+                if M.requestedBotName then
+                    local reqLower = string.lower(M.requestedBotName)
+                    for _, b in ipairs(M.bots) do
+                        if string.lower(b.name or "") == reqLower then
+                            SelectBot(b.guid)
+                            break
+                        end
+                    end
+                end
                 if (not M.selected or not BotByGuid(M.selected)) and table.getn(M.bots) > 0 then
                     SelectBot(M.bots[1].guid)
                 end
@@ -2607,10 +2823,23 @@ local function ProcessMessage(msg)
     local packetName = name or AF_Match(msg, "^%[FRIEND_%u+%]%s*Bot:%s*([^|]+)") or
         AF_Match(msg, "^%[FRIEND_STATE%]%s*Name:%s*([^|]+)") or AF_Match(msg, '"bot"%s*:%s*"([^"]+)"')
     packetName = packetName or AF_Match(msg, "|[Bb]ot:%s*([^|]+)")
-    if M.selectedName and packetName and packetName ~= M.selectedName then return true end
+    if M.selectedName and packetName and packetName ~= M.selectedName and packetName ~= M.requestedBotName then return true end
     if body then
         msg = body
-        BotCache.guid, BotCache.name = guid, name
+        if M.requestedBotName and name == M.requestedBotName then
+            local listed = BotByGuid(guid)
+            if listed then
+                SelectBot(listed.guid)
+            else
+                M.listAt = 0
+                if M.selectedName and M.selectedName ~= name then
+                    return true
+                end
+                BotCache.guid, BotCache.name = guid, name
+            end
+        elseif not M.selectedName or M.selectedName == name then
+            BotCache.guid, BotCache.name = guid, name
+        end
     end
     -- FRIEND_GOAL frames belong to the dedicated handler below: it clears the Suggest
     -- thinking locks, mirrors the payload into BotCache, and calls AFProcessExtension
@@ -2625,33 +2854,44 @@ local function ProcessMessage(msg)
     -- 1. [FRIEND_STATE]
     if AF_Match(msg, "^%[FRIEND_STATE%]") then
         local raw = string.gsub(string.sub(msg, 15), "^%s+", "")
+        local sawEffectiveMode = false
+        local sawModeReason = false
         for _, line in ipairs(UnflattenLines(raw)) do
-            local k, v = AF_Match(line, "^([^:]+):%s*(.+)$")
+            local k, v = AF_Match(line, "^([^:]+):%s*(.*)$")
             if k and v then
-                local kl = string.lower(k)
-                if kl == "name" then BotCache.name = v
-                elseif kl == "guid" then BotCache.guid = v
-                elseif kl == "race" then BotCache.race = v
-                elseif kl == "class" then BotCache.class = CLASS_FILES[tonumber(v)] or v
-                elseif kl == "level" then BotCache.level = tonumber(v) or BotCache.level
-                elseif kl == "health" then BotCache.health = v
-                elseif kl == "power" then BotCache.power = v
-                elseif kl == "zone" then BotCache.zone = v
-                elseif kl == "subzone" then BotCache.subzone = v
-                elseif kl == "coordinates" then BotCache.coords = v
-                elseif kl == "combat" then BotCache.combat = v
-                elseif kl == "target" then BotCache.target = v
-                elseif kl == "spellbook" then BotCache.spellbook = v
-                elseif kl == "casting" then BotCache.casting = v
-                elseif kl == "actionmode" then BotCache.actionMode = string.lower(v)
-                elseif kl == "autopilot" then BotCache.autopilotEnabled = string.upper(v)
-                elseif kl == "tier" then BotCache.autopilotTier = string.lower(v)
-                elseif kl == "doing" then BotCache.doing = v
-                elseif kl == "state" then BotCache.autopilotState = string.lower(v)
-                elseif kl == "errand" then BotCache.errandType = v
+                local kl = string.lower(Trim(k))
+                local vt = Trim(v)
+                if kl == "name" and vt ~= "" then BotCache.name = vt
+                elseif kl == "guid" and vt ~= "" then BotCache.guid = vt
+                elseif kl == "race" and vt ~= "" then BotCache.race = vt
+                elseif kl == "class" and vt ~= "" then BotCache.class = CLASS_FILES[tonumber(vt)] or vt
+                elseif kl == "level" and vt ~= "" then BotCache.level = tonumber(vt) or BotCache.level
+                elseif kl == "health" and vt ~= "" then BotCache.health = vt
+                elseif kl == "power" and vt ~= "" then BotCache.power = vt
+                elseif kl == "zone" and vt ~= "" then BotCache.zone = vt
+                elseif kl == "subzone" and vt ~= "" then BotCache.subzone = vt
+                elseif kl == "coordinates" and vt ~= "" then BotCache.coords = vt
+                elseif kl == "combat" and vt ~= "" then BotCache.combat = vt
+                elseif kl == "target" and vt ~= "" then BotCache.target = vt
+                elseif kl == "spellbook" and vt ~= "" then BotCache.spellbook = vt
+                elseif kl == "casting" and vt ~= "" then BotCache.casting = vt
+                elseif kl == "actionmode" then BotCache.actionMode = string.lower(vt)
+                elseif kl == "effectivemode" then
+                    sawEffectiveMode = true
+                    BotCache.effectiveMode = string.lower(vt)
+                elseif kl == "modereason" then
+                    sawModeReason = true
+                    BotCache.modeReason = vt
+                elseif kl == "autopilot" and vt ~= "" then BotCache.autopilotEnabled = string.upper(vt)
+                elseif kl == "tier" and vt ~= "" then BotCache.autopilotTier = string.lower(vt)
+                elseif kl == "doing" and vt ~= "" then BotCache.doing = vt
+                elseif kl == "state" and vt ~= "" then BotCache.autopilotState = string.lower(vt)
+                elseif kl == "errand" and vt ~= "" then BotCache.errandType = vt
                 end
             end
         end
+        if not sawEffectiveMode then BotCache.effectiveMode = "" end
+        if not sawModeReason then BotCache.modeReason = "" end
         RefreshMasterTab()
         if RefreshRosterList then RefreshRosterList() end
         return true
@@ -2810,6 +3050,7 @@ local function ProcessMessage(msg)
             if k and v then
                 local kl = string.lower(k)
                 if kl == "bot" then BotCache.name = v
+                elseif kl == "mindset" then BotCache.mindset = string.upper(v)
                 elseif kl == "claimed" then BotCache.claimed = v
                 elseif kl == "bridge" then BotCache.bridgeEnabled = (string.upper(v) == "CONNECTED" or v == "1" or string.lower(v) == "true")
                 elseif kl == "commitmentwindow" then BotCache.commitmentWindow = v
@@ -2966,8 +3207,9 @@ local function ProcessMessage(msg)
         local hasActions = false
         if decoded and type(decoded) == "table" then
             if decoded.bot then BotCache.name = decoded.bot end
-            if decoded.goal then BotCache.currentGoal = decoded.goal end
-            if decoded.long_goal then BotCache.longTermGoal = decoded.long_goal end
+            if decoded.memory_summary ~= nil then
+                BotCache.memorySummary = decoded.memory_summary or ""
+            end
             if decoded.suggested_actions ~= nil then
                 BotCache.suggestedActions = decoded.suggested_actions
                 if decoded.suggested_actions ~= "" then
@@ -2984,8 +3226,7 @@ local function ProcessMessage(msg)
                 local k, v = AF_Match(line, "^([^:]+):%s*(.+)$")
                 if k and v then
                     local kl = string.lower(k)
-                    if kl == "goal" or kl == "short" then BotCache.currentGoal = v
-                    elseif kl == "long_goal" or kl == "long" or kl == "purpose" then BotCache.longTermGoal = v
+                    if kl == "memory_summary" then BotCache.memorySummary = v
                     elseif kl == "suggested_actions" or kl == "action" or kl == "actions" then
                         BotCache.suggestedActions = v
                         hasActions = true
@@ -2997,14 +3238,6 @@ local function ProcessMessage(msg)
             end
         end
 
-        local shortEdit = getglobal("AzerothFriendShortGoalEdit")
-        if shortEdit and not AF_HasFocus(shortEdit) and decoded and decoded.goal ~= nil then
-            shortEdit:SetText(BotCache.currentGoal or "")
-        end
-        local longEdit = getglobal("AzerothFriendLongGoalEdit")
-        if longEdit and not AF_HasFocus(longEdit) and decoded and decoded.long_goal ~= nil then
-            longEdit:SetText(BotCache.longTermGoal or "")
-        end
         local actionEdit = getglobal("AzerothFriendActionEdit")
         if actionEdit and not AF_HasFocus(actionEdit) and decoded and decoded.suggested_actions ~= nil then
             actionEdit:SetText(BotCache.suggestedActions or "")
@@ -3032,6 +3265,7 @@ local function ProcessMessage(msg)
     elseif AF_Match(msg, "^%[FRIEND_THOUGHT%]") then
         local raw = string.gsub(string.sub(msg, 17), "^%s+", "")
         local newThought = nil
+        local thoughtPlanId, queuedActions
         local newMindset = nil
         local newSource = nil
         local sawKnownField = false
@@ -3051,11 +3285,13 @@ local function ProcessMessage(msg)
                     sawKnownField = true
                 elseif string.find(kl, "token") then
                     BotCache.tokenUsage = v
-                    local tot = tonumber(AF_Match(v, "Total=(%d+)")) or 0
+                    local tot = tonumber(AF_Match(v, "Total=(%d+)"))
                     local p = tonumber(AF_Match(v, "P=(%d+)")) or 0
                     local c = tonumber(AF_Match(v, "C=(%d+)")) or 0
                     local r = tonumber(AF_Match(v, "R=(%d+)")) or 0
-                    if tot > 0 then
+                    if tot == nil then
+                        BotCache.lastTokens = nil
+                    else
                         BotCache.lastTokens = { prompt = p, completion = c, reasoning = r, total = tot }
                         BotCache.sessionTokens = (BotCache.sessionTokens or 0) + tot
                         BotCache.sessionCalls = (BotCache.sessionCalls or 0) + 1
@@ -3110,6 +3346,15 @@ local function ProcessMessage(msg)
                     BotCache.mindset = v
                     newMindset = v
                     sawKnownField = true
+                elseif kl == "plan_id" then
+                    thoughtPlanId = v
+                    BotCache.planId = v
+                    BotCache.lastThoughtPlanId = v
+                    sawKnownField = true
+                elseif kl == "actions" then
+                    queuedActions = v
+                    BotCache.lastQueuedActions = v
+                    sawKnownField = true
                 elseif string.find(kl, "plan") then
                     BotCache.planId = v
                     sawKnownField = true
@@ -3147,12 +3392,12 @@ local function ProcessMessage(msg)
             local cleanNew = string.lower(string.gsub(string.gsub(newThought, "^%s+", ""), "[%s%.]+$", ""))
             local cleanLast = lastH and string.lower(string.gsub(string.gsub(tostring(lastH.thought or ""), "^%s+", ""), "[%s%.]+$", "")) or ""
 
-            if lastH and (lastH.thought == newThought or cleanNew == cleanLast) then
+            if lastH and lastH.plan_id == thoughtPlanId and (lastH.thought == newThought or cleanNew == cleanLast) then
                 -- Same thought repeated: increment repeat counter and update last observed timestamp
                 lastH.count = (lastH.count or 1) + 1
                 lastH.lastTime = nowTime
                 if newSource then lastH.source = newSource end
-            elseif curMindset == "COMBAT" and lastH and lastH.mindset == "COMBAT" and lastH.isEncounter and (BotCache.target and BotCache.target ~= "None" and lastH.target == BotCache.target) then
+            elseif not thoughtPlanId and curMindset == "COMBAT" and lastH and not lastH.plan_id and lastH.mindset == "COMBAT" and lastH.isEncounter and (BotCache.target and BotCache.target ~= "None" and lastH.target == BotCache.target) then
                 -- Same combat encounter target: group into encounter sequence
                 lastH.count = (lastH.count or 1) + 1
                 lastH.lastTime = nowTime
@@ -3172,6 +3417,8 @@ local function ProcessMessage(msg)
                     lastTime = nowTime,
                     mindset = curMindset,
                     thought = newThought,
+                    plan_id = thoughtPlanId,
+                    queued_actions = queuedActions,
                     source = newSource,
                     count = 1,
                     isEncounter = isCombat,
@@ -3262,7 +3509,32 @@ local function ProcessMessage(msg)
     -- 7. [FRIEND_MEMORY]
     elseif AF_Match(msg, "^%[FRIEND_MEMORY%]") then
         local raw = string.gsub(string.sub(msg, 16), "^%s+", "")
-        BotCache.memories = UnflattenLines(raw)
+        local decoded = AFDecodeObject and AFDecodeObject(raw)
+        if decoded and type(decoded) == "table" then
+            if decoded.memory_summary ~= nil then
+                BotCache.memorySummary = decoded.memory_summary or ""
+            end
+            if type(decoded.memories) == "table" then
+                BotCache.memories = decoded.memories
+            elseif type(decoded.memories) == "string" then
+                BotCache.memories = UnflattenLines(decoded.memories)
+            end
+        else
+            local mems = {}
+            for _, line in ipairs(UnflattenLines(raw)) do
+                local k, v = AF_Match(line, "^([^:]+):%s*(.+)$")
+                if k and string.lower(k) == "memory_summary" then
+                    BotCache.memorySummary = v
+                else
+                    table.insert(mems, line)
+                end
+            end
+            BotCache.memories = mems
+        end
+        local gs = AFGetGoalState and AFGetGoalState() or nil
+        if gs and BotCache.memorySummary ~= "" then
+            gs.memory_summary = BotCache.memorySummary
+        end
         RefreshMasterTab()
         return true
 
@@ -3437,12 +3709,8 @@ local function AF_ShouldFilterChat(event, msg, sender)
         return false
     end
 
-    local isTelemetry = ProcessMessage(msg)
-    local settings = GetSettings()
-    if isTelemetry and settings.filterChat then
-        return true -- Clean chat: suppress raw telemetry packet
-    end
-    return false
+    -- The addon event listener owns telemetry processing, once per event.
+    return GetSettings().filterChat
 end
 
 -- ----------------------------------------------------------------------------
@@ -3470,7 +3738,10 @@ end
 local function MakeResizable(frame, minW, minH)
     if not frame then return end
     frame:SetResizable(true)
-    frame:SetClampedToScreen(true)
+    if minW and minH and frame.SetMinResize then
+        frame:SetMinResize(minW, minH)
+    end
+    if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
 
     local grip = CreateFrame("Button", nil, frame)
     AF_SetSize(grip, 16, 16)
@@ -3499,7 +3770,8 @@ end
 local function SetupFrame(frame, titleBar, minW, minH)
     if not frame then return end
     frame:SetMovable(true)
-    frame:SetClampedToScreen(true)
+    if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
+    ApplySlateWindowStyle(frame, titleBar)
     RestoreFramePosition(frame)
     MakeDraggable(frame, titleBar)
     MakeResizable(frame, minW, minH)
@@ -3529,6 +3801,7 @@ end
 
 -- Minimap Button Creation & Dragging (styled after original autopilot addon)
 local function SetupMinimapButton()
+    if not Minimap or AzerothFriendMinimapButton then return end
     local btn = CreateFrame("Button", "AzerothFriendMinimapButton", Minimap)
     AF_SetSize(btn, 31, 31)
     btn:SetFrameStrata("MEDIUM")
@@ -3542,7 +3815,7 @@ local function SetupMinimapButton()
     -- Spyglass Icon with trimmed borders matching original autopilot
     local icon = btn:CreateTexture(nil, "BACKGROUND")
     AF_SetSize(icon, 20, 20)
-    icon:SetPoint("TOPLEFT", 7, -5)
+    icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 7, -5)
     icon:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_03")
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     btn.icon = icon
@@ -3550,7 +3823,7 @@ local function SetupMinimapButton()
     -- Circular Tracking Border
     local border = btn:CreateTexture(nil, "OVERLAY")
     AF_SetSize(border, 53, 53)
-    border:SetPoint("TOPLEFT", 0, 0)
+    border:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
 
     local function UpdateMinimapPos()
@@ -3592,6 +3865,7 @@ local function SetupMinimapButton()
             ApplyLayoutMode()
         else
             -- Toggle Master Frame
+            if not AzerothFriendMasterFrame then return end
             if AzerothFriendMasterFrame:IsShown() then
                 AzerothFriendMasterFrame:Hide()
             else
@@ -3602,7 +3876,8 @@ local function SetupMinimapButton()
     end)
 
     btn:SetScript("OnEnter", function()
-        local self = this
+        local self = this or btn
+        if not self or not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("AzerothFriend Companion & Autopilot Monitor", 1, 0.82, 0)
         GameTooltip:AddLine("Active Companion: " .. COLORS.SUCCESS .. (BotCache.name or "Companion") .. COLORS.RESET, 1, 1, 1)
@@ -3618,7 +3893,7 @@ local function SetupMinimapButton()
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
+        HideOwnedTooltip(this or btn)
     end)
 
     -- Backwards-compatibility global alias for original autopilot scripts
@@ -3631,20 +3906,106 @@ local function SetupMinimapButton()
 end
 
 -- Initialize Master HUD and wire buttons
+local function InitRosterControls(side)
+    local buttons = {
+        { "UseTarget", "Use Target", function()
+            local name = AF_IsValidFriendlyTarget()
+            if not name then
+                print("AzerothFriend: Target a friendly owned bot first.")
+                return
+            end
+            for _, bot in ipairs(M.bots) do
+                if string.lower(bot.name) == string.lower(name) then
+                    SelectBot(bot.guid)
+                    return
+                end
+            end
+            M.requestedBotName = name
+            M.requestedBotUntil = GetTime() + 15
+            M.listAt = 0
+            SendChatMessage(".azerothfriend inspect " .. name)
+        end },
+        { "Goals", "Goals", function()
+            if AFHandleSlash then AFHandleSlash("goals") end
+        end },
+        { "Settings", "Settings", function()
+            local panel = getglobal("AzerothFriendTelemetrySettingsPanel")
+            if panel:IsShown() then panel:Hide() else panel:Show() end
+        end },
+    }
+
+    local panel = CreateFrame("Frame", "AzerothFriendTelemetrySettingsPanel", side)
+    panel:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 8, 48)
+    AF_SetSize(panel, 252, 128)
+    panel:SetFrameStrata("DIALOG")
+    SlatePanelBackdrop(panel, C_THEME.side, 0.88, C_THEME.line, C_THEME.lineAlpha)
+    panel:Hide()
+
+    local options = {
+        { key = "showMinimap", label = "Minimap icon" },
+        { key = "filterChat", label = "Filter protocol chat" },
+        { key = "locked", label = "Lock window position" },
+        { key = "showMemory", label = "Show memory details" },
+    }
+    for i, option in ipairs(options) do
+        local key, label = option.key, option.label
+        local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        AF_SetSize(button, 230, 22)
+        button:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -8 - (i - 1) * 28)
+        local function update()
+            button:SetText(label .. (GetSettings()[key] and ": On" or ": Off"))
+        end
+        button:SetScript("OnShow", update)
+        button:SetScript("OnClick", function()
+            local settings = GetSettings()
+            settings[key] = not settings[key]
+            if key == "showMinimap" and AzerothFriendMinimapButton then
+                if settings[key] then AzerothFriendMinimapButton:Show() else AzerothFriendMinimapButton:Hide() end
+            elseif key == "showMemory" and AzerothFriendMemoryFrame then
+                if settings[key] then AzerothFriendMemoryFrame:Show() else AzerothFriendMemoryFrame:Hide() end
+            end
+            update()
+            RefreshMasterTab()
+        end)
+        update()
+    end
+    for i, entry in ipairs(buttons) do
+        local button = CreateFrame("Button", "AzerothFriendTelemetry" .. entry[1], side, "UIPanelButtonTemplate")
+        AF_SetSize(button, 80, 20)
+        button:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 8 + (i - 1) * 84, 23)
+        button:SetText(entry[2])
+        button:SetScript("OnClick", entry[3])
+    end
+end
+
 local function InitMasterSidebar()
-    -- Multi-bot Sidebar Roster (Left 272px)
+    -- Multi-bot Sidebar Roster (Left 272px default, expandable to 430px)
     local side = getglobal("AzerothFriendSidebar")
     if not side then
         side = CreateFrame("Frame", "AzerothFriendSidebar", AzerothFriendMasterFrame)
         side:SetPoint("TOPLEFT", 12, -32)
         side:SetPoint("BOTTOMLEFT", 12, 12)
-        side:SetWidth(272)
-        FlatBackdrop(side, C_THEME.side, 1, C_THEME.line)
+        side:SetWidth(SIDEBAR_WIDTH_DEFAULT)
+        SlatePanelBackdrop(side, C_THEME.side, C_THEME.sideAlpha, C_THEME.line, C_THEME.lineAlpha)
+
+        sidebarToggleBtn = CreateFrame("Button", "AzerothFriendSidebarToggleBtn", side, "UIPanelButtonTemplate")
+        AF_SetSize(sidebarToggleBtn, 24, 22)
+        sidebarToggleBtn:SetPoint("TOPRIGHT", side, "TOPRIGHT", -8, -6)
+        sidebarToggleBtn:SetText(">>")
+        sidebarToggleBtn:SetScript("OnClick", function()
+            local s = GetSettings()
+            s.sidebarExpanded = not s.sidebarExpanded
+            if ApplyMasterLayout then ApplyMasterLayout() end
+            if RefreshRosterList then RefreshRosterList() end
+            if RefreshMasterTab then RefreshMasterTab() end
+        end)
+        Tooltip(sidebarToggleBtn, "Expand / Collapse Roster",
+            "Toggles the left companion roster width so you can read full status, zone, and activity details without truncation.")
 
         local filterBox = CreateFrame("EditBox", "AzerothFriendFilterBox", side, "InputBoxTemplate")
         filterBox:SetHeight(22)
-        filterBox:SetPoint("TOPLEFT", 16, -6)
-        filterBox:SetPoint("TOPRIGHT", -10, -6)
+        filterBox:SetPoint("TOPLEFT", 14, -6)
+        filterBox:SetPoint("RIGHT", sidebarToggleBtn, "LEFT", -6, 0)
         filterBox:SetAutoFocus(false)
     AF_TrackFocus(filterBox)
         filterBox:SetScript("OnEscapePressed", function()
@@ -3668,30 +4029,46 @@ local function InitMasterSidebar()
                 c:SetPoint("LEFT", chips[i - 1], "RIGHT", 4, 0)
             end
             c.text = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            c.text:SetPoint("CENTER")
+            c.text:SetPoint("CENTER", c, "CENTER", 0, 0)
             c.chip = chip
             local hl = c:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints()
             hl:SetTexture(1, 1, 1, 0.06)
             c:SetScript("OnClick", function()
-                M.chip = (M.chip ~= chip.key) and chip.key or nil
+                local button = this or c
+                local filter = button and button.chip
+                if not filter then return end
+                M.chip = (M.chip ~= filter.key) and filter.key or nil
                 UpdateChips()
                 RefreshRosterList()
             end)
             c:SetScript("OnEnter", function()
-        local self = this
+                local self = this or c
+                local filter = self and self.chip
+                if not filter or not GameTooltip then return end
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:AddLine(chip.label, 1, 1, 1)
+                GameTooltip:AddLine(filter.label, 1, 1, 1)
                 GameTooltip:AddLine("Show only bots in this state. Click again to show all.", 0.8, 0.8, 0.8, true)
                 GameTooltip:Show()
             end)
-            c:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            c:SetScript("OnLeave", function() HideOwnedTooltip(this or c) end)
             chips[i] = c
         end
 
         listScroll = CreateFrame("ScrollFrame", "AzerothFriendRosterScroll", side, "FauxScrollFrameTemplate")
-        listScroll:SetPoint("TOPLEFT", 0, -56)
-        listScroll:SetPoint("BOTTOMRIGHT", -26, 26)
+        listScroll:SetPoint("TOPLEFT", 0, -58)
+        listScroll:SetPoint("BOTTOMRIGHT", -26, 48)
+        sidebarTopDivider = AddAccentDivider(side, C_THEME.line[1], C_THEME.line[2], C_THEME.line[3], 0.45)
+        if sidebarTopDivider then
+            sidebarTopDivider:SetPoint("TOPLEFT", side, "TOPLEFT", 6, -55)
+            sidebarTopDivider:SetPoint("TOPRIGHT", side, "TOPRIGHT", -6, -55)
+        end
+        sidebarBotDivider = AddAccentDivider(side, C_THEME.line[1], C_THEME.line[2], C_THEME.line[3], 0.45)
+        if sidebarBotDivider then
+            sidebarBotDivider:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 6, 46)
+            sidebarBotDivider:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -6, 46)
+        end
+        InitRosterControls(side)
         listScroll:SetScript("OnVerticalScroll", function()
             FauxScrollFrame_OnVerticalScroll(34, RefreshRosterList)
         end)
@@ -3734,8 +4111,8 @@ local function InitMasterSidebar()
             row.sel:SetTexture(C_THEME.accent[1], C_THEME.accent[2], C_THEME.accent[3], 0.16)
 
             row.bar = row:CreateTexture(nil, "ARTWORK")
-            row.bar:SetPoint("TOPLEFT")
-            row.bar:SetPoint("BOTTOMLEFT")
+            row.bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+            row.bar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
             row.bar:SetWidth(3)
             row.bar:SetTexture(C_THEME.accent[1], C_THEME.accent[2], C_THEME.accent[3], 1)
 
@@ -3749,6 +4126,8 @@ local function InitMasterSidebar()
 
             row.level = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
             row.level:SetPoint("TOPRIGHT", -6, -4)
+
+            row.name:SetPoint("RIGHT", row.level, "LEFT", -6, 0)
 
             row.dot = row:CreateTexture(nil, "ARTWORK")
             AF_SetSize(row.dot, 6, 6)
@@ -3772,9 +4151,9 @@ local function InitMasterSidebar()
                 if self and self.guid then SelectBot(self.guid) end
             end)
             row:SetScript("OnEnter", function(s)
-                local self = this or s
+                local self = this or s or row
                 local b = self and self.guid and BotByGuid(self.guid)
-                if not b then return end
+                if not b or not GameTooltip then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:AddLine(string.format("|cff%s%s|r", ClassColor(b.class), b.name))
                 GameTooltip:AddLine("Level " .. b.level .. " " .. ClassName(b.class), 0.8, 0.8, 0.8)
@@ -3786,8 +4165,11 @@ local function InitMasterSidebar()
                 if b.doing ~= "" then GameTooltip:AddLine(b.doing, 1, 0.82, 0, true) end
                 GameTooltip:Show()
             end)
-            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            row:SetScript("OnLeave", function() HideOwnedTooltip(this or row) end)
             rows[i] = row
+        end
+        if AF_EnableMouseWheelScroll then
+            AF_EnableMouseWheelScroll(listScroll, 34, rows)
         end
     end
 end
@@ -3799,31 +4181,32 @@ local function InitMasterBotCard()
         card = CreateFrame("Frame", "AzerothFriendSelectedBotCard", AzerothFriendMasterFrame)
         card:SetPoint("TOPLEFT", 296, -32)
         card:SetPoint("TOPRIGHT", -24, -32)
-        card:SetHeight(34)
+        card:SetHeight(36)
+        SlatePanelBackdrop(card, C_THEME.side, 0.52, C_THEME.line, C_THEME.lineAlpha)
 
         cardIcon = card:CreateTexture(nil, "ARTWORK")
-        AF_SetSize(cardIcon, 32, 32)
-        cardIcon:SetPoint("LEFT", 0, 0)
+        AF_SetSize(cardIcon, 28, 28)
+        cardIcon:SetPoint("LEFT", 6, 0)
 
         cardName = card:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         cardName:SetPoint("TOPLEFT", cardIcon, "TOPRIGHT", 8, 2)
         cardName:SetJustifyH("LEFT")
 
         cardSub = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        cardSub:SetPoint("BOTTOMLEFT", cardIcon, "BOTTOMRIGHT", 8, 0)
+        cardSub:SetPoint("BOTTOMLEFT", cardIcon, "BOTTOMRIGHT", 8, -1)
         cardSub:SetJustifyH("LEFT")
 
         cardDoing = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        cardDoing:SetPoint("LEFT", cardSub, "RIGHT", 14, 0)
-        cardDoing:SetPoint("RIGHT", card, "RIGHT", -160, 0)
+        cardDoing:SetPoint("LEFT", cardSub, "RIGHT", 12, 0)
+        cardDoing:SetPoint("RIGHT", card, "RIGHT", -148, 0)
         cardDoing:SetHeight(14)
         cardDoing:SetJustifyH("LEFT")
 
         statePill = CreateFrame("Frame", nil, card)
-        statePill:SetHeight(18)
-        statePill:SetPoint("TOPRIGHT", 0, 0)
+        statePill:SetHeight(16)
+        statePill:SetPoint("TOPRIGHT", -6, -3)
         statePillText = statePill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        statePillText:SetPoint("CENTER")
+        statePillText:SetPoint("CENTER", statePill, "CENTER", 0, 0)
 
         tierText = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         tierText:SetPoint("TOPRIGHT", statePill, "BOTTOMRIGHT", 0, -2)
@@ -3831,12 +4214,12 @@ local function InitMasterBotCard()
 end
 
 local function InitMasterActionButtons()
-    -- Row 2 Monitor Action Buttons (anchored at y = -94)
+    -- Row 2 Monitor Action Buttons (y = -98, below Automatic status row)
     if not followButton then
         followButton = CreateFrame("Button", "AzerothFriendBtnFollowCam", AzerothFriendMasterFrame, "UIPanelButtonTemplate")
-        AF_SetSize(followButton, 110, 22)
-        followButton:SetPoint("TOPLEFT", 296, -94)
-        followButton:SetText("Follow camera")
+        AF_SetSize(followButton, 96, 22)
+        followButton:SetPoint("TOPLEFT", 296, -98)
+        followButton:SetText("Follow cam")
         followButton:SetScript("OnClick", function()
             if M.watching then
                 AF_SendMonitorAddon("UNWATCH")
@@ -3847,9 +4230,9 @@ local function InitMasterActionButtons()
         Tooltip(followButton, "Follow camera", "Your camera follows the bot. Your own character stays where it is.")
 
         gotoButton = CreateFrame("Button", "AzerothFriendBtnGoto", AzerothFriendMasterFrame, "UIPanelButtonTemplate")
-        AF_SetSize(gotoButton, 90, 22)
+        AF_SetSize(gotoButton, 76, 22)
         gotoButton:SetPoint("LEFT", followButton, "RIGHT", 4, 0)
-        gotoButton:SetText("Teleport to")
+        gotoButton:SetText("Teleport")
         gotoButton:SetScript("OnClick", function()
             if M.selected and tonumber(M.selected) then
                 AF_SendMonitorAddon("GOTO\t" .. M.selected)
@@ -3858,9 +4241,9 @@ local function InitMasterActionButtons()
         Tooltip(gotoButton, "Teleport to", "Moves your character to the selected bot.")
 
         replanButton = CreateFrame("Button", "AzerothFriendBtnReplan", AzerothFriendMasterFrame, "UIPanelButtonTemplate")
-        AF_SetSize(replanButton, 86, 22)
+        AF_SetSize(replanButton, 76, 22)
         replanButton:SetPoint("LEFT", gotoButton, "RIGHT", 4, 0)
-        replanButton:SetText("Replan now")
+        replanButton:SetText("Replan")
         replanButton:SetScript("OnClick", function()
             local b = SelectedBot()
             if b then
@@ -3870,9 +4253,9 @@ local function InitMasterActionButtons()
         Tooltip(replanButton, "Replan now", "Asks the AI model for new planning orders straight away.")
 
         statusButton = CreateFrame("Button", "AzerothFriendBtnStatus", AzerothFriendMasterFrame, "UIPanelButtonTemplate")
-        AF_SetSize(statusButton, 100, 22)
+        AF_SetSize(statusButton, 88, 22)
         statusButton:SetPoint("LEFT", replanButton, "RIGHT", 4, 0)
-        statusButton:SetText("Status to chat")
+        statusButton:SetText("Status chat")
         statusButton:SetScript("OnClick", function()
             local b = SelectedBot()
             if b then
@@ -3881,35 +4264,23 @@ local function InitMasterActionButtons()
         end)
         Tooltip(statusButton, "Status to chat", "Prints the bot's live alive/combat status via .azerothfriend bot <name> status.")
 
-        onOffButton = CreateFrame("Button", "AzerothFriendBtnOnOff", AzerothFriendMasterFrame, "UIPanelButtonTemplate")
-        AF_SetSize(onOffButton, 86, 22)
-        onOffButton:SetPoint("TOPRIGHT", -24, -94)
-        onOffButton:SetText("Turn off")
-        onOffButton:SetScript("OnClick", function()
-            local b = SelectedBot()
-            if b then
-                local dialog = StaticPopup_Show("AZEROTHFRIEND_TURN_OFF", b.name)
-                if dialog then dialog.data = b.name end
-            else
-                local targetName = UnitName("target")
-                local name = (targetName and UnitIsPlayer("target")) and targetName or (M.selectedName or (BotCache and BotCache.name))
-                if name and name ~= "" then
-                    AF_SendMonitorAddon("CMD\ton\t" .. name)
-                    M.listAt = 0
-                else
-                    print(COLORS.ALERT .. "AzerothFriend: Select a bot or target one to turn autopilot on." .. COLORS.RESET)
-                end
-            end
-        end)
-        Tooltip(onOffButton, "Turn autopilot on or off", "Turn off hands the bot back to native strategies. Turn on enrolls the bot into autonomous autopilot.")
+        if AzerothFriendBtnSync then
+            AzerothFriendBtnSync:ClearAllPoints()
+            AzerothFriendBtnSync:SetPoint("LEFT", statusButton, "RIGHT", 4, 0)
+        end
+        if AzerothFriendBtnDebug and AzerothFriendBtnSync then
+            AzerothFriendBtnDebug:ClearAllPoints()
+            AzerothFriendBtnDebug:SetPoint("LEFT", AzerothFriendBtnSync, "RIGHT", 4, 0)
+        end
+
     end
 end
 
 local function InitMasterActionsPanel()
     -- Dedicated Interactive Actions Panel (Tab 4) with Checkbox Catalog
     local actionsPanel = CreateFrame("Frame", "AzerothFriendActionsPanel", AzerothFriendMasterFrame)
-    actionsPanel:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", 296, -146)
-    actionsPanel:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -24, 40)
+    actionsPanel:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", 296, -144)
+    actionsPanel:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -20, 44)
     actionsPanel:Hide()
 
     local pipelineHeader = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -3918,99 +4289,18 @@ local function InitMasterActionsPanel()
 
     local pipelineStatus = actionsPanel:CreateFontString("AzerothFriendActionsPipelineStatus", "OVERLAY", "GameFontHighlightSmall")
     pipelineStatus:SetPoint("TOPLEFT", pipelineHeader, "BOTTOMLEFT", 0, -4)
+    pipelineStatus:SetPoint("RIGHT", actionsPanel, "RIGHT", -8, 0)
     pipelineStatus:SetJustifyH("LEFT")
-    pipelineStatus:SetWidth(460)
 
-    -- The old mindset toggles are gone. They only fired a one-shot command and
-    -- tracked their own client-side state, so they never reflected what the server
-    -- was doing. In their place: the companion's purpose and its current objective.
-    local goalHeader = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    goalHeader:SetPoint("TOPLEFT", pipelineStatus, "BOTTOMLEFT", 0, -12)
-    goalHeader:SetText(COLORS.SUBHEADER .. "Companion Goals (the agent's enduring purpose):" .. COLORS.RESET)
-
-    local suggestBothBtn = CreateFrame("Button", "AzerothFriendSuggestBothBtn", actionsPanel, "UIPanelButtonTemplate")
-    AF_SetSize(suggestBothBtn, 130, 22)
-    suggestBothBtn:SetPoint("TOPRIGHT", actionsPanel, "TOPRIGHT", -10, -50)
-    suggestBothBtn:SetText("Suggest All")
-    suggestBothBtn:SetScript("OnClick", function()
-        AFRequestSuggestions("both")
-    end)
-
-    local goalHelp = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    goalHelp:SetPoint("TOPLEFT", goalHeader, "BOTTOMLEFT", 0, -2)
-    goalHelp:SetText("Long-term guides everything; the agent derives and adopts its own short-term objectives from it.")
-
-    local longLabel = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    longLabel:SetPoint("TOPLEFT", goalHelp, "BOTTOMLEFT", 0, -8)
-    longLabel:SetText(COLORS.LABEL .. "Long-term (overall purpose):" .. COLORS.RESET)
-
-    local longEdit = CreateFrame("EditBox", "AzerothFriendLongGoalEdit", actionsPanel, "InputBoxTemplate")
-    longEdit:SetHeight(22)
-    longEdit:SetPoint("TOPLEFT", longLabel, "BOTTOMLEFT", 4, -4)
-    longEdit:SetPoint("TOPRIGHT", actionsPanel, "TOPRIGHT", -180, -0)
-    longEdit:SetAutoFocus(false)
-    AF_TrackFocus(longEdit)
-    longEdit:SetMaxLetters(2000)
-    longEdit:SetScript("OnEscapePressed", function()
-        local self = this self:ClearFocus() end)
-
-    local longSet = CreateFrame("Button", nil, actionsPanel, "UIPanelButtonTemplate")
-    AF_SetSize(longSet, 86, 22)
-    longSet:SetText("Set purpose")
-    longSet:SetPoint("LEFT", longEdit, "RIGHT", 6, 0)
-    longSet:SetScript("OnClick", function()
-        local text = Trim(longEdit:GetText())
-        if text == "" then return end
-        SendChatMessage(".af goal longterm " .. text)
-        longEdit:ClearFocus()
-        print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Long-term goal sent: " .. text)
-    end)
-
-    local longSuggest = CreateFrame("Button", "AzerothFriendLongSuggestBtn", actionsPanel, "UIPanelButtonTemplate")
-    AF_SetSize(longSuggest, 76, 22)
-    longSuggest:SetText("Suggest")
-    longSuggest:SetPoint("LEFT", longSet, "RIGHT", 4, 0)
-    longSuggest:SetScript("OnClick", function()
-        AFRequestSuggestions("long")
-    end)
-
-    local shortLabel = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    shortLabel:SetPoint("TOPLEFT", longEdit, "BOTTOMLEFT", -4, -10)
-    shortLabel:SetText(COLORS.LABEL .. "Short-term (what it is doing now):" .. COLORS.RESET)
-
-    local shortEdit = CreateFrame("EditBox", "AzerothFriendShortGoalEdit", actionsPanel, "InputBoxTemplate")
-    shortEdit:SetHeight(22)
-    shortEdit:SetPoint("TOPLEFT", shortLabel, "BOTTOMLEFT", 4, -4)
-    shortEdit:SetPoint("TOPRIGHT", actionsPanel, "TOPRIGHT", -180, -0)
-    shortEdit:SetAutoFocus(false)
-    AF_TrackFocus(shortEdit)
-    shortEdit:SetMaxLetters(255)
-    shortEdit:SetScript("OnEscapePressed", function()
-        local self = this self:ClearFocus() end)
-
-    local shortSet = CreateFrame("Button", nil, actionsPanel, "UIPanelButtonTemplate")
-    AF_SetSize(shortSet, 86, 22)
-    shortSet:SetText("Set objective")
-    shortSet:SetPoint("LEFT", shortEdit, "RIGHT", 6, 0)
-    shortSet:SetScript("OnClick", function()
-        local text = Trim(shortEdit:GetText())
-        if text == "" then return end
-        SendChatMessage(".af goal set " .. text)
-        shortEdit:ClearFocus()
-        print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Short-term goal sent: " .. text)
-    end)
-
-    local shortSuggest = CreateFrame("Button", "AzerothFriendShortSuggestBtn", actionsPanel, "UIPanelButtonTemplate")
-    AF_SetSize(shortSuggest, 76, 22)
-    shortSuggest:SetText("Suggest")
-    shortSuggest:SetPoint("LEFT", shortSet, "RIGHT", 4, 0)
-    shortSuggest:SetScript("OnClick", function()
-        AFRequestSuggestions("short")
-    end)
+    local actDiv = AddAccentDivider(actionsPanel, C_THEME.accent[1], C_THEME.accent[2], C_THEME.accent[3], 0.35)
+    if actDiv then
+        actDiv:SetPoint("TOPLEFT", pipelineStatus, "BOTTOMLEFT", 0, -6)
+        actDiv:SetPoint("RIGHT", actionsPanel, "RIGHT", -8, 0)
+    end
 
     -- Tactical Action Recommendation row
     local actionLabel = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    actionLabel:SetPoint("TOPLEFT", shortEdit, "BOTTOMLEFT", -4, -10)
+    actionLabel:SetPoint("TOPLEFT", pipelineStatus, "BOTTOMLEFT", 0, -14)
     actionLabel:SetText(COLORS.LABEL .. "Suggested Actions (AI tactical recommendation):" .. COLORS.RESET)
 
     local actionEdit = CreateFrame("EditBox", "AzerothFriendActionEdit", actionsPanel, "InputBoxTemplate")
@@ -4050,27 +4340,31 @@ local function InitMasterActionsPanel()
 
     local actionSummaryText = actionsPanel:CreateFontString("AzerothFriendActionSummaryText", "OVERLAY", "GameFontHighlightSmall")
     actionSummaryText:SetPoint("TOPLEFT", actionEdit, "BOTTOMLEFT", -4, -4)
+    actionSummaryText:SetPoint("RIGHT", actionsPanel, "RIGHT", -8, 0)
     actionSummaryText:SetJustifyH("LEFT")
-    actionSummaryText:SetWidth(520)
     actionSummaryText:SetText(COLORS.MUTED .. "Click 'Suggest' to get fresh AI recommended actions." .. COLORS.RESET)
 
     local goalStatusText = actionsPanel:CreateFontString("AzerothFriendGoalStatusText", "OVERLAY", "GameFontHighlightSmall")
-    goalStatusText:SetPoint("TOPLEFT", actionSummaryText, "BOTTOMLEFT", 0, -8)
+    goalStatusText:SetPoint("TOPLEFT", actionSummaryText, "BOTTOMLEFT", 0, -4)
+    goalStatusText:SetPoint("RIGHT", actionsPanel, "RIGHT", -8, 0)
     goalStatusText:SetJustifyH("LEFT")
-    goalStatusText:SetWidth(520)
     goalStatusText:SetText(COLORS.MUTED .. "Awaiting goal telemetry..." .. COLORS.RESET)
+
+    if AFFavorites and AFFavorites.AttachPanel then
+        AFFavorites.AttachPanel(actionsPanel, goalStatusText)
+    end
 
     local footerNote = actionsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     footerNote:SetPoint("BOTTOMLEFT", actionsPanel, "BOTTOMLEFT", 4, 4)
-    footerNote:SetText(COLORS.MUTED .. "* Goals persist on the server. Mindset is chosen by the agent and shown read-only." .. COLORS.RESET)
+    footerNote:SetText(COLORS.MUTED .. "* Mindset is chosen by the agent and shown read-only." .. COLORS.RESET)
 end
 
 local function InitMasterApiPanel()
     -- Dedicated Bot API v1 panel. Inputs only dispatch existing server commands;
     -- every contract, permission flag and result shown below comes from telemetry.
     local apiPanel = CreateFrame("Frame", "AzerothFriendApiPanel", AzerothFriendMasterFrame)
-    apiPanel:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", 296, -146)
-    apiPanel:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -24, 40)
+    apiPanel:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", 296, -144)
+    apiPanel:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -20, 44)
     apiPanel:Hide()
 
     local apiHeader = apiPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -4079,8 +4373,8 @@ local function InitMasterApiPanel()
 
     local apiStatus = apiPanel:CreateFontString("AzerothFriendApiStatusText", "OVERLAY", "GameFontHighlightSmall")
     apiStatus:SetPoint("TOPLEFT", apiHeader, "BOTTOMLEFT", 0, -3)
+    apiStatus:SetPoint("RIGHT", apiPanel, "RIGHT", -8, 0)
     apiStatus:SetJustifyH("LEFT")
-    apiStatus:SetWidth(570)
     apiStatus:SetText(COLORS.MUTED .. "Awaiting server Bot API telemetry..." .. COLORS.RESET)
 
     local capabilityLabel = apiPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -4088,8 +4382,8 @@ local function InitMasterApiPanel()
     capabilityLabel:SetText(COLORS.LABEL .. "Capability" .. COLORS.RESET)
 
     local capabilityEdit = CreateFrame("EditBox", "AzerothFriendApiCapabilityEdit", apiPanel, "InputBoxTemplate")
-    AF_SetSize(capabilityEdit, 190, 22)
-    capabilityEdit:SetPoint("LEFT", capabilityLabel, "RIGHT", 10, 0)
+    AF_SetSize(capabilityEdit, 145, 22)
+    capabilityEdit:SetPoint("LEFT", capabilityLabel, "RIGHT", 8, 0)
     capabilityEdit:SetAutoFocus(false)
     AF_TrackFocus(capabilityEdit)
     capabilityEdit:SetMaxLetters(64)
@@ -4097,7 +4391,7 @@ local function InitMasterApiPanel()
         local self = this self:ClearFocus() end)
 
     local describeButton = CreateFrame("Button", nil, apiPanel, "UIPanelButtonTemplate")
-    AF_SetSize(describeButton, 82, 22)
+    AF_SetSize(describeButton, 78, 22)
     describeButton:SetPoint("LEFT", capabilityEdit, "RIGHT", 6, 0)
     describeButton:SetText("Describe")
     describeButton:SetScript("OnClick", function()
@@ -4112,29 +4406,47 @@ local function InitMasterApiPanel()
     end)
 
     local refreshCatalog = CreateFrame("Button", nil, apiPanel, "UIPanelButtonTemplate")
-    AF_SetSize(refreshCatalog, 105, 22)
-    refreshCatalog:SetPoint("LEFT", describeButton, "RIGHT", 6, 0)
+    AF_SetSize(refreshCatalog, 102, 22)
+    refreshCatalog:SetPoint("LEFT", describeButton, "RIGHT", 4, 0)
     refreshCatalog:SetText("Refresh Catalog")
     refreshCatalog:SetScript("OnClick", RequestBotApiCatalog)
+
+    local pinFavButton = CreateFrame("Button", "AzerothFriendApiPinFavButton", apiPanel, "UIPanelButtonTemplate")
+    AF_SetSize(pinFavButton, 68, 22)
+    pinFavButton:SetPoint("LEFT", refreshCatalog, "RIGHT", 4, 0)
+    pinFavButton:SetText("Pin Fav")
+    pinFavButton:SetScript("OnClick", function()
+        if not AFFavorites or not AFFavorites.Add then return end
+        local capability = Trim(capabilityEdit:GetText())
+        local pEdit = getglobal("AzerothFriendApiParamsEdit")
+        local params = pEdit and Trim(pEdit:GetText()) or ""
+        local combined = capability
+        if params ~= "" and params ~= "{}" then
+            combined = capability .. " " .. params
+        end
+        AFFavorites.Add(combined)
+    end)
 
     local paramsLabel = apiPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     paramsLabel:SetPoint("TOPLEFT", capabilityLabel, "BOTTOMLEFT", 0, -10)
     paramsLabel:SetText(COLORS.LABEL .. "JSON params" .. COLORS.RESET)
 
+    local runButton = CreateFrame("Button", "AzerothFriendApiRunButton", apiPanel, "UIPanelButtonTemplate")
+    AF_SetSize(runButton, 105, 22)
+    runButton:SetPoint("RIGHT", apiPanel, "RIGHT", -8, 0)
+    runButton:SetPoint("TOP", paramsLabel, "TOP", 0, 5)
+    runButton:SetText("Shift + Run")
+
     local paramsEdit = CreateFrame("EditBox", "AzerothFriendApiParamsEdit", apiPanel, "InputBoxTemplate")
-    AF_SetSize(paramsEdit, 355, 22)
+    paramsEdit:SetHeight(22)
     paramsEdit:SetPoint("LEFT", paramsLabel, "RIGHT", 10, 0)
+    paramsEdit:SetPoint("RIGHT", runButton, "LEFT", -6, 0)
     paramsEdit:SetAutoFocus(false)
     AF_TrackFocus(paramsEdit)
     paramsEdit:SetMaxLetters(180)
     paramsEdit:SetText("{}")
     paramsEdit:SetScript("OnEscapePressed", function()
         local self = this self:ClearFocus() end)
-
-    local runButton = CreateFrame("Button", "AzerothFriendApiRunButton", apiPanel, "UIPanelButtonTemplate")
-    AF_SetSize(runButton, 105, 22)
-    runButton:SetPoint("LEFT", paramsEdit, "RIGHT", 6, 0)
-    runButton:SetText("Shift + Run")
     runButton:SetScript("OnClick", function()
         if not IsShiftKeyDown() then
             print(COLORS.WARNING .. "AzerothFriend: Hold Shift while clicking Run to confirm a manual capability call." .. COLORS.RESET)
@@ -4157,14 +4469,15 @@ local function InitMasterApiPanel()
         print(COLORS.SUCCESS .. "AzerothFriend: Manual Bot API request sent; awaiting server outcome telemetry." .. COLORS.RESET)
     end)
     runButton:SetScript("OnEnter", function()
-        local self = this
+        local self = this or runButton
+        if not self or not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Manual Bot API Call", 1, 0.82, 0)
         GameTooltip:AddLine("Hold Shift and click to dispatch through .af run.", 1, 1, 1)
         GameTooltip:AddLine("The server still enforces ownership, control revision, preconditions, and playerbot binding.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
-    runButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    runButton:SetScript("OnLeave", function() HideOwnedTooltip(this or runButton) end)
 
     local apiHint = apiPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     apiHint:SetPoint("TOPLEFT", paramsLabel, "BOTTOMLEFT", 0, -7)
@@ -4181,20 +4494,32 @@ local function InitMasterApiPanel()
     apiBody:SetJustifyH("LEFT")
     apiBody:SetJustifyV("TOP")
     apiScroll:SetScrollChild(apiBodyFrame)
+    if AF_EnableMouseWheelScroll then
+        AF_EnableMouseWheelScroll(apiScroll)
+    end
 end
 
 local function InitMasterTabs()
-    -- Subtle dark background panel for scrollable master content area
+    -- Shared background for the master tabs.
     local contentBg = getglobal("AzerothFriendMasterContentBg")
     if not contentBg then
         contentBg = CreateFrame("Frame", "AzerothFriendMasterContentBg", AzerothFriendMasterFrame)
-        contentBg:SetPoint("TOPLEFT", 294, -144)
+        contentBg:SetPoint("TOPLEFT", 294, -134)
         contentBg:SetPoint("BOTTOMRIGHT", -24, 42)
         contentBg:SetFrameLevel(math.max(1, AzerothFriendMasterFrame:GetFrameLevel()))
         if AzerothFriendMasterScrollFrame then
             AzerothFriendMasterScrollFrame:SetFrameLevel(contentBg:GetFrameLevel() + 2)
+            if AF_EnableMouseWheelScroll then
+                AF_EnableMouseWheelScroll(AzerothFriendMasterScrollFrame)
+            end
         end
-        FlatBackdrop(contentBg, C_THEME.side or { 0.08, 0.09, 0.11 }, 1, C_THEME.line or { 0.18, 0.20, 0.24 })
+        SlatePanelBackdrop(contentBg, C_THEME.content, C_THEME.contentAlpha, C_THEME.line, C_THEME.lineAlpha)
+    end
+    for _, panel in ipairs({AzerothFriendActionsPanel, AzerothFriendApiPanel}) do
+        panel:ClearAllPoints()
+        panel:SetPoint("TOPLEFT", contentBg, "TOPLEFT", 6, -20)
+        panel:SetPoint("BOTTOMRIGHT", contentBg, "BOTTOMRIGHT", -4, 2)
+        panel:SetFrameLevel(contentBg:GetFrameLevel() + 2)
     end
 
     -- Tab buttons (9 tabs)
@@ -4223,24 +4548,18 @@ end
 
 local function InitMasterControlButtons()
     -- Bottom Remote Control Buttons & Switches (Zero Tokens)
-    if AzerothFriendBtnClaim then
-        AzerothFriendBtnClaim:SetScript("OnClick", function()
-            local botName = BotCache.name
-            if botName == "" then return end
-            local claimed = string.upper(tostring(BotCache.claimed)) == "CLAIMED"
-            SendChatMessage((claimed and ".af release " or ".af claim ") .. botName)
-            RefreshMasterTab() -- server telemetry owns Claim/Auto mutual exclusion
+    if AzerothFriendBtnControl then
+        AzerothFriendBtnControl:SetScript("OnClick", function()
+            local selected = SelectedBot()
+            if not selected then return end
+            local goal = AFGetGoalState and AFGetGoalState()
+            local enabled = goal and goal.enabled
+            if enabled == nil then enabled = BotCache.autonomyEnabled end
+            local automatic = enabled and BotCache.claimed ~= "CLAIMED" and BotCache.actionMode == "automatic"
+            SendChatMessage(".af control " .. selected.name .. (automatic and " manual" or " automatic"))
         end)
-        AzerothFriendBtnClaim:SetScript("OnEnter", function()
-        local self = this
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Companion Bridge Disconnect (Claim - 0 Tokens)", 1, 0.82, 0)
-            GameTooltip:AddLine("Click: Lock/release companion to direct manual control", 1, 1, 1)
-            GameTooltip:AddLine("Status: " .. tostring(BotCache.claimed or "RELEASED"), 0.7, 0.9, 1)
-            GameTooltip:AddLine("Disconnects AzerothFriend entirely. Native playerbot commands remain available.", 0.7, 0.7, 0.7)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnClaim:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        Tooltip(AzerothFriendBtnControl, "Companion control",
+            "Full Automation handles routine behavior and your goal. Manual Control pauses automation and accepts direct orders.")
     end
 
     -- Thinking Cadence Switch (Zero Tokens)
@@ -4260,7 +4579,8 @@ local function InitMasterControlButtons()
             RefreshMasterTab()
         end)
         AzerothFriendBtnThinking:SetScript("OnEnter", function()
-        local self = this
+            local self = this or AzerothFriendBtnThinking
+            if not self or not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Thinking Cadence (Zero Tokens)", 1, 0.82, 0)
             GameTooltip:AddLine("Click: Cycle thinking cadence (Low -> Normal -> High)", 1, 1, 1)
@@ -4270,76 +4590,22 @@ local function InitMasterControlButtons()
             GameTooltip:AddLine("Controls idle background thought updates when no world events occur.", 0.7, 0.7, 0.7)
             GameTooltip:Show()
         end)
-        AzerothFriendBtnThinking:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        AzerothFriendBtnThinking:SetScript("OnLeave", function() HideOwnedTooltip(this or AzerothFriendBtnThinking) end)
     end
 
-    -- Action Mode Toggles (0 Tokens)
-    if AzerothFriendBtnModeCombat then
-        AzerothFriendBtnModeCombat:SetScript("OnClick", function()
-            SendChatMessage(".af mode " .. (BotCache.name or "") .. " combat")
-            print(COLORS.ALERT .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. COLORS.ALERT .. "COMBAT" .. COLORS.RESET .. " (+follow, +grind, +combat, +loot).")
-            RefreshMasterTab()
-        end)
-        AzerothFriendBtnModeCombat:SetScript("OnEnter", function()
-        local self = this
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Combat Action Mode (0 Tokens)", 1, 0.3, 0.3)
-            GameTooltip:AddLine("Engages aggressive stance: +follow, +grind, +combat, +loot.", 1, 1, 1)
-            GameTooltip:AddLine("Bot follows master, assists on pull, and clears nearby hostiles.", 0.7, 0.7, 0.7)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnModeCombat:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    end
-
-    if AzerothFriendBtnModeTravel then
-        AzerothFriendBtnModeTravel:SetScript("OnClick", function()
-            SendChatMessage(".af mode " .. (BotCache.name or "") .. " travel")
-            print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. COLORS.CYAN .. "TRAVEL" .. COLORS.RESET .. " (+travel, +follow, -stay).")
-            RefreshMasterTab()
-        end)
-        AzerothFriendBtnModeTravel:SetScript("OnEnter", function()
-        local self = this
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Travel Action Mode (0 Tokens)", 0.2, 0.8, 1)
-            GameTooltip:AddLine("Engages traveling stance: +travel, +follow, -stay.", 1, 1, 1)
-            GameTooltip:AddLine("Bot maintains close formation with master and pathfinds along route.", 0.7, 0.7, 0.7)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnModeTravel:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    end
-
-    if AzerothFriendBtnModeIdle then
-        AzerothFriendBtnModeIdle:SetScript("OnClick", function()
-            SendChatMessage(".af mode " .. (BotCache.name or "") .. " idle")
-            print(COLORS.WARNING .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. COLORS.SUCCESS .. "IDLE" .. COLORS.RESET .. " (+stay, -follow).")
-            RefreshMasterTab()
-        end)
-        AzerothFriendBtnModeIdle:SetScript("OnEnter", function()
-        local self = this
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Idle Action Mode (0 Tokens)", 0.3, 1, 0.3)
-            GameTooltip:AddLine("Engages resting stance: +stay, -follow.", 1, 1, 1)
-            GameTooltip:AddLine("Bot holds position, eats/drinks to recover, and sits/relaxes.", 0.7, 0.7, 0.7)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnModeIdle:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    end
-
-    if AzerothFriendBtnModeSocial then
-        AzerothFriendBtnModeSocial:SetScript("OnClick", function()
-            SendChatMessage(".af mode " .. (BotCache.name or "") .. " social")
-            print(COLORS.HEADER .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. "|cFFDA70D6SOCIAL|r" .. COLORS.RESET .. " (+rpg, -grind).")
-            RefreshMasterTab()
-        end)
-        AzerothFriendBtnModeSocial:SetScript("OnEnter", function()
-        local self = this
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Social Action Mode (0 Tokens)", 0.85, 0.44, 0.84)
-            GameTooltip:AddLine("Engages social/RPG stance: +rpg, -grind.", 1, 1, 1)
-            GameTooltip:AddLine("Bot interacts with nearby NPCs, vendors, and friendly adventurers.", 0.7, 0.7, 0.7)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnModeSocial:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    if not modeStatusText and AzerothFriendMasterFrame then
+        local statusPanel = CreateFrame("Frame", "AzerothFriendModeStatusPanel", AzerothFriendMasterFrame)
+        statusPanel:SetPoint("TOPLEFT", 294, -71)
+        statusPanel:SetPoint("TOPRIGHT", -280, -71)
+        statusPanel:SetHeight(22)
+        SlatePanelBackdrop(statusPanel, C_THEME.side, 0.56, C_THEME.line, C_THEME.lineAlpha)
+        modeStatusPanel = statusPanel
+        modeStatusText = AzerothFriendMasterFrame:CreateFontString("AzerothFriendModeStatusText", "OVERLAY", "GameFontHighlightSmall")
+        modeStatusText:SetPoint("TOPLEFT", statusPanel, "TOPLEFT", 7, -4)
+        modeStatusText:SetPoint("TOPRIGHT", statusPanel, "TOPRIGHT", -7, -4)
+        modeStatusText:SetHeight(16)
+        modeStatusText:SetJustifyH("LEFT")
+        modeStatusText:SetText(FormatModeStatusSummary())
     end
 
     if AzerothFriendBtnFollow then
@@ -4368,7 +4634,7 @@ local function InitMasterControlButtons()
 
     if AzerothFriendBtnLoot then
         AzerothFriendBtnLoot:SetScript("OnClick", function()
-            SendChatMessage(".af action loot all")
+            SendChatMessage(".af action loot_all")
             SendChatMessage("loot all", "WHISPER", nil, BotCache.name)
             print(COLORS.ORANGE .. "AzerothFriend: Loot all command sent to " .. BotCache.name .. "." .. COLORS.RESET)
         end)
@@ -4395,7 +4661,9 @@ local function InitMasterControlButtons()
             if botName and botName ~= "" then
                 SendChatMessage(".af inspect " .. botName)
             else
-                SendChatMessage(".af inspect")
+                if not BotCache or (BotCache.name or "") == "" then
+            SendChatMessage(".af inspect")
+        end
             end
             RequestBotApiCatalog()
             print(COLORS.SUCCESS .. "AzerothFriend: Zero-token context & catalog sync requested for " .. (botName or "companion") .. "." .. COLORS.RESET)
@@ -4419,55 +4687,36 @@ local function InitMasterControlButtons()
             end
         end)
         AzerothFriendBtnDebug:SetScript("OnEnter", function()
-        local self = this
+            local self = this or AzerothFriendBtnDebug
+            if not self or not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Mindset & Telemetry Debug", 1, 0.82, 0)
             GameTooltip:AddLine("Click: Switch to Mindset/Debug dashboard tab", 1, 1, 1)
             GameTooltip:AddLine("Shift-Click: Send .af debug to server chat", 0.7, 0.7, 0.7)
             GameTooltip:Show()
         end)
-        AzerothFriendBtnDebug:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        AzerothFriendBtnDebug:SetScript("OnLeave", function() HideOwnedTooltip(this or AzerothFriendBtnDebug) end)
     end
 
-    if AzerothFriendBtnAutonomy then
-        AzerothFriendBtnAutonomy:SetScript("OnClick", function()
-            if BotCache.name == "" then return end
-            local goal = AFGetGoalState and AFGetGoalState() or nil
-            local enabled = goal and goal.enabled
-            SendChatMessage(enabled and ".af autonomy off" or ".af autonomy on")
-            RefreshMasterTab() -- display changes only after the server accepts
-        end)
-        AzerothFriendBtnAutonomy:SetScript("OnEnter", function()
-        local self = this
-            local goal = AFGetGoalState and AFGetGoalState() or nil
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Companion Autonomy", 1, 0.82, 0)
-            GameTooltip:AddLine("Click: Opt in/out of self-directed autonomous play", 1, 1, 1)
-            GameTooltip:AddLine("Goal: " .. ((goal and goal.goal and goal.goal ~= "" and goal.goal) or "none set"), 0.7, 0.9, 1, true)
-            GameTooltip:AddLine("Status: " .. ((goal and goal.status) or "Unknown"), 0.7, 0.7, 0.7)
-            GameTooltip:AddLine("Cancels Claim. Set a goal first with /af goals", 0.5, 0.5, 0.5)
-            GameTooltip:Show()
-        end)
-        AzerothFriendBtnAutonomy:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    end
     if AzerothFriendMasterFrameTitleBar then
         AzerothFriendMasterFrameTitleBar:EnableMouse(true)
         AF_HookScript(AzerothFriendMasterFrameTitleBar, "OnEnter", function()
-            local self = this
+            local self = this or AzerothFriendMasterFrameTitleBar
+            if not self or not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("AzerothFriend Token & Activity Status", 1, 0.82, 0)
-            local tok = BotCache.lastTokens or { total = 0, prompt = 0, completion = 0, reasoning = 0 }
+            local tok = BotCache.lastTokens
             local actLevel = BotCache.activityLevel or "NORMAL"
             local r, g, b = 0, 1, 0
             if actLevel == "HIGH" then r, g, b = 1, 0.2, 0.2
             elseif actLevel == "ELEVATED" then r, g, b = 1, 1, 0 end
             GameTooltip:AddLine("Activity Level: " .. actLevel, r, g, b)
             GameTooltip:AddLine(BotCache.activityReason or "Normal activity", 0.7, 0.7, 0.7)
-            GameTooltip:AddLine(string.format("Latest Call: %d tok (Prompt: %d, Completion: %d, Reasoning: %d)", tok.total, tok.prompt, tok.completion, tok.reasoning), 0.8, 1, 0.8)
-            GameTooltip:AddLine(string.format("Session Total: %d tokens across %d calls", BotCache.sessionTokens or 0, BotCache.sessionCalls or 0), 0.9, 0.9, 0.9)
+            GameTooltip:AddLine(tok and string.format("Latest Call: %d tok (Prompt: %d, Completion: %d, Reasoning: %d)", tok.total, tok.prompt, tok.completion, tok.reasoning) or "Latest Call: token usage unavailable", 0.8, 1, 0.8)
+            GameTooltip:AddLine(string.format("Reported Session Total: %d tokens across %d replies", BotCache.sessionTokens or 0, BotCache.sessionCalls or 0), 0.9, 0.9, 0.9)
             GameTooltip:Show()
         end)
-        AF_HookScript(AzerothFriendMasterFrameTitleBar, "OnLeave", function() GameTooltip:Hide() end)
+        AF_HookScript(AzerothFriendMasterFrameTitleBar, "OnLeave", function() HideOwnedTooltip(this or AzerothFriendMasterFrameTitleBar) end)
     end
 end
 
@@ -4487,7 +4736,7 @@ local function InitMasterFooter()
 
         cameraText = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         cameraText:SetPoint("LEFT", cameraDot, "RIGHT", 6, 0)
-        cameraText:SetPoint("RIGHT", footer, "RIGHT", -360, 0)
+        cameraText:SetWidth(150)
         cameraText:SetHeight(12)
         cameraText:SetJustifyH("LEFT")
 
@@ -4503,9 +4752,13 @@ local function InitMasterFooter()
 
         local function DoWhisper()
             local b = SelectedBot()
-            local msg = sayBox:GetText()
-            if b and msg and msg ~= "" then
-                SendChatMessage(msg, "WHISPER", nil, b.name)
+            local msg = Trim(sayBox:GetText())
+            if b and b.name and msg ~= "" then
+                if AF_Match(msg, "^%.af ") or AF_Match(msg, "^%.azerothfriend ") then
+                    SendChatMessage(msg)
+                elseif NativeSendChatMessage then
+                    NativeSendChatMessage(msg, "WHISPER", nil, b.name)
+                end
                 sayBox:SetText("")
                 sayBox:ClearFocus()
             end
@@ -4525,9 +4778,15 @@ local function InitMasterFooter()
         getglobal("AzerothFriendAutoCheckText"):SetText("Auto")
         getglobal("AzerothFriendAutoCheckText"):SetFontObject(GameFontHighlightSmall)
         autoCheck:SetChecked(1)
+        Tooltip(autoCheck, "Auto-refresh HUD", "Refreshes the companion roster and displayed telemetry automatically.")
         autoCheck:SetScript("OnClick", function()
-        local self = this
+        local self = this or autoCheck
             M.autoRefresh = self:GetChecked() and true or false
+            if M.autoRefresh then
+                M.listAt = 0
+                M.pageAt = 0
+                if RefreshMasterTab then RefreshMasterTab() end
+            end
         end)
 
         plainCheck = CreateFrame("CheckButton", "AzerothFriendPlainCheck", footer, "UICheckButtonTemplate")
@@ -4536,14 +4795,112 @@ local function InitMasterFooter()
         getglobal("AzerothFriendPlainCheckText"):SetText("Plain")
         getglobal("AzerothFriendPlainCheckText"):SetFontObject(GameFontHighlightSmall)
         plainCheck:SetChecked(nil)
+        Tooltip(plainCheck, "Plain telemetry", "Displays server telemetry as plain text without color formatting.")
         plainCheck:SetScript("OnClick", function()
-        local self = this
+        local self = this or plainCheck
             M.plain = self:GetChecked() and true or false
+            if M.pageLinesByPage and M.pageData then
+                for pageKey, lines in pairs(M.pageLinesByPage) do
+                    M.pageData[pageKey] = FormatServerPageText(lines)
+                end
+            end
             if RefreshMasterTab then RefreshMasterTab() end
         end)
 
         updatedText = footer:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        updatedText:SetPoint("RIGHT", autoCheck, "LEFT", -6, 0)
+        updatedText:SetPoint("LEFT", cameraText, "RIGHT", 10, 0)
+        updatedText:SetPoint("RIGHT", sayBox, "LEFT", -8, 0)
+        updatedText:SetHeight(12)
+        updatedText:SetJustifyH("LEFT")
+    end
+end
+
+ApplyMasterLayout = function()
+    if not AzerothFriendMasterFrame then return end
+    local s = GetSettings()
+    local expanded = s.sidebarExpanded and true or false
+    local sideW = expanded and SIDEBAR_WIDTH_EXPANDED or SIDEBAR_WIDTH_DEFAULT
+    local rightX = 12 + sideW + 12
+    local frameW = AzerothFriendMasterFrame:GetWidth() or 980
+    if frameW < 980 then frameW = 980 end
+    local rightW = math.max(360, frameW - rightX - 24)
+
+    local side = getglobal("AzerothFriendSidebar")
+    if side then
+        side:SetWidth(sideW)
+        if sidebarToggleBtn then
+            sidebarToggleBtn:SetText(expanded and "<<" or ">>")
+        end
+        local chipW = math.floor((sideW - 20 - 3 * 4) / 4)
+        for i, c in ipairs(chips) do
+            c:SetWidth(chipW)
+        end
+        local btnNames = { "AzerothFriendTelemetryInspect", "AzerothFriendTelemetryGoals", "AzerothFriendTelemetrySettings" }
+        local btnW = math.floor((sideW - 16 - 2 * 4) / 3)
+        for i, bname in ipairs(btnNames) do
+            local b = getglobal(bname)
+            if b then
+                b:SetWidth(btnW)
+                b:ClearAllPoints()
+                b:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 8 + (i - 1) * (btnW + 4), 23)
+            end
+        end
+    end
+
+    local card = getglobal("AzerothFriendSelectedBotCard")
+    if card then
+        card:ClearAllPoints()
+        card:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX, -32)
+        card:SetPoint("TOPRIGHT", AzerothFriendMasterFrame, "TOPRIGHT", -24, -32)
+    end
+
+    if modeStatusPanel then
+        modeStatusPanel:ClearAllPoints()
+        modeStatusPanel:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX - 2, -71)
+        modeStatusPanel:SetPoint("TOPRIGHT", AzerothFriendMasterFrame, "TOPRIGHT", -280, -71)
+    end
+
+    if followButton then
+        followButton:ClearAllPoints()
+        followButton:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX, -98)
+    end
+
+    local tabIds = { 1, 2, 3, 4, 5, 6, 8, 9 }
+    local curX = 0
+    local curRow = 0
+    for _, tid in ipairs(tabIds) do
+        local btn = getglobal("AzerothFriendMasterTab" .. tid)
+        if btn then
+            local bw = btn:GetWidth() or 64
+            if curX > 0 and (curX + bw) > rightW then
+                curX = 0
+                curRow = curRow + 1
+            end
+            btn:ClearAllPoints()
+            btn:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX + curX, -128 - curRow * 24)
+            curX = curX + bw + 2
+        end
+    end
+
+    local bgTop = -134 - curRow * 24
+    local contentTop = -154 - curRow * 24
+    local contentBg = getglobal("AzerothFriendMasterContentBg")
+    if contentBg then
+        contentBg:ClearAllPoints()
+        contentBg:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX - 2, bgTop)
+        contentBg:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -24, 42)
+    end
+    if AzerothFriendMasterScrollFrame then
+        AzerothFriendMasterScrollFrame:ClearAllPoints()
+        AzerothFriendMasterScrollFrame:SetPoint("TOPLEFT", AzerothFriendMasterFrame, "TOPLEFT", rightX, contentTop)
+        AzerothFriendMasterScrollFrame:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -26, 44)
+    end
+
+    local footer = getglobal("AzerothFriendFooter")
+    if footer then
+        footer:ClearAllPoints()
+        footer:SetPoint("BOTTOMLEFT", AzerothFriendMasterFrame, "BOTTOMLEFT", rightX, 6)
+        footer:SetPoint("BOTTOMRIGHT", AzerothFriendMasterFrame, "BOTTOMRIGHT", -24, 6)
     end
 end
 
@@ -4561,10 +4918,31 @@ local function InitializeMasterFrame()
     if not serverPill and AzerothFriendMasterFrameTitleBar then
         serverPill = CreateFrame("Frame", nil, AzerothFriendMasterFrameTitleBar)
         serverPill:SetHeight(18)
-        serverPill:SetPoint("RIGHT", AzerothFriendMasterFrameSubtitle, "LEFT", -12, 0)
+        serverPill:SetPoint("RIGHT", AzerothFriendMasterFrameTitleBar, "RIGHT", -255, 0)
         serverPillText = serverPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        serverPillText:SetPoint("CENTER")
+        serverPillText:SetPoint("CENTER", serverPill, "CENTER", 0, 0)
         UpdateServerState()
+    end
+
+    if AFFavorites and AFFavorites.Init then
+        AFFavorites.Init({
+            GetSettings = GetSettings,
+            GetBotCache = function() return BotCache end,
+            SendAction = function(action, params)
+                local cmd = ".af action " .. tostring(action or "")
+                if params and params ~= "" then
+                    cmd = cmd .. " " .. tostring(params)
+                end
+                SendChatMessage(cmd)
+                print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Dispatched favorite: " .. tostring(action) ..
+                      ((params and params ~= "") and (" " .. tostring(params)) or ""))
+            end,
+            RequestRefresh = RefreshMasterTab,
+            COLORS = COLORS,
+            Print = print,
+            Tooltip = Tooltip,
+            HideTooltip = HideOwnedTooltip,
+        })
     end
 
     InitMasterSidebar()
@@ -4575,6 +4953,12 @@ local function InitializeMasterFrame()
     InitMasterTabs()
     InitMasterControlButtons()
     InitMasterFooter()
+    ApplyMasterLayout()
+
+    AF_HookScript(AzerothFriendMasterFrame, "OnSizeChanged", function()
+        if ApplyMasterLayout then ApplyMasterLayout() end
+        if RefreshMasterTab then RefreshMasterTab() end
+    end)
 
     if UpdateBotCard then UpdateBotCard() end
     if UpdateFooterCamera then UpdateFooterCamera() end
@@ -4588,8 +4972,8 @@ local function InitializeMasterFrame()
         if (not M.selected or M.selected == "") and BotCache.guid then
             SelectBot(BotCache.guid)
         end
-        if autoCheck then autoCheck:SetChecked(M.autoRefresh ~= false) end
-        if plainCheck then plainCheck:SetChecked(M.plain or false) end
+        if autoCheck then autoCheck:SetChecked((M.autoRefresh ~= false) and 1 or nil) end
+        if plainCheck then plainCheck:SetChecked(M.plain and 1 or nil) end
         if UpdateBotCard then UpdateBotCard() end
         if UpdateFooterCamera then UpdateFooterCamera() end
         if RefreshRosterList then RefreshRosterList() end
@@ -4606,8 +4990,15 @@ local function InitializeMasterFrame()
 end
 
 -- Initialize all components
+AzerothFriendBackend = {
+    GetMonitor = function() return M end,
+    GetBotCache = function() return BotCache end,
+}
+
 local function InitializeUI()
     local settings = GetSettings()
+
+    SetupMinimapButton()
 
     -- Floating panels
     SetupFrame(AzerothFriendStateFrame, AzerothFriendStateFrameTitleBar, 260, 140)
@@ -4616,9 +5007,16 @@ local function InitializeUI()
     SetupFrame(AzerothFriendEnvFrame, AzerothFriendEnvFrameTitleBar, 260, 120)
     SetupFrame(AzerothFriendMemoryFrame, AzerothFriendMemoryFrameTitleBar, 260, 140)
 
-    -- Master HUD & Minimap
+    if AF_EnableMouseWheelScroll then
+        AF_EnableMouseWheelScroll(AzerothFriendStateScrollFrame)
+        AF_EnableMouseWheelScroll(AzerothFriendThoughtScrollFrame)
+        AF_EnableMouseWheelScroll(AzerothFriendActionScrollFrame)
+        AF_EnableMouseWheelScroll(AzerothFriendEnvScrollFrame)
+        AF_EnableMouseWheelScroll(AzerothFriendMemoryScrollFrame)
+    end
+
+    -- Master HUD
     InitializeMasterFrame()
-    SetupMinimapButton()
     HookAllChatFrames()
 
     if settings.layoutMode == "floating" then
@@ -4633,6 +5031,9 @@ end
 local listener = CreateFrame("Frame", "AzerothFriendEventListener")
 listener:RegisterEvent("ADDON_LOADED")
 listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+listener:RegisterEvent("PARTY_MEMBERS_CHANGED")
+listener:RegisterEvent("RAID_ROSTER_UPDATE")
+listener:RegisterEvent("PLAYER_TARGET_CHANGED")
 listener:RegisterEvent("CHAT_MSG_SYSTEM")
 listener:RegisterEvent("CHAT_MSG_ADDON")
 listener:RegisterEvent("CHAT_MSG_WHISPER")
@@ -4671,7 +5072,13 @@ listener:SetScript("OnEvent", function(s, ev, p1, p2, p3, p4)
                 return ChatFrame_OnEvent_AFOrig(evArg)
             end
         end
-        SendChatMessage(".af inspect")
+        if not BotCache or (BotCache.name or "") == "" then
+            SendChatMessage(".af inspect")
+        end
+    elseif evt == "PARTY_MEMBERS_CHANGED" or evt == "RAID_ROSTER_UPDATE" then
+        M.listAt = 0
+    elseif evt == "PLAYER_TARGET_CHANGED" then
+        if UpdateBotCard then UpdateBotCard() end
     elseif evt == "CHAT_MSG_SYSTEM" then
         local message = a1
         ProcessMessage(message)
@@ -4718,7 +5125,8 @@ listener:SetScript("OnUpdate", function(s, p1)
         end
     end
 
-    if AzerothFriendMasterFrame and AzerothFriendMasterFrame:IsShown() then
+    local masterShown = AzerothFriendMasterFrame and AzerothFriendMasterFrame:IsShown()
+    if masterShown then
         local now = GetTime()
         if not M.allowed then
             if not M.denied and (now - M.helloAt >= 6) then
@@ -4726,7 +5134,7 @@ listener:SetScript("OnUpdate", function(s, p1)
                 AF_SendMonitorAddon("HELLO")
             end
         else
-            if (now - M.listAt >= 5) then
+            if (M.autoRefresh ~= false) and (now - M.listAt >= 5) then
                 M.listAt = now
                 AF_SendMonitorAddon("LIST")
             end
@@ -4736,7 +5144,6 @@ listener:SetScript("OnUpdate", function(s, p1)
             if pageKey and tonumber(M.selected) and (M.autoRefresh ~= false) then
                 local every = 3
                 if s.activeTab == 1 then every = 1.5
-                elseif s.activeTab == 7 then every = 1.5
                 elseif s.activeTab == 8 then every = 10
                 elseif s.activeTab == 9 then every = 3
                 end
@@ -4780,16 +5187,116 @@ SlashCmdList["AZEROTHFRIEND_MONITOR"] = function()
     end
 end
 
+local function HandleFeedbackCommand(rawRest)
+    local maxLen = 240
+    local maxEntries = 50
+    local rest = Trim(string.gsub(rawRest or "", "[\r\n]+", " "))
+    local lowerRest = string.lower(rest)
+
+    if rest == "" or lowerRest == "help" or lowerRest == "?" then
+        print(COLORS.HEADER .. "=== AzerothFriend Feedback ===" .. COLORS.RESET)
+        print(COLORS.SUBHEADER .. "/af feedback <note>" .. COLORS.RESET .. " - Save a local feedback note (max " .. maxLen .. " chars, keeps last " .. maxEntries .. ")")
+        print(COLORS.SUBHEADER .. "/af feedback log" .. COLORS.RESET .. " - List recent saved feedback entries for this character")
+        print(COLORS.SUBHEADER .. "/af feedback help" .. COLORS.RESET .. " - Show this feedback help")
+        return
+    end
+
+    local s = GetSettings()
+    if type(s.feedbackLog) ~= "table" then
+        s.feedbackLog = {}
+    end
+    local log = s.feedbackLog
+    local playerName = (UnitName and UnitName("player")) or "Default"
+
+    if lowerRest == "log" then
+        local count = table.getn(log)
+        if count == 0 then
+            print(COLORS.MUTED .. "AzerothFriend Feedback: No saved entries for " .. playerName .. "." .. COLORS.RESET)
+            return
+        end
+        local showLimit = 10
+        local startIdx = count - showLimit + 1
+        if startIdx < 1 then startIdx = 1 end
+        print(COLORS.HEADER .. "=== AzerothFriend Feedback Log (" .. count .. "/" .. maxEntries .. ", " .. playerName .. ") ===" .. COLORS.RESET)
+        for i = startIdx, count do
+            local entry = log[i]
+            if type(entry) == "table" then
+                local ts = entry.timestamp or "?"
+                local ctx = type(entry.context) == "table" and entry.context or {}
+                local bot = ctx.bot or "None"
+                local mode = ctx.mode or "unknown"
+                local zone = ctx.zone or "Unknown"
+                local noteText = entry.note or ""
+                print(COLORS.SUBHEADER .. "[" .. i .. "] " .. COLORS.MUTED .. ts .. COLORS.RESET .. " (" .. bot .. " | " .. mode .. " | " .. zone .. "): " .. COLORS.VALUE .. noteText .. COLORS.RESET)
+            end
+        end
+        return
+    end
+
+    local truncated = false
+    local note = rest
+    if string.len(note) > maxLen then
+        note = string.sub(note, 1, maxLen)
+        truncated = true
+    end
+
+    local ctx = {
+        player = playerName,
+        zone = (GetZoneText and GetZoneText()) or (BotCache and BotCache.zone) or "Unknown",
+        subzone = (GetSubZoneText and GetSubZoneText()) or (BotCache and BotCache.subzone) or "",
+        bot = (BotCache and BotCache.name ~= "" and BotCache.name) or "None",
+        mode = (BotCache and BotCache.actionMode) or "unknown",
+        mindset = (BotCache and BotCache.mindset) or "IDLE",
+        activeTab = s.activeTab or 1,
+        layoutMode = s.layoutMode or "tabbed",
+        hudOpen = (AzerothFriendMasterFrame and AzerothFriendMasterFrame.IsShown and AzerothFriendMasterFrame:IsShown()) and true or false,
+    }
+    local entry = {
+        timestamp = date and date("%Y-%m-%d %H:%M:%S") or "",
+        note = note,
+        truncated = truncated and true or nil,
+        context = ctx,
+    }
+    table.insert(log, entry)
+    while table.getn(log) > maxEntries do
+        table.remove(log, 1)
+    end
+    local idx = table.getn(log)
+    local truncTag = truncated and " (truncated to " .. maxLen .. " chars)" or ""
+    print(COLORS.SUCCESS .. "AzerothFriend Feedback: " .. COLORS.RESET .. "Saved #" .. idx .. "/" .. maxEntries .. truncTag .. " [" .. ctx.bot .. " | " .. ctx.zone .. "]: " .. note)
+end
+
 SLASH_AZEROTHFRIEND1 = "/af"
 SLASH_AZEROTHFRIEND2 = "/azerothfriend"
 SLASH_AZEROTHFRIEND3 = "/friend"
 
 SlashCmdList["AZEROTHFRIEND"] = function(arg)
     if AFHandleSlash and AFHandleSlash(arg or "") then return end
-    local cmd = string.gsub(string.gsub(string.lower(arg or ""), "^%s+", ""), "%s+$", "")
+    local raw = Trim(arg or "")
+    local head, tail = AF_Match(raw, "^(%S+)%s*(.*)$")
+    if head and string.lower(head) == "feedback" then
+        HandleFeedbackCommand(tail or "")
+        return
+    end
+    if head and (string.lower(head) == "fav" or string.lower(head) == "favorites") then
+        if AFFavorites and AFFavorites.HandleSlash then
+            AFFavorites.HandleSlash(tail or "")
+        end
+        return
+    end
+    local cmd = string.lower(raw)
     local s = GetSettings()
 
-    if cmd == "" or cmd == "hud" or cmd == "master" then
+    if AFShowInspector and (cmd == "gear" or cmd == "bags") then
+        AFShowInspector(cmd)
+    elseif cmd == "" or cmd == "hud" or cmd == "dashboard" then
+        if AzerothFriendMasterFrame:IsShown() then
+            AzerothFriendMasterFrame:Hide()
+        else
+            AzerothFriendMasterFrame:Show()
+            RefreshMasterTab()
+        end
+    elseif cmd == "master" or cmd == "telemetry" or cmd == "details" or cmd == "inspector" then
         if AzerothFriendMasterFrame:IsShown() then
             AzerothFriendMasterFrame:Hide()
         else
@@ -4845,7 +5352,7 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         end
         RefreshMasterTab()
     elseif cmd == "travel" or cmd == "errand" or cmd == "autopilot" then
-        s.activeTab = 7
+        s.activeTab = 8
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:SetVerticalScroll(0) end
         if AzerothFriendMasterFrame then AzerothFriendMasterFrame:Show() end
         RefreshMasterTab()
@@ -4854,7 +5361,7 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:SetVerticalScroll(0) end
         if AzerothFriendMasterFrame then AzerothFriendMasterFrame:Show() end
         RefreshMasterTab()
-    elseif cmd == "events" or cmd == "event" then
+    elseif cmd == "events" or cmd == "event" or cmd == "results" then
         s.activeTab = 9
         if AzerothFriendMasterScrollFrame then AzerothFriendMasterScrollFrame:SetVerticalScroll(0) end
         if AzerothFriendMasterFrame then AzerothFriendMasterFrame:Show() end
@@ -4871,6 +5378,36 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         local scope = string.gsub(string.gsub(cmd, "^suggest%s*", ""), "^generate%s*", "")
         if scope == "" then scope = "both" end
         AFRequestSuggestions(scope)
+    elseif string.find(cmd, "^run%s*") then
+        local runArg = Trim(string.gsub(raw, "^[Rr][Uu][Nn]%s*", ""))
+        if runArg == "" or string.lower(runArg) == "help" or runArg == "?" then
+            SendChatMessage(".af run help")
+            print(COLORS.HEADER .. "Usage: /af run <action|@role> [args] (e.g. /af run follow, /af run @tank pull)" .. COLORS.RESET)
+        else
+            SendChatMessage(".af run " .. runArg)
+            print(COLORS.SUCCESS .. "AzerothFriend: Sent typed run '" .. runArg .. "'." .. COLORS.RESET)
+        end
+    elseif string.find(cmd, "^order%s*") then
+        local orderArg = Trim(string.gsub(raw, "^[Oo][Rr][Dd][Ee][Rr]%s*", ""))
+        if orderArg == "" or string.lower(orderArg) == "help" or orderArg == "?" then
+            print(COLORS.HEADER .. "Usage: /af order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args]" .. COLORS.RESET)
+        else
+            SendChatMessage(".af order " .. orderArg)
+            print(COLORS.SUCCESS .. "AzerothFriend: Sent role order '" .. orderArg .. "'." .. COLORS.RESET)
+        end
+    elseif string.find(cmd, "^cancel%s*") then
+        local cancelArg = Trim(string.gsub(raw, "^[Cc][Aa][Nn][Cc][Ee][Ll]%s*", ""))
+        local first = AF_Match(cancelArg, "^(%S+)")
+        if first and (string.sub(first, 1, 1) == "@" or (BotCache.name and string.lower(first) == string.lower(BotCache.name))) then
+            SendChatMessage(".af cancel " .. cancelArg)
+        elseif BotCache.name and BotCache.name ~= "" then
+            SendChatMessage(".af cancel " .. BotCache.name .. (cancelArg ~= "" and (" " .. cancelArg) or ""))
+        else
+            print(COLORS.HEADER .. "Usage: /af cancel <botName|@role> [all|queue|plan|fishing|errands|hunt]" .. COLORS.RESET)
+        end
+    elseif cmd == "ready" or string.find(cmd, "^ready%s+") or cmd == "party_ready" or string.find(cmd, "^party_ready%s+") then
+        local readyArg = Trim(string.gsub(string.gsub(raw, "^[Pp][Aa][Rr][Tt][Yy]_[Rr][Ee][Aa][Dd][Yy]%s*", ""), "^[Rr][Ee][Aa][Dd][Yy]%s*", ""))
+        SendChatMessage(".af party_ready" .. (readyArg ~= "" and (" " .. readyArg) or ""))
     elseif string.find(cmd, "^action%s*") or string.find(cmd, "^act%s*") then
         local subAction = string.gsub(string.gsub(cmd, "^actions?%s*", ""), "^act%s*", "")
         if subAction == "" or subAction == "help" then
@@ -4910,83 +5447,91 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         SendChatMessage(".af action flee")
         SendChatMessage("flee", "WHISPER", nil, BotCache.name)
         print(COLORS.ALERT .. "AzerothFriend: Flee command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
-    elseif cmd == "loot" or cmd == "lootall" or cmd == "loot all" then
-        SendChatMessage(".af action loot all")
+    elseif cmd == "lootall" or cmd == "loot all" then
+        SendChatMessage(".af action loot_all")
         SendChatMessage("loot all", "WHISPER", nil, BotCache.name)
         print(COLORS.ORANGE .. "AzerothFriend: Loot all command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+    elseif cmd == "loot" then
+        SendChatMessage(".af action loot")
+        SendChatMessage("loot", "WHISPER", nil, BotCache.name)
+        print(COLORS.ORANGE .. "AzerothFriend: Loot command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif cmd == "rest" or cmd == "drink" or cmd == "eat" then
         SendChatMessage(".af action eat_drink")
         SendChatMessage("drink", "WHISPER", nil, BotCache.name)
         print(COLORS.CYAN .. "AzerothFriend: Rest command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif string.find(cmd, "^rpg%s*") then
-        local rpgArg = string.gsub(cmd, "^rpg%s*", "")
-        local fullRpg = (rpgArg ~= "") and ("rpg " .. rpgArg) or "rpg ?"
-        SendChatMessage(".af action " .. fullRpg)
-        SendChatMessage(fullRpg, "WHISPER", nil, BotCache.name)
-        print(COLORS.SUBHEADER .. "AzerothFriend: RPG quest command '" .. fullRpg .. "' sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+        local rpgArg = Trim(string.gsub(cmd, "^rpg%s*", ""))
+        if rpgArg == "" or rpgArg == "?" then
+            print(COLORS.HEADER .. "Usage: /af rpg <questId> | /af rpg status <state>" .. COLORS.RESET)
+        elseif AF_Match(rpgArg, "^(%d+)$") then
+            SendChatMessage('.af action rpg_do_quest {"id":' .. rpgArg .. "}")
+            print(COLORS.SUBHEADER .. "AzerothFriend: RPG quest command 'rpg_do_quest " .. rpgArg .. "' sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+        else
+            local rpgState = Trim(string.gsub(rpgArg, "^status%s*", ""))
+            if rpgState == "" then
+                print(COLORS.HEADER .. "Usage: /af rpg <questId> | /af rpg status <state>" .. COLORS.RESET)
+            else
+                SendChatMessage('.af action rpg_status {"state":"' .. rpgState .. '"}')
+                print(COLORS.SUBHEADER .. "AzerothFriend: RPG status '" .. rpgState .. "' sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+            end
+        end
     elseif cmd == "accept" then
-        SendChatMessage(".af action accept")
+        SendChatMessage(".af action accept_all_quests")
         SendChatMessage("accept", "WHISPER", nil, BotCache.name)
+        print(COLORS.SUCCESS .. "AzerothFriend: Accept quests command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+    elseif string.find(cmd, "^accept%s+") then
+        local questId = AF_Match(cmd, "^accept%s+(%d+)$")
+        if questId then
+            SendChatMessage(".af action accept_quest " .. questId)
+        else
+            SendChatMessage(".af action accept_all_quests")
+        end
         print(COLORS.SUCCESS .. "AzerothFriend: Accept quest command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif string.find(cmd, "^reward%s*") then
-        local rewIdx = string.gsub(cmd, "^reward%s*", "")
-        SendChatMessage(".af action reward " .. rewIdx)
-        SendChatMessage("reward " .. rewIdx, "WHISPER", nil, BotCache.name)
-        print(COLORS.SUCCESS .. "AzerothFriend: Choose reward command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+        local rewIdx = Trim(string.gsub(cmd, "^reward%s*", ""))
+        if rewIdx == "" then
+            print(COLORS.HEADER .. "Usage: /af reward <item|index>" .. COLORS.RESET)
+        else
+            SendChatMessage(".af action choose_reward " .. rewIdx)
+            SendChatMessage("reward " .. rewIdx, "WHISPER", nil, BotCache.name)
+            print(COLORS.SUCCESS .. "AzerothFriend: Choose reward command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+        end
     elseif cmd == "co" or cmd == "cooldowns" then
-        SendChatMessage(".af action co")
-        SendChatMessage("co", "WHISPER", nil, BotCache.name)
-        print(COLORS.WARNING .. "AzerothFriend: Cooldowns toggled for " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+        SendChatMessage(".af action boost")
+        print(COLORS.WARNING .. "AzerothFriend: Cooldowns/boost triggered for " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif cmd == "open" or cmd == "open items" then
-        SendChatMessage(".af action open items")
+        SendChatMessage(".af action open_items")
         SendChatMessage("open items", "WHISPER", nil, BotCache.name)
         print(COLORS.CYAN .. "AzerothFriend: Open items command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+    elseif string.find(cmd, "^open%s+%d+$") then
+        local openGuid = AF_Match(cmd, "^open%s+(%d+)$")
+        SendChatMessage(".af action open " .. openGuid)
+        print(COLORS.CYAN .. "AzerothFriend: Open object " .. openGuid .. " sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif cmd == "trainer" or cmd == "learn" then
-        SendChatMessage(".af action trainer learn")
+        SendChatMessage(".af action trainer_learn")
         SendChatMessage("trainer learn", "WHISPER", nil, BotCache.name)
         print(COLORS.CYAN .. "AzerothFriend: Trainer learn command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
-    elseif string.find(cmd, "^mode%s*") then
-        local targetMode = Trim(string.lower(string.gsub(cmd, "^mode%s*", "")))
-        if targetMode ~= "" then
-            SendChatMessage(".af mode " .. (BotCache.name or "") .. " " .. targetMode)
-            if targetMode == "combat" then
-                SendChatMessage(".af action follow")
-                if BotCache.name and BotCache.name ~= "" then
-                    SendChatMessage("follow", "WHISPER", nil, BotCache.name)
-                end
-            end
-            BotCache.actionMode = targetMode
-            print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. string.upper(targetMode) .. (targetMode == "combat" and " (+follow, +grind, +combat, +loot)" or "") .. " for " .. (BotCache.name or "companion") .. ".")
-            RefreshMasterTab()
-        else
-            print(COLORS.HEADER .. "Usage: /af mode <combat|travel|idle|social>" .. COLORS.RESET)
-        end
-    elseif cmd == "combat" or cmd == "travel" or cmd == "idle" or cmd == "social" then
-        SendChatMessage(".af mode " .. (BotCache.name or "") .. " " .. cmd)
-        if cmd == "combat" then
-            SendChatMessage(".af action follow")
+    elseif cmd == "mode" or string.find(cmd, "^mode%s+") or FindModeDef(cmd) then
+        local targetMode = string.lower(Trim(string.gsub(cmd, "^mode%s*", "")))
+        if FindModeDef(targetMode) then
             if BotCache.name and BotCache.name ~= "" then
-                SendChatMessage("follow", "WHISPER", nil, BotCache.name)
+                SendChatMessage(".af mode " .. BotCache.name .. " " .. targetMode)
+            else
+                print("AzerothFriend: Select a companion first.")
             end
+        else
+            print(COLORS.HEADER .. "Usage: /af mode <combat|travel|idle|social|automatic>" .. COLORS.RESET)
         end
-        BotCache.actionMode = cmd
-        print(COLORS.SUCCESS .. "AzerothFriend: " .. COLORS.RESET .. "Action mode requested: " .. string.upper(cmd) .. (cmd == "combat" and " (+follow, +grind, +combat, +loot)" or "") .. " for " .. (BotCache.name or "companion") .. ".")
-        RefreshMasterTab()
     elseif cmd == "claim" then
         SendChatMessage(".af claim " .. (BotCache.name or ""))
-        print(COLORS.HEADER .. "AzerothFriend: " .. COLORS.RESET .. "Claimed " .. (BotCache.name or "companion") .. " until release (AzerothFriend bridge disconnected).")
+        print(COLORS.HEADER .. "AzerothFriend: " .. COLORS.RESET .. "Manual control requested for " .. (BotCache.name or "companion") .. ".")
         RefreshMasterTab()
     elseif cmd == "release" then
         SendChatMessage(".af release " .. (BotCache.name or ""))
-        print(COLORS.HEADER .. "AzerothFriend: " .. COLORS.RESET .. "Reconnected " .. (BotCache.name or "companion") .. " with autonomy still off.")
+        print(COLORS.HEADER .. "AzerothFriend: " .. COLORS.RESET .. "Requested end of manual control for " .. (BotCache.name or "companion") .. ". Autonomy stays off.")
         RefreshMasterTab()
     elseif string.find(cmd, "^mindset%s*") then
-        local targetMindset = string.upper(string.gsub(cmd, "^mindset%s*", ""))
-        if targetMindset ~= "" then
-            SendChatMessage(".af action " .. string.lower(targetMindset))
-            print(COLORS.SUCCESS .. "AzerothFriend: Switched mindset to " .. targetMindset .. " for " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
-            RefreshMasterTab()
-        end
+        print(COLORS.WARNING .. "AzerothFriend: Mindset is chosen by the companion and shown read-only. Use /af mode <combat|travel|idle|social|automatic>." .. COLORS.RESET)
     elseif cmd == "sync" or cmd == "inspect" then
         SendChatMessage(".af inspect " .. (BotCache.name or ""))
         print(COLORS.SUCCESS .. "AzerothFriend: Triggered zero-token context sync for " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
@@ -5004,16 +5549,19 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
     else
         print(COLORS.HEADER .. "=== AzerothFriend Companion UI Commands ===" .. COLORS.RESET)
         print(COLORS.SUBHEADER .. "/af | /afm | /om" .. COLORS.RESET .. " - Toggle unified Master HUD & Monitor")
-        print(COLORS.SUBHEADER .. "/af mode <combat|travel|idle|social>" .. COLORS.RESET .. " - Tactical action mode toggle (0 tokens)")
-        print(COLORS.SUBHEADER .. "/af attack | /af follow | /af stay | /af flee" .. COLORS.RESET .. " - Instant tactical combat controls")
-        print(COLORS.SUBHEADER .. "/af loot [all] | /af open" .. COLORS.RESET .. " - Loot corpses / open items")
+        print(COLORS.SUBHEADER .. "/af overview | /af thoughts | /af actions | /af events | /af planner" .. COLORS.RESET .. " - Switch HUD tabs")
+        print(COLORS.SUBHEADER .. "/af goal set [text] | /af autonomy on|off | /af mode <mode>" .. COLORS.RESET .. " - Goal, autonomy & posture")
+        print(COLORS.SUBHEADER .. "/af attack | /af follow | /af stay | /af flee | /af grind [radius]" .. COLORS.RESET .. " - Tactical movement & combat")
+        print(COLORS.SUBHEADER .. "/af loot [all] | /af open | /af gear | /af bags" .. COLORS.RESET .. " - Loot, items, gear & bag inspector")
         print(COLORS.SUBHEADER .. "/af rpg [id|?] | /af accept | /af reward [1-6]" .. COLORS.RESET .. " - Autonomous quest commands")
-        print(COLORS.SUBHEADER .. "/af co | /af trainer | /af rest" .. COLORS.RESET .. " - Cooldowns, class trainer, downtime")
-        print(COLORS.SUBHEADER .. "/af action [command]" .. COLORS.RESET .. " - Dispatch any indexed catalog action")
+        print(COLORS.SUBHEADER .. "/af co | /af trainer | /af rest | /af cast <spell>" .. COLORS.RESET .. " - Cooldowns, trainer, rest & spells")
+        print(COLORS.SUBHEADER .. "/af run <action|@role|help> | /af order <@role> <action>" .. COLORS.RESET .. " - Typed server actions & role orders")
+        print(COLORS.SUBHEADER .. "/af cancel [scope] | /af ready [@role]" .. COLORS.RESET .. " - Cancel pending work & party readiness")
+        print(COLORS.SUBHEADER .. "/af action [command] | /af fav [list|add|remove|move|run|clear]" .. COLORS.RESET .. " - Catalog actions & favorites")
         print(COLORS.SUBHEADER .. "/af api | /af catalog" .. COLORS.RESET .. " - Open Bot API contracts, authority, and verified outcomes")
-        print(COLORS.SUBHEADER .. "/af claim | /af release" .. COLORS.RESET .. " - Toggle companion agency lock")
-        print(COLORS.SUBHEADER .. "/af goal set [text] | /af autonomy on|off" .. COLORS.RESET .. " - Focused goal & self-directed play")
+        print(COLORS.SUBHEADER .. "/af claim | /af release" .. COLORS.RESET .. " - Take or end manual control")
         print(COLORS.SUBHEADER .. "/af context | /af debug | /af sync" .. COLORS.RESET .. " - Zero-token inspection & sync")
+        print(COLORS.SUBHEADER .. "/af feedback <note> | /af feedback log" .. COLORS.RESET .. " - Save or list local HUD feedback notes")
         print(COLORS.SUBHEADER .. "/af minimap | /af layout | /af reset" .. COLORS.RESET .. " - UI layout & minimap toggle")
     end
 end

@@ -1,6 +1,7 @@
 #ifndef MOD_AZEROTH_FRIEND_PLAN_CLAIM_H
 #define MOD_AZEROTH_FRIEND_PLAN_CLAIM_H
 
+#include "AzerothFriendActionRegistry.h"
 #include "Common.h"
 #include "fmt/format.h"
 #include <string>
@@ -21,10 +22,10 @@ namespace AzerothFriendPlanClaimSqlDetail
     {
         std::string const ownerJsonPred = BuildOwnerJsonBindingPredicate(actionAlias, controlAlias);
         std::string const autoActions = includeActionAllowlist
-            ? fmt::format(" AND {0}.action_type IN ('wait','move_to','follow','stay','stop','eat_drink','mount','dismount','emote','open','goto_service','goto_npc','goto_player','goto_zone','goto_hunt','goto_mailbox','quest_do')", actionAlias)
+            ? fmt::format(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("autonomous"))
             : "";
         std::string const ownerActions = includeActionAllowlist
-            ? fmt::format(" AND {0}.action_type IN ('wait','move_to','follow','stay','stop','eat_drink','mount','dismount','emote','open','goto_service','goto_npc','goto_player','goto_zone','goto_hunt','goto_mailbox','quest_do','duel_accept','duel_decline','trade_accept','trade_cancel','trade_set_item','trade_clear_item','trade_set_gold','group_invite','group_accept','group_decline','group_share','disenchant','ah_sell','ah_buy')", actionAlias)
+            ? fmt::format(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("owner_command"))
             : "";
 
         std::string const ownerBranch = fmt::format(

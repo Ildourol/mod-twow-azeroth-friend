@@ -74,7 +74,24 @@ def lint_plan(
     bot_map = state.get("map_id")
     bot_x = state.get("pos_x")
     bot_y = state.get("pos_y")
-    nearby = (state.get("environment") or {}).get("nearby") or []
+    env = state.get("environment") if isinstance(state.get("environment"), dict) else {}
+    nearby = env.get("nearby") or []
+    vitals = state.get("vitals") if isinstance(state.get("vitals"), dict) else {}
+
+    is_dead = (
+        state.get("is_dead") is True
+        or state.get("is_alive") is False
+        or vitals.get("is_dead") is True
+        or vitals.get("alive") is False
+    )
+    in_combat = (state.get("in_combat") is True or vitals.get("in_combat") is True)
+    is_flying = (state.get("is_flying") is True or vitals.get("flying") is True)
+    mounted_val = state.get("is_mounted") if "is_mounted" in state else vitals.get("mounted")
+    is_not_mounted = mounted_val is False
+    master_info = env.get("master") if isinstance(env.get("master"), dict) else None
+    master_has_no_target = bool(
+        master_info is not None and "target_guid" in master_info and not master_info.get("target_guid")
+    )
 
     prev_move_xy: Optional[tuple[float, float]] = None
     if bot_x is not None and bot_y is not None:
@@ -85,9 +102,110 @@ def lint_plan(
 
     for idx, step in enumerate(steps):
         action = str(step.get("action", "")).strip().lower()
+        params = step.get("params") or {}
+
+        if is_dead and action not in ("release", "revive", "wait"):
+            issues.append(
+                LintIssue(
+                    code="precondition_dead",
+                    severity="error",
+                    step_index=idx,
+                    message=f"{action} cannot run while bot is dead",
+                    detail={"action": action},
+                )
+            )
+        if in_combat and action in ("eat_drink", "food", "drink", "rebuff", "mount", "disenchant", "ah_sell", "ah_buy"):
+            issues.append(
+                LintIssue(
+                    code="precondition_combat",
+                    severity="error",
+                    step_index=idx,
+                    message=f"{action} cannot run while bot is in combat",
+                    detail={"action": action},
+                )
+            )
+        if is_not_mounted and action == "dismount":
+            issues.append(
+                LintIssue(
+                    code="precondition_not_mounted",
+                    severity="error",
+                    step_index=idx,
+                    message="dismount cannot run when bot is not mounted",
+                    detail={"action": action},
+                )
+            )
+        if is_flying and action in (
+            "follow", "stay", "stop", "come", "guard", "free", "flee",
+            "attack", "attack_my_target", "pull", "pull_back", "rebuff",
+        ):
+            issues.append(
+                LintIssue(
+                    code="precondition_flying",
+                    severity="error",
+                    step_index=idx,
+                    message=f"{action} cannot run while bot is flying",
+                    detail={"action": action},
+                )
+            )
+        if master_has_no_target and (
+            action == "attack_my_target"
+            or (action == "attack" and params.get("master_target") is True and not params.get("guid"))
+        ):
+            issues.append(
+                LintIssue(
+                    code="precondition_no_target",
+                    severity="error",
+                    step_index=idx,
+                    message=f"{action} requires master to have an active target",
+                    detail={"action": action},
+                )
+            )
+
+        if action == "move_hop":
+            nav = env.get("nav") if isinstance(env.get("nav"), dict) else None
+            step_epoch = params.get("nav_epoch")
+            step_cid = str(params.get("candidate_id", "")).strip()
+            if nav is not None and nav.get("nav_epoch"):
+                if step_epoch != nav.get("nav_epoch"):
+                    issues.append(
+                        LintIssue(
+                            code="hop_stale_epoch",
+                            severity="error",
+                            step_index=idx,
+                            message=f"move_hop nav_epoch {step_epoch} != current nav_epoch {nav.get('nav_epoch')}",
+                            detail={"step_epoch": step_epoch, "nav_epoch": nav.get("nav_epoch")},
+                        )
+                    )
+                else:
+                    matched = None
+                    for c in nav.get("candidates") or []:
+                        if isinstance(c, dict) and c.get("candidate_id") == step_cid:
+                            matched = c
+                            break
+                    if matched is None:
+                        issues.append(
+                            LintIssue(
+                                code="hop_unknown_candidate",
+                                severity="error",
+                                step_index=idx,
+                                message=f"move_hop candidate_id '{step_cid}' not in current nav candidates",
+                                detail={"candidate_id": step_cid},
+                            )
+                        )
+                    elif matched.get("temporarily_blocked") or not matched.get("can_move") or not matched.get("reachable"):
+                        issues.append(
+                            LintIssue(
+                                code="hop_blocked",
+                                severity="error",
+                                step_index=idx,
+                                message=f"move_hop candidate '{step_cid}' is unreachable or temporarily blocked",
+                                detail={"candidate_id": step_cid},
+                            )
+                        )
+            continue
+
         if action != "move_to":
             continue
-        params = step.get("params") or {}
 
         # 1. Map mismatch
         step_map = params.get("map_id", params.get("map"))

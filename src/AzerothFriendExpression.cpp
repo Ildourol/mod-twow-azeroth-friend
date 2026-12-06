@@ -292,6 +292,31 @@ uint32_t ExtractEmoteTag(std::string& response)
             break;
     }
 
+    for (size_t scanFrom = 0; ; )
+    {
+        size_t const slash = response.find('/', scanFrom);
+        if (slash == std::string::npos)
+            break;
+
+        size_t end = slash + 1;
+        while (end < response.size() &&
+               std::isalpha(static_cast<unsigned char>(response[end])))
+            ++end;
+
+        std::string const word = response.substr(slash + 1, end - slash - 1);
+        uint32_t const em = LookupTextEmoteId(word);
+        if (!em)
+        {
+            scanFrom = slash + 1;
+            continue;
+        }
+
+        if (!found)
+            found = em;
+        response.erase(slash, end - slash);
+        scanFrom = slash;
+    }
+
     while (!response.empty() && std::isspace(static_cast<unsigned char>(response.front())))
         response.erase(response.begin());
     while (!response.empty() && std::isspace(static_cast<unsigned char>(response.back())))

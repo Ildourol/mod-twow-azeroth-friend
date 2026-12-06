@@ -49,6 +49,38 @@ bool Enqueue(ObjectGuid botGuid, ObjectGuid issuerGuid, std::string const& actio
     return true;
 }
 
+std::size_t CountPendingForBot(ObjectGuid botGuid, ObjectGuid issuerGuid)
+{
+    if (!botGuid || !issuerGuid)
+        return 0;
+
+    std::lock_guard<std::mutex> lock(gQueueMutex);
+    std::size_t count = 0;
+    for (QueuedBotCommand const& item : gQueue)
+    {
+        if (item.botGuid == botGuid && item.issuerGuid == issuerGuid)
+            ++count;
+    }
+    return count;
+}
+
+std::size_t CancelForBot(ObjectGuid botGuid, ObjectGuid issuerGuid)
+{
+    if (!botGuid || !issuerGuid)
+        return 0;
+
+    std::lock_guard<std::mutex> lock(gQueueMutex);
+    std::size_t const before = gQueue.size();
+    gQueue.erase(
+        std::remove_if(gQueue.begin(), gQueue.end(),
+            [&botGuid, &issuerGuid](QueuedBotCommand const& item)
+            {
+                return item.botGuid == botGuid && item.issuerGuid == issuerGuid;
+            }),
+        gQueue.end());
+    return before - gQueue.size();
+}
+
 void DrainOnWorldUpdate()
 {
     std::deque<QueuedBotCommand> local;
