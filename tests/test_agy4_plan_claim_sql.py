@@ -57,7 +57,7 @@ class TestAzerothFriendPlanClaimSql(unittest.TestCase):
         self.assertNotIn("<=>", self.cleanup_fn)
         self.assertNotIn("prev.step_index + 1", self.cleanup_fn)
         self.assertIn("pending.step_index > 0", self.cleanup_fn)
-        self.assertIn("prev.step_index = pending.step_index - 1", self.cleanup_fn)
+        self.assertIn("prev.step_index = CAST(pending.step_index AS SIGNED) - 1", self.cleanup_fn)
         self.assertIn("member.plan_id = pending.plan_id", self.cleanup_fn)
         self.assertIn("member.control_revision = pending.control_revision", self.cleanup_fn)
         self.assertGreaterEqual(self.cleanup_fn.count("pending.plan_id IS NOT NULL"), 2)

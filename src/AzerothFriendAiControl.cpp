@@ -713,8 +713,10 @@ namespace AzerothFriendAiControl
         {
             std::lock_guard<std::mutex> lock(_npcHoldMutex);
             auto it = _npcHolds.find(botGuid);
-            if (it != _npcHolds.end() && now < it->second.expires)
+            if (it != _npcHolds.end())
             {
+                // Preserve the original pre-hold snapshot until ClearNpcHold actually restores it,
+                // even if the previous hold timer expired before ReleaseExpired() swept it.
                 it->second.expires = expires;
             }
             else

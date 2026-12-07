@@ -78,7 +78,7 @@ inline std::string BuildAzerothFriendPlanCleanupSql(uint32 botGuid, bool autonom
         " AND prev.control_revision = pending.control_revision "
         " AND prev.total_steps = pending.total_steps "
         " AND prev.authority = pending.authority "
-        " AND prev.step_index = pending.step_index - 1 "
+        " AND prev.step_index = CAST(pending.step_index AS SIGNED) - 1 "
         "LEFT JOIN azeroth_friend_bots control "
         "  ON control.bot_guid = pending.bot_guid "
         "SET pending.status = 'interrupted', "

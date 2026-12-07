@@ -3109,6 +3109,11 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
 
         httplib::Client client(parsed.base);
         ScopedClient scoped(&client);
+        if (shouldAbort())
+        {
+            resp.error = "Native provider request aborted due to shutdown or reload.";
+            return resp;
+        }
         client.set_connection_timeout(static_cast<time_t>(connectTimeoutSec), 0);
         client.set_read_timeout(static_cast<time_t>(requestTimeoutSec), 0);
         client.set_write_timeout(static_cast<time_t>(requestTimeoutSec), 0);

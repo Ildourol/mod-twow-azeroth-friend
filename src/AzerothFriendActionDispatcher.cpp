@@ -786,10 +786,13 @@ void AzerothFriendActionDispatcher::TickActiveActions()
 
         if (active.kind == AFStepKind::Move && (now - active.lastProgressCheck) >= 3)
         {
-            float const movedDist = std::hypot(bot->GetPositionX() - active.lastCheckX,
-                                               bot->GetPositionY() - active.lastCheckY);
+            float const prevDistToTarget = std::hypot(active.lastCheckX - active.targetX,
+                                                      active.lastCheckY - active.targetY);
+            float const currDistToTarget = std::hypot(bot->GetPositionX() - active.targetX,
+                                                      bot->GetPositionY() - active.targetY);
+            float const approachDist = prevDistToTarget - currDistToTarget;
             active.lastProgressCheck = now;
-            if (movedDist >= 1.5f)
+            if (approachDist >= 1.5f)
             {
                 active.lastCheckX = bot->GetPositionX();
                 active.lastCheckY = bot->GetPositionY();
@@ -798,13 +801,17 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                 time_t hardCap = active.startTime + static_cast<time_t>(hardCapSeconds);
                 if (active.expiresAt > 0)
                     hardCap = std::min(hardCap, active.expiresAt);
+                if (active.deadline > hardCap)
+                    active.deadline = hardCap;
                 time_t const extendedDeadline = std::min(hardCap, now + static_cast<time_t>(maxTimeout));
                 if (extendedDeadline > active.deadline)
-                    active.deadline = extendedDeadline;
-                if (active.leased && active.deadline > now)
                 {
-                    uint32 const remSeconds = static_cast<uint32>(active.deadline - now) + 2;
-                    AzerothFriendAiControl::Acquire(bot, remSeconds);
+                    active.deadline = extendedDeadline;
+                    if (active.leased && active.deadline > now)
+                    {
+                        uint32 const remSeconds = static_cast<uint32>(active.deadline - now) + 2;
+                        AzerothFriendAiControl::Acquire(bot, remSeconds);
+                    }
                 }
             }
         }
