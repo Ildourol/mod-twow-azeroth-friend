@@ -15,6 +15,7 @@
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
+#include "AzerothFriendTacticalFeedback.h"
 #include "AzerothFriendWorldIndex.h"
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
@@ -895,6 +896,8 @@ namespace
 
     bool ShouldBlockMovementLoop(NativeBotSnapshot const& snap, bool planHasAttackStep)
     {
+        if (snap.inHazard)
+            return false;
         if (HasRecentMoveHopWithoutIntent(snap))
             return true;
         if (planHasAttackStep || snap.correlatedOutcomes.empty())
@@ -937,6 +940,11 @@ namespace
            << "Always include at least one step in steps unless action_mode is automatic and only a posture change is needed. "
            << "Summarize the immediate action in the thought. Avoid announcing a different objective from the steps. "
            << "do not repeat failed actions or pick actions whose preconditions fail (e.g. eat_drink/mount in combat, dismount when not mounted). "
+           << "Respect tactical signals when present: if tactical.in_hazard is true, prioritize moving out of the ground hazard (flee or move_hop to safe ground) before attacking or resting; "
+           << "if tactical.is_eating_or_drinking is true and not in_combat, let the companion finish its meal unless an owner_command or emergency requires action; "
+           << "if tactical.interruptible_casts > 0 and tactical.top_interrupt is set while in_combat, prefer interrupt; "
+           << "if tactical.needs_recovery is true out of combat and not eating/drinking, prefer eat_drink or wait; "
+           << "avoid repeating actions recently marked failed in recent_tactical_feedback. "
            << "When hostile_npcs is present and engagement is appropriate, use attack(guid) with an exact guid from hostile_npcs (never invent guids or use nearby_friendly_npcs guids), attack(master_target=true) when master_has_hostile_target is true, or attack(target=\"<mob name>\") for a named target. "
            << "For grind, hunt, or attack intent (from memory_summary, recent_chat, or combat posture): prefer attack(master_target=true) when master_has_hostile_target is true, or attack(guid) on a viable=true target in hostile_npcs over move_hop, move_to, or goto_hunt (or use attack(target=\"<mob name>\") when targeting by name); only use goto_hunt when hostile_npcs has no viable target, no named target is available, effective_mode is not idle, and not catching up to owner. "
            << "Never emit raw chat/GM commands (.bot, /, ;), playerbot_action/playerbot_command/strategy, or trade/item/currency transfers (trade*, give_gold, send_mail, sell*, buy, ah_*, destroy_item). "
@@ -1616,16 +1624,20 @@ void NativeProviderService::ObserveBotOutcomes(uint32 botGuid, BotNativeState& s
             {
                 stage = "step_completed";
                 verifiedStep = true;
+                sAFTacticalFeedback->RecordActionFeedback(botGuid, ev.actionType, true, ev.detail);
             }
         }
         else if (ev.kind == "plan_step_failed")
         {
             stage = "step_failed";
             verifiedStep = true;
+            sAFTacticalFeedback->RecordActionFeedback(botGuid, ev.actionType, false, ev.detail);
         }
         else if (ev.kind == "plan_interrupted")
         {
             stage = "step_interrupted";
+            sAFTacticalFeedback->RecordActionFeedback(botGuid, ev.actionType, false,
+                ev.detail.empty() ? "interrupted" : ev.detail);
         }
 
         NativeStepCorrelation corr;
@@ -2268,6 +2280,46 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
                 snap.freeBagSlots = static_cast<uint16>(std::min<uint32>(freeSlots, 0xFFFFu));
                 snap.grayItemCount = static_cast<uint16>(std::min<uint32>(grayItems, 0xFFFFu));
                 snap.lowestDurabilityPct = lowestDur;
+            }
+
+            {
+                AzerothFriend::TacticalSignals tac;
+                if (sAFTacticalFeedback->GetSignalsSnapshot(rec.botGuid, tac))
+                {
+                    snap.isCasting = tac.isCasting;
+                    snap.isMounted = tac.isMounted;
+                    snap.isSeated = tac.isSeated;
+                    snap.isEatingOrDrinking = tac.isEatingOrDrinking;
+                    snap.inHazard = tac.inHazard;
+                    snap.hasDispellableDebuff = tac.hasDispellableDebuff;
+                    snap.targetOutOfLos = tac.targetOutOfLos;
+                    snap.needsRecovery = tac.needsRecovery;
+                    snap.threatCount = tac.threatCount;
+                    snap.harmfulDebuffCount = tac.harmfulDebuffCount;
+                    snap.nearbyHazardCount = tac.nearbyHazardCount;
+                    snap.nearestHazardDist = tac.nearestHazardDist;
+                    snap.nearestHazardSpell = tac.nearestHazardSpellName;
+                    snap.interruptibleCastCount = tac.interruptibleCastCount;
+                    snap.topInterruptTargetGuid = tac.topInterruptTargetGuid;
+                    snap.topInterruptSpell = tac.topInterruptSpellName;
+                    snap.topInterruptEndsInMs = tac.topInterruptEndsInMs;
+                    snap.topInterruptPriority = tac.topInterruptPriority;
+                    snap.deadPartyMemberCount = tac.deadPartyMemberCount;
+                }
+                else
+                {
+                    snap.isCasting = bot->IsNonMeleeSpellCasted(false);
+                    snap.isMounted = bot->IsMounted();
+                    snap.isSeated = (bot->GetStandState() != UNIT_STAND_STATE_STAND);
+                    snap.threatCount = static_cast<uint16>(std::min<size_t>(bot->GetAttackers().size(), 0xFFFFu));
+                }
+                for (auto const& fb : sAFTacticalFeedback->GetRecentFeedback(rec.botGuid, 4))
+                {
+                    std::string line = fb.category + ":" + (fb.ok ? "ok" : "fail");
+                    if (!fb.detail.empty())
+                        line += " (" + fb.detail + ")";
+                    snap.recentTacticalFeedback.push_back(std::move(line));
+                }
             }
 
             bool queued = false;
@@ -3055,6 +3107,40 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         if (questsArr.is_array() && !questsArr.empty())
             userState["active_quests"] = std::move(questsArr);
     }
+
+    Json tacticalObj = {
+        {"is_casting", snap.isCasting},
+        {"is_mounted", snap.isMounted},
+        {"is_seated", snap.isSeated},
+        {"is_eating_or_drinking", snap.isEatingOrDrinking},
+        {"in_hazard", snap.inHazard},
+        {"nearby_hazard_count", snap.nearbyHazardCount},
+        {"threat_count", snap.threatCount},
+        {"harmful_debuff_count", snap.harmfulDebuffCount},
+        {"has_dispellable_debuff", snap.hasDispellableDebuff},
+        {"dead_party_members", snap.deadPartyMemberCount},
+        {"target_out_of_los", snap.targetOutOfLos},
+        {"needs_recovery", snap.needsRecovery},
+        {"interruptible_casts", snap.interruptibleCastCount}
+    };
+    if (snap.nearbyHazardCount > 0)
+    {
+        tacticalObj["nearest_hazard_dist"] = snap.nearestHazardDist;
+        if (!snap.nearestHazardSpell.empty())
+            tacticalObj["nearest_hazard_spell"] = SanitizeUtf8(snap.nearestHazardSpell);
+    }
+    if (snap.topInterruptTargetGuid != 0)
+    {
+        tacticalObj["top_interrupt"] = {
+            {"target_guid", snap.topInterruptTargetGuid},
+            {"spell", SanitizeUtf8(snap.topInterruptSpell)},
+            {"ends_in_ms", snap.topInterruptEndsInMs},
+            {"priority", snap.topInterruptPriority}
+        };
+    }
+    userState["tactical"] = std::move(tacticalObj);
+    if (!snap.recentTacticalFeedback.empty())
+        userState["recent_tactical_feedback"] = snap.recentTacticalFeedback;
 
     bool const modernModel = UsesModernCompletionLimit(model);
     uint32 const baseTokens = cfg.maxTokens > 0 ? cfg.maxTokens : 512u;

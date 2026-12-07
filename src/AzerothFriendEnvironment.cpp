@@ -12,6 +12,7 @@
 #include "AzerothFriendPostureSelector.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendSnapshotMemory.h"
+#include "AzerothFriendTacticalFeedback.h"
 #include "AzerothFriendUtilities.h"
 #include "Database/DBCStores.h"
 #include "Database/DatabaseEnv.h"
@@ -462,6 +463,9 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJsonCached(Player* bot, T
 
         ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
             bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
+        std::string const tacticalJson = sAFTacticalFeedback->BuildTacticalJson(bot->GetObjectGuid().GetCounter());
+        if (!tacticalJson.empty() && tacticalJson != "{}")
+            ss << ",\"tactical\":" << tacticalJson;
         if (sAFLiveState)
         {
             AzerothFriend::BotControlRecord control;
@@ -497,6 +501,14 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
     bool const isDead = bot->IsDead();
     bool const isGhost = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST);
     bool const isCasting = bot->IsNonMeleeSpellCasted(false);
+    AzerothFriend::TacticalSignals tacticalSig;
+    bool const hasTactical = sAFTacticalFeedback->GetSignalsSnapshot(bot->GetObjectGuid().GetCounter(), tacticalSig);
+    bool const isMounted = hasTactical ? tacticalSig.isMounted : bot->IsMounted();
+    bool const isSeated = hasTactical ? tacticalSig.isSeated : (bot->GetStandState() != UNIT_STAND_STATE_STAND);
+    bool const isEatingOrDrinking = hasTactical ? tacticalSig.isEatingOrDrinking : false;
+    uint16 const threatCount = hasTactical ? tacticalSig.threatCount : static_cast<uint16>(std::min<size_t>(bot->GetAttackers().size(), 0xFFFFu));
+    uint16 const harmfulDebuffCount = hasTactical ? tacticalSig.harmfulDebuffCount : 0;
+    bool const hasDispellableDebuff = hasTactical ? tacticalSig.hasDispellableDebuff : false;
 
     std::ostringstream ss;
     ss << "{";
@@ -516,7 +528,13 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
        << "\"in_combat\":" << (bot->IsInCombat() ? "true" : "false") << ","
        << "\"is_dead\":" << (isDead ? "true" : "false") << ","
        << "\"is_ghost\":" << (isGhost ? "true" : "false") << ","
-       << "\"is_casting\":" << (isCasting ? "true" : "false") << ",";
+       << "\"is_casting\":" << (isCasting ? "true" : "false") << ","
+       << "\"is_mounted\":" << (isMounted ? "true" : "false") << ","
+       << "\"is_seated\":" << (isSeated ? "true" : "false") << ","
+       << "\"is_eating_or_drinking\":" << (isEatingOrDrinking ? "true" : "false") << ","
+       << "\"threat_count\":" << threatCount << ","
+       << "\"harmful_debuff_count\":" << harmfulDebuffCount << ","
+       << "\"has_dispellable_debuff\":" << (hasDispellableDebuff ? "true" : "false") << ",";
 
     Unit* target = bot->GetSelectedUnit();
     if (target && target->IsInWorld())
@@ -985,12 +1003,15 @@ void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* o
 void AzerothFriendEnvironment::ClearBot(uint32 botGuid)
 {
     _botStates.erase(botGuid);
+    sAFTacticalFeedback->ClearBot(botGuid);
 }
 
 void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifiedOwner)
 {
     if (!bot || !bot->IsInWorld() || !bot->GetMap() || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
         return;
+
+    sAFTacticalFeedback->UpdateBotTacticalSignals(bot, verifiedOwner);
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();
     auto& state = _botStates[botGuid];

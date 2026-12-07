@@ -123,6 +123,28 @@ namespace AzerothFriend
         uint16 freeBagSlots = 0;
         uint16 grayItemCount = 0;
         uint8 lowestDurabilityPct = 100;
+
+        // World-thread tactical parity signals (hazards, interrupts, recovery, posture)
+        bool isCasting = false;
+        bool isMounted = false;
+        bool isSeated = false;
+        bool isEatingOrDrinking = false;
+        bool inHazard = false;
+        bool hasDispellableDebuff = false;
+        bool targetOutOfLos = false;
+        bool needsRecovery = false;
+        uint16 threatCount = 0;
+        uint16 harmfulDebuffCount = 0;
+        uint16 nearbyHazardCount = 0;
+        float nearestHazardDist = 0.0f;
+        std::string nearestHazardSpell;
+        uint16 interruptibleCastCount = 0;
+        uint32 topInterruptTargetGuid = 0;
+        std::string topInterruptSpell;
+        uint32 topInterruptEndsInMs = 0;
+        uint8 topInterruptPriority = 0;
+        uint16 deadPartyMemberCount = 0;
+        std::vector<std::string> recentTacticalFeedback;
     };
 
     struct NativePlannedStep
