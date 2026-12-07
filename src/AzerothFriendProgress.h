@@ -40,6 +40,7 @@ namespace AzerothFriendProgress
 {
     ProgressSnapshot Capture(Player* bot);
     uint8_t DurabilityPct(Player* bot);
+    uint16_t FreeBagSlots(Player* bot);
     char const* SnapshotColumns();
     ProgressSnapshot ReadSnapshot(Field* fields, uint64_t botGuid);
     void QueueSnapshot(ProgressSnapshot snapshot);

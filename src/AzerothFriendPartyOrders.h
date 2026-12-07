@@ -48,6 +48,7 @@ namespace AzerothFriendPartyOrders
         bool ready = false;
         std::vector<std::string> blockReasons;
         std::vector<std::string> activeWork;
+        std::string suppliesSummary;
     };
 
     struct PartyReadinessReport
@@ -110,7 +111,8 @@ namespace AzerothFriendPartyOrders
 
     bool IsFanoutAllowedAction(std::string const& canonicalAction, std::string& denyReason);
 
-    PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selector = TargetSelector::All);
+    PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selector = TargetSelector::All,
+                                               bool includeSupplies = false);
     RoleOrderResult DispatchRoleOrder(Player* issuer, TargetSelector selector,
                                       std::string const& canonicalAction,
                                       std::string const& queueArg,

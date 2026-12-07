@@ -204,6 +204,26 @@ namespace AzerothFriendProgress
         return max == 0 ? 100 : static_cast<uint8_t>((cur * 100) / max);
     }
 
+    uint16_t FreeBagSlots(Player* bot)
+    {
+        if (!bot)
+            return 0;
+
+        uint32 freeSlots = 0;
+        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+        {
+            if (!bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+                ++freeSlots;
+        }
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+        {
+            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+            if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                freeSlots += bag->GetFreeSlots();
+        }
+        return static_cast<uint16_t>(std::min<uint32>(freeSlots, 0xFFFF));
+    }
+
     ProgressSnapshot Capture(Player* bot)
     {
         ProgressSnapshot s;
@@ -219,20 +239,7 @@ namespace AzerothFriendProgress
         s.zoneId         = bot->GetZoneId();
         s.areaId         = bot->GetAreaId();
         s.durabilityPct  = DurabilityPct(bot);
-
-        uint32 freeSlots = 0;
-        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-        {
-            if (!bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-                ++freeSlots;
-        }
-        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
-        {
-            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
-                freeSlots += bag->GetFreeSlots();
-        }
-        s.freeBagSlots   = static_cast<uint16_t>(std::min<uint32>(freeSlots, 0xFFFF));
+        s.freeBagSlots   = FreeBagSlots(bot);
         uint32_t rewarded = 0;
         uint32_t active = 0;
         for (auto const& pair : bot->getQuestStatusMap())

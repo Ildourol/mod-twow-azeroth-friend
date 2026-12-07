@@ -77,6 +77,7 @@ public:
             if (!sAzerothFriendConfig->enable)
             {
                 AzerothFriendBotQueue::ClearAll();
+                AzerothFriend::ClearFieldCommands();
                 AzerothFriendAiControl::ReleaseAll();
             }
             else
@@ -92,9 +93,15 @@ public:
         {
             AzerothFriendNavHops::BeginWorldTick();
             if (sAzerothFriendConfig->enable)
+            {
                 AzerothFriendBotQueue::DrainOnWorldUpdate();
+                AzerothFriend::DrainFieldCommands();
+            }
             else
+            {
                 AzerothFriendBotQueue::ClearAll();
+                AzerothFriend::ClearFieldCommands();
+            }
             AzerothFriendBotController::UpdatePendingNpcInteractions(diff);
             AzerothFriendProfessions::Update(diff);
             AzerothFriendHunt::Update(diff);
@@ -149,6 +156,7 @@ public:
         AzerothFriendLootHistory::SetEnabled(false);
         AzerothFriendBotController::ClearPendingNpcInteractions();
         AzerothFriendBotQueue::ClearAll();
+        AzerothFriend::ClearFieldCommands();
         sAFDispatcher->Shutdown();
         Autopilot_SaveAll();
         Autopilot_Off();

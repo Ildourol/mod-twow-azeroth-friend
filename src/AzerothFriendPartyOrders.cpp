@@ -11,6 +11,7 @@
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendPlayerbot.h"
 #include "AzerothFriendProfessions.h"
+#include "AzerothFriendProgress.h"
 #include "AzerothFriendShared.h"
 #include "Group/Group.h"
 #include "ObjectAccessor.h"
@@ -20,9 +21,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <list>
 #include <set>
 #include <sstream>
 #include <unordered_set>
+
+#if HAVE_TORTOISEBOTS
+#include "Objects/Item.h"
+#include "ai/playerbot/strategy/values/ItemUsageValue.h"
+#endif
 
 namespace AzerothFriendPartyOrders
 {
@@ -74,6 +81,34 @@ namespace
     }
 
 #if HAVE_TORTOISEBOTS
+    std::string DescribeSupplies(Player* bot, PlayerbotAI* ai, bool usesMana)
+    {
+        std::string summary = "gear " + std::to_string(AzerothFriendProgress::DurabilityPct(bot)) +
+            "%, bag slots " + std::to_string(AzerothFriendProgress::FreeBagSlots(bot));
+        auto* context = ai ? ai->GetAiObjectContext() : nullptr;
+        auto* items = context ? context->GetValue<std::list<Item*>>("inventory items", "inventory") : nullptr;
+        if (!items)
+            return summary;
+
+        bool hasFood = false;
+        bool hasDrink = false;
+        for (Item* item : items->Get())
+        {
+            ItemPrototype const* proto = item ? item->GetProto() : nullptr;
+            if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || bot->CanUseItem(proto) != EQUIP_ERR_OK)
+                continue;
+
+            hasFood = hasFood || ai::ItemUsageValue::IsHpFoodOrDrink(proto);
+            hasDrink = hasDrink || ai::ItemUsageValue::IsManaFoodOrDrink(proto);
+            if (hasFood && (hasDrink || !usesMana))
+                break;
+        }
+        summary += hasFood ? ", food available" : ", no usable food";
+        if (usesMana)
+            summary += hasDrink ? ", drink available" : ", no usable drink";
+        return summary;
+    }
+
     std::string BuildRoleSummary(Player* bot, PlayerbotAI* ai)
     {
         bool const isTank = PlayerbotAI::IsTank(bot);
@@ -284,7 +319,7 @@ bool IsFanoutAllowedAction(std::string const& canonicalAction, std::string& deny
     return true;
 }
 
-PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selector)
+PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selector, bool includeSupplies)
 {
     PartyReadinessReport report;
     report.compiled = AzerothFriendBotAdapter::IsBotSupportCompiled();
@@ -298,6 +333,7 @@ PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selec
 
 #if !HAVE_TORTOISEBOTS
     (void)selector;
+    (void)includeSupplies;
     report.authorized = false;
     report.denyReason = "TortoiseBots support not compiled.";
     return report;
@@ -344,6 +380,8 @@ PartyReadinessReport EvaluatePartyReadiness(Player* issuer, TargetSelector selec
         entry.usesMana = (bot->GetPowerType() == POWER_MANA);
         if (entry.usesMana)
             entry.manaPct = static_cast<uint8>(std::max(0.0f, std::min(100.0f, bot->GetPowerPercent(POWER_MANA))));
+        if (includeSupplies)
+            entry.suppliesSummary = DescribeSupplies(bot, ai, entry.usesMana);
 
         if (!bot->IsAlive())
         {

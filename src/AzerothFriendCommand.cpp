@@ -21,18 +21,23 @@
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
+#include "LFT/LFTMgr.h"
 #include "ObjectAccessor.h"
 #include "Objects/Player.h"
+#include "ScriptMgr.h"
 #include "World.h"
 #include "WorldSession.h"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -41,6 +46,19 @@
 namespace
 {
     bool gCommandRegistered = false;
+
+    enum class FieldCommand { Readiness, Survey, GroupFinder };
+    struct PendingFieldCommand
+    {
+        ObjectGuid owner;
+        uint32 account;
+        FieldCommand command;
+        std::string args;
+        std::chrono::steady_clock::time_point deadline;
+    };
+
+    std::mutex gFieldCommandsMutex;
+    std::deque<PendingFieldCommand> gFieldCommands;
 
     std::string ToLowerAscii(std::string value)
     {
@@ -3508,7 +3526,7 @@ namespace
         return true;
     }
 
-    bool HandlePartyReady(ChatHandler* handler, char* args)
+    bool ExecutePartyReady(ChatHandler* handler, char const* args)
     {
         WorldSession* session = nullptr;
         Player* player = nullptr;
@@ -3543,7 +3561,7 @@ namespace
         }
 
         AzerothFriendPartyOrders::PartyReadinessReport const report =
-            AzerothFriendPartyOrders::EvaluatePartyReadiness(player, selector);
+            AzerothFriendPartyOrders::EvaluatePartyReadiness(player, selector, true);
         if (!report.authorized)
         {
             handler->PSendSysMessage("Azeroth Friend [Denied]: %s", report.denyReason.c_str());
@@ -3568,6 +3586,8 @@ namespace
             std::string vitals = "HP " + std::to_string(entry.healthPct) + "%";
             if (entry.usesMana)
                 vitals += " MP " + std::to_string(entry.manaPct) + "%";
+            if (!entry.suppliesSummary.empty())
+                vitals += " | " + entry.suppliesSummary;
 
             std::string workStr;
             if (!entry.activeWork.empty())
@@ -3821,7 +3841,114 @@ namespace
         return true;
     }
 
-    bool HandleSurvey(ChatHandler* handler, char* args)
+    bool IsGroupFinderRoleMask(std::string const& roles)
+    {
+        return !roles.empty() && roles.size() <= 3 && roles.find_first_not_of("thd") == std::string::npos;
+    }
+
+    bool IsGroupFinderInstanceList(std::string const& instances)
+    {
+        if (instances.empty() || instances.size() > 200 || instances.front() == ':' || instances.back() == ':')
+            return false;
+        if (instances.find("::") != std::string::npos || std::count(instances.begin(), instances.end(), ':') >= 10)
+            return false;
+        return std::all_of(instances.begin(), instances.end(), [](unsigned char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ':';
+        });
+    }
+
+    bool ExecuteGroupFinder(ChatHandler* handler, char const* args)
+    {
+        WorldSession* session = nullptr;
+        Player* owner = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend lft", session, owner))
+            return handler != nullptr;
+        if (!IsModuleEnabled() || sScriptMgr.IsBotManaged(owner))
+        {
+            handler->SendSysMessage("Azeroth Friend group finder is unavailable for this session.");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string const operation = ToLowerAscii(TakeWord(input));
+        std::string const first = ToLowerAscii(TakeWord(input));
+        std::string const second = ToLowerAscii(TakeWord(input));
+        bool const noExtraArgs = TrimCopy(input).empty();
+        if (noExtraArgs && first.empty() && (operation.empty() || operation == "status" || operation == "leave" || operation == "accept"))
+        {
+            if (operation == "leave")
+                handler->SendSysMessage(sLFTMgr.LeaveQueue(owner) ? "Left the native dungeon queue or role check." : "No native dungeon queue or role check to leave.");
+            else if (operation == "accept")
+                handler->SendSysMessage(sLFTMgr.AcceptOffer(owner) ? "Accepted your native dungeon proposal." : "No active dungeon proposal to accept.");
+            else
+            {
+                ObjectGuid const guid = owner->GetObjectGuid();
+                handler->SendSysMessage(sLFTMgr.IsInOffer(guid) ? "Dungeon proposal active. Confirm it in the native group finder." :
+                    sLFTMgr.IsQueued(guid) ? "Queued in the native dungeon finder." : "No active dungeon queue or proposal. Check the native group finder for a pending role check.");
+                sLFTMgr.HandleAddonMessage(owner, CHAT_MSG_GUILD, "TW_LFG\tC2S_GET_QUEUE_STATUS");
+            }
+            return true;
+        }
+
+        uint32 listingId = 0;
+        if (operation == "listings" && second.empty() && noExtraArgs &&
+            (first.empty() || (TryParseStrictUint32(first, listingId) && listingId > 0)))
+        {
+            sLFTMgr.HandleAddonMessage(owner, CHAT_MSG_GUILD, listingId ?
+                "TW_LFG\tC2S_GET_GROUP_DETAILS;" + std::to_string(listingId) : "TW_LFG\tC2S_GET_GROUPS_LIST");
+            handler->SendSysMessage("Requested listings in the native group finder.");
+            return true;
+        }
+
+        if (noExtraArgs && operation == "join" && IsGroupFinderRoleMask(first) && IsGroupFinderInstanceList(second))
+        {
+            sLFTMgr.HandleAddonMessage(owner, CHAT_MSG_GUILD, "TW_LFG\tC2S_QUEUE_JOIN;" + second + ";" + first);
+            handler->SendSysMessage("Dungeon queue request submitted. Check the native group finder for the role check or validation result.");
+            return true;
+        }
+
+        if (noExtraArgs && operation == "role" && !first.empty() && IsGroupFinderRoleMask(second))
+        {
+            std::string const payload = "TW_LFG\tC2S_ROLECHECK_RESPONSE;" + second;
+            if (first == "me")
+            {
+                sLFTMgr.HandleAddonMessage(owner, CHAT_MSG_GUILD, payload);
+                handler->SendSysMessage("Sent your role response to the native group finder.");
+                return true;
+            }
+
+            if (!AzerothFriendBotAdapter::IsBotSupportCompiled() ||
+                !AzerothFriendCompat::GetConfigBool("AzerothFriend.BotControl.Enable", false))
+            {
+                handler->SendSysMessage("Azeroth Friend bot integration is disabled.");
+                return true;
+            }
+
+            Group* group = owner->GetGroup();
+            if (!group || group->isRaidGroup() || !group->IsLeader(owner->GetObjectGuid()))
+            {
+                handler->SendSysMessage("You must lead the dungeon party to answer for your companion.");
+                return true;
+            }
+
+            std::string reason;
+            Player* bot = ResolveVerifiedOwnedBot(handler, owner, first, reason);
+            if (!bot || !bot->IsInWorld() || bot->GetGroup() != group || AzerothFriendBotController::IsBotClaimed(bot))
+            {
+                handler->PSendSysMessage("Azeroth Friend [Denied]: %s", reason.empty() ? "Select an available companion in your dungeon party." : reason.c_str());
+                return true;
+            }
+            sLFTMgr.HandleAddonMessage(bot, CHAT_MSG_GUILD, payload);
+            handler->PSendSysMessage("Sent %s's role response. The native role check validates class eligibility and party membership.", bot->GetName());
+            return true;
+        }
+
+        handler->SendSysMessage("Syntax: .af lft <status|join <roles> <code[:code...]>|role <me|companion> <roles>|accept|leave|listings [id]>");
+        return true;
+    }
+
+    bool ExecuteSurvey(ChatHandler* handler, char const* args)
     {
         WorldSession* session = nullptr;
         Player* player = nullptr;
@@ -3871,6 +3998,44 @@ namespace
         handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", message.c_str());
         return true;
     }
+
+    bool EnqueueFieldCommand(ChatHandler* handler, char const* args, FieldCommand command)
+    {
+        WorldSession* session = nullptr;
+        Player* owner = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend", session, owner))
+            return handler != nullptr;
+        if (!IsModuleEnabled())
+        {
+            handler->SendSysMessage("Azeroth Friend is disabled.");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        if (input.size() > 230)
+        {
+            handler->SendSysMessage("Azeroth Friend command is too long.");
+            return true;
+        }
+        ObjectGuid const guid = owner->GetObjectGuid();
+        {
+            std::lock_guard<std::mutex> lock(gFieldCommandsMutex);
+            auto const ownedPending = std::count_if(gFieldCommands.begin(), gFieldCommands.end(),
+                [guid](PendingFieldCommand const& entry) { return entry.owner == guid; });
+            if (gFieldCommands.size() < 64 && ownedPending < 4)
+            {
+                gFieldCommands.push_back({guid, session->GetAccountId(), command, std::move(input),
+                    std::chrono::steady_clock::now() + std::chrono::seconds(5)});
+                return true;
+            }
+        }
+        handler->SendSysMessage("Azeroth Friend field command queue is busy. Try again shortly.");
+        return true;
+    }
+
+    bool HandlePartyReady(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::Readiness); }
+    bool HandleSurvey(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::Survey); }
+    bool HandleGroupFinder(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::GroupFinder); }
 
     bool HandleQuests(ChatHandler* handler, char* args)
     {
@@ -4325,6 +4490,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "hunt",        SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", nullptr, 0, "", 0, &HandleHunt },
         { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .af quests <bot> [nearby [radius] | accept <questId> | accept_all | turnin <questId> [reward slot]]", nullptr, 0, "", 0, &HandleQuests },
         { "survey",      SEC_PLAYER,    false, nullptr, "Syntax: .af survey <bot> <hazards|pull|loot [before]>", nullptr, 0, "", 0, &HandleSurvey },
+        { "lft",         SEC_PLAYER,    false, nullptr, "Syntax: .af lft <status|join|role|leave>", nullptr, 0, "", 0, &HandleGroupFinder },
         { "reset",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend reset", nullptr, 0, "", 0, &HandleReset },
         { "noop",        SEC_PLAYER,    false, nullptr, "", nullptr, 0, "", 0, &HandleNoop },
         { "status",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend status", nullptr, 0, "", 0, &HandleStatus },
@@ -4377,6 +4543,56 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
 
 namespace AzerothFriend
 {
+    void DrainFieldCommands()
+    {
+        // Player SAY and other chat can arrive on map or asynchronous packet threads.
+        // Resolve current sessions and touch the world-thread-only LFT state here.
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        for (unsigned processed = 0; processed < 4; ++processed)
+        {
+            if (processed && std::chrono::steady_clock::now() >= deadline)
+                break;
+            PendingFieldCommand request;
+            {
+                std::lock_guard<std::mutex> lock(gFieldCommandsMutex);
+                if (gFieldCommands.empty())
+                    return;
+                request = std::move(gFieldCommands.front());
+                gFieldCommands.pop_front();
+            }
+            Player* owner = sObjectAccessor.FindPlayer(request.owner);
+            WorldSession* session = owner ? owner->GetSession() : nullptr;
+            if (!session || session->GetAccountId() != request.account)
+                continue;
+
+            ChatHandler handler(session);
+            if (std::chrono::steady_clock::now() >= request.deadline)
+            {
+                handler.SendSysMessage("Azeroth Friend field command expired. Try again.");
+                continue;
+            }
+            switch (request.command)
+            {
+                case FieldCommand::Readiness: ExecutePartyReady(&handler, request.args.c_str()); break;
+                case FieldCommand::Survey: ExecuteSurvey(&handler, request.args.c_str()); break;
+                case FieldCommand::GroupFinder: ExecuteGroupFinder(&handler, request.args.c_str()); break;
+            }
+        }
+    }
+
+    void ClearFieldCommands()
+    {
+        std::lock_guard<std::mutex> lock(gFieldCommandsMutex);
+        gFieldCommands.clear();
+    }
+
+    void PurgeFieldCommands(ObjectGuid const& owner)
+    {
+        std::lock_guard<std::mutex> lock(gFieldCommandsMutex);
+        gFieldCommands.erase(std::remove_if(gFieldCommands.begin(), gFieldCommands.end(),
+            [&owner](PendingFieldCommand const& entry) { return entry.owner == owner; }), gFieldCommands.end());
+    }
+
     bool EnsureNativeCompanion(Player* owner, Player* bot)
     {
         if (!owner || !bot)

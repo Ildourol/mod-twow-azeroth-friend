@@ -3,6 +3,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
+#include "AzerothFriendCommand.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendHunt.h"
@@ -2340,6 +2341,7 @@ void AzerothFriendPlayerScript::OnLogout(Player* player)
     AzerothFriendHunt::ClearBot(player->GetObjectGuid().GetCounter());
     AzerothFriendNavHops::ClearBot(player->GetObjectGuid().GetCounter());
     AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
+    AzerothFriend::PurgeFieldCommands(player->GetObjectGuid());
 }
 
 void AzerothFriendPlayerScript::OnBeforeSendChatMessage(Player* player, uint32& type, uint32& language, std::string& msg)

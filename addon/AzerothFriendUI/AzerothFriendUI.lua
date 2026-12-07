@@ -6113,6 +6113,9 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         else
             SendChatMessage(".af hunt " .. huntArg)
         end
+    elseif head and string.lower(head) == "lft" then
+        local lftArg = Trim(tail)
+        SendChatMessage(".af lft" .. (lftArg ~= "" and (" " .. lftArg) or " status"))
     elseif head and (string.lower(head) == "hazards" or string.lower(head) == "pullpreview" or
                      string.lower(head) == "lootlog" or string.lower(head) == "turnin") then
         local verb = string.lower(head)
@@ -6319,6 +6322,7 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         print(COLORS.SUBHEADER .. "/af loot [all] | /af open | /af gear | /af bags | /af diag" .. COLORS.RESET .. " - Loot, items, gear, bags & diagnostics")
         print(COLORS.SUBHEADER .. "/af talk [NPC] | /af accept [selected|id|title|all] | /af turnin <quest ID> [reward slot]" .. COLORS.RESET .. " - NPCs & quests")
         print(COLORS.SUBHEADER .. "/af hazards | /af pullpreview | /af lootlog [before]" .. COLORS.RESET .. " - Field reports")
+        print(COLORS.SUBHEADER .. "/af lft [status|join|role|accept|leave|listings]" .. COLORS.RESET .. " - Native group finder")
         print(COLORS.SUBHEADER .. "/af co | /af trainer | /af rest | /af cast <spell>" .. COLORS.RESET .. " - Cooldowns, trainer, rest & spells")
         print(COLORS.SUBHEADER .. "/af run <action|@role|help> | /af order <@role> <action>" .. COLORS.RESET .. " - Typed server actions & role orders")
         print(COLORS.SUBHEADER .. "/af cancel [scope] | /af ready [@role]" .. COLORS.RESET .. " - Cancel pending work & party readiness")
