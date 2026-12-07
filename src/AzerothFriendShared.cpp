@@ -390,6 +390,19 @@ namespace AzerothFriendShared
         }
     }
 
+    void SendOrderFeedback(Player* bot, Player* owner, char const* stage, std::string const& action, std::string const& detail)
+    {
+        if (!owner || !owner->GetSession())
+            return;
+        std::string message = Utf8Truncate(SanitizeUTF8(detail), 240);
+        for (char& ch : message)
+        {
+            if (ch == '|' || std::iscntrl(static_cast<unsigned char>(ch)))
+                ch = ' ';
+        }
+        SendTelemetry(bot, "FRIEND_ORDER_RESULT", fmt::format("{} {} {}", stage, action, message), owner);
+    }
+
     void SendAddonError(Player* recipient, std::string const& errorMsg, std::string const& botName)
     {
         if (!recipient || !recipient->IsInWorld() || !recipient->GetSession() ||

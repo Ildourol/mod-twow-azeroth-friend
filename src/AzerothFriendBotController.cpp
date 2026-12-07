@@ -282,13 +282,13 @@ namespace AzerothFriendBotController
         void QueuePendingNpcInteraction(Player* bot, Player* master, ObjectGuid targetGuid,
                                         NpcInteractionKind kind, uint32 questId = 0, std::string const& param = "")
         {
-            if (!bot || !bot->IsInWorld() || targetGuid.IsEmpty())
+            if (!bot || !master || !bot->IsInWorld() || targetGuid.IsEmpty())
                 return;
             uint64 const now = NowSteadyMsNpc();
             uint32 const timeoutSec = std::max<uint32>(5, sAzerothFriendConfig->npcInteractApproachTimeoutSeconds);
             PendingNpcInteraction entry;
             entry.botGuid = bot->GetObjectGuid().GetCounter();
-            entry.masterGuid = master ? master->GetObjectGuid().GetCounter() : 0;
+            entry.masterGuid = master->GetObjectGuid().GetCounter();
             entry.mapId = bot->GetMapId();
             entry.instanceId = bot->GetInstanceId();
             entry.targetGuid = targetGuid;
@@ -309,14 +309,7 @@ namespace AzerothFriendBotController
         uint64 const now = NowSteadyMsNpc();
         std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
         auto it = s_pendingNpcInteractions.find(botGuid);
-        if (it == s_pendingNpcInteractions.end())
-            return false;
-        if (now >= it->second.expiresAtMs)
-        {
-            s_pendingNpcInteractions.erase(it);
-            return false;
-        }
-        return true;
+        return it != s_pendingNpcInteractions.end() && now < it->second.expiresAtMs;
     }
 
     void CancelPendingNpcInteraction(uint32 botGuid)
@@ -916,7 +909,7 @@ namespace AzerothFriendBotController
             }
             bool const moved = MoveToNpcInteractRange(bot, targetNpc);
             if (moved)
-                QueuePendingNpcInteraction(bot, master, targetNpc->GetObjectGuid(), NpcInteractionKind::TalkTo);
+                QueuePendingNpcInteraction(bot, master, targetNpc->GetObjectGuid(), NpcInteractionKind::TalkTo, 0, kindLower);
             outMessage = moved
                 ? ("talk_to: moving to " + std::string(targetNpc->GetName()) + " (" +
                    std::to_string(static_cast<uint32>(std::round(dist))) + "y).")
@@ -930,7 +923,7 @@ namespace AzerothFriendBotController
         bool const ok = ExecuteNpcGossipWithFallback(bot, ai, targetNpc);
         if (ok)
         {
-            if (targetNpc->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
+            if (kindLower == "trainer" && targetNpc->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
                 AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
             AzerothFriendAiControl::AcquireNpcHold(bot);
         }
@@ -2582,9 +2575,15 @@ namespace AzerothFriendBotController
 
     bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage)
     {
-        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->IsAlive() || !GetVerifiedAi(bot))
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->IsAlive())
         {
             outMessage = "turn_in_quest: bot is unavailable or dead.";
+            return false;
+        }
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!ai)
+        {
+            outMessage = "turn_in_quest: companion ownership could not be verified.";
             return false;
         }
         if (!questId)
@@ -2627,16 +2626,18 @@ namespace AzerothFriendBotController
         WorldObject* questEnder = FindLocalQuestEnder(bot, questId, INTERACTION_DISTANCE);
         if (!questEnder)
         {
+#if HAVE_TORTOISEBOTS
             if (WorldObject* farEnder = FindLocalQuestEnder(bot, questId, 60.0f))
             {
                 if (MoveToNpcInteractRange(bot, farEnder))
                 {
-                    QueuePendingNpcInteraction(bot, nullptr, farEnder->GetObjectGuid(),
+                    QueuePendingNpcInteraction(bot, ai->GetLiveMaster(), farEnder->GetObjectGuid(),
                                                NpcInteractionKind::TurnInQuest, questId);
                     outMessage = "turn_in_quest: moving to " + std::string(farEnder->GetName()) + ".";
                     return true;
                 }
             }
+#endif
             outMessage = "turn_in_quest: no eligible quest giver in interaction range.";
             return false;
         }
@@ -5602,10 +5603,18 @@ namespace AzerothFriendBotController
         for (PendingNpcInteraction& entry : snapshot)
         {
             Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, entry.botGuid));
-            if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->IsAlive() ||
-                bot->IsInCombat() || bot->IsTaxiFlying() || bot->IsBeingTeleported() ||
+            Player* master = FindPlayerByCounter(entry.masterGuid);
+            PlayerbotAI* ai = master ? GetVerifiedAi(bot, master) : nullptr;
+            if (!bot || !bot->IsInWorld() || !bot->GetMap() || !ai || IsBotClaimed(bot))
+            {
+                CancelPendingNpcInteraction(entry.botGuid);
+                continue;
+            }
+            if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() || bot->IsBeingTeleported() ||
                 bot->GetMapId() != entry.mapId || bot->GetInstanceId() != entry.instanceId)
             {
+                AzerothFriendShared::SendOrderFeedback(bot, master, "interrupted", "npc_interaction",
+                    "Approach interrupted by combat, death or travel.");
                 CancelPendingNpcInteraction(entry.botGuid);
                 continue;
             }
@@ -5615,13 +5624,8 @@ namespace AzerothFriendBotController
                 bot->StopMoving();
                 AzerothFriendShared::RecordDiagnostic("warn", "npc_approach", entry.botGuid,
                     "Approach timeout waiting to reach interaction range.");
-                CancelPendingNpcInteraction(entry.botGuid);
-                continue;
-            }
-
-            PlayerbotAI* ai = GetVerifiedAi(bot);
-            if (!ai)
-            {
+                AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
+                    "Timed out before reaching interaction range.");
                 CancelPendingNpcInteraction(entry.botGuid);
                 continue;
             }
@@ -5632,6 +5636,8 @@ namespace AzerothFriendBotController
             if (!target || !target->IsInWorld() || target->GetMap() != bot->GetMap() ||
                 target->GetInstanceId() != bot->GetInstanceId())
             {
+                AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
+                    "The interaction target is no longer available.");
                 CancelPendingNpcInteraction(entry.botGuid);
                 continue;
             }
@@ -5640,6 +5646,8 @@ namespace AzerothFriendBotController
             {
                 if (!c->IsAlive() || bot->IsHostileTo(c))
                 {
+                    AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
+                        "The NPC is no longer alive and friendly.");
                     CancelPendingNpcInteraction(entry.botGuid);
                     continue;
                 }
@@ -5649,10 +5657,6 @@ namespace AzerothFriendBotController
             {
                 bot->StopMoving();
                 bot->SetFacingToObject(target);
-                Player* master = entry.masterGuid
-                    ? sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, entry.masterGuid))
-                    : ai->GetLiveMaster();
-
                 bool ok = false;
                 std::string msg;
                 switch (entry.kind)
@@ -5661,7 +5665,7 @@ namespace AzerothFriendBotController
                         if (Creature* c = target->ToCreature())
                         {
                             ok = ExecuteNpcGossipWithFallback(bot, ai, c);
-                            if (ok && c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
+                            if (ok && entry.param == "trainer" && c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
                                 AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
                         }
                         break;
@@ -5704,10 +5708,14 @@ namespace AzerothFriendBotController
                 if (ok && target->IsCreature())
                     AzerothFriendAiControl::AcquireNpcHold(bot);
 
+                if (msg.empty())
+                    msg = ok ? "Reached the target and dispatched the interaction." : "Interaction failed on arrival.";
+                AzerothFriendShared::SendOrderFeedback(bot, master, ok ? "arrived" : "failed", "npc_interaction", msg);
+
                 if (!ok && sAzerothFriendConfig->debug)
                 {
                     AzerothFriendShared::RecordDiagnostic("warn", "npc_interact", entry.botGuid,
-                        msg.empty() ? "Pending NPC interaction failed on arrival." : msg);
+                        msg);
                 }
                 CancelPendingNpcInteraction(entry.botGuid);
                 continue;

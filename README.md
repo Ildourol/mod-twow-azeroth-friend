@@ -29,6 +29,11 @@
 - `/af` — Open/toggle the `AzerothFriendUI` companion window.
 - `/afi` or `/afinspect` — Open the Companion Inspector (`gear`, `bags`, `diag`).
 - `/af feedback <note>` / `/af feedback log` — Save or view local HUD notes.
+- `/af attack [name]`, `/af interrupt`, `/af stopcombat` — Order the selected companion to engage, interrupt, or disengage. With no name, `attack` uses your in-game target.
+- `/af follow [member]` — Follow you or the named group member. `/af talk [NPC]` approaches and interacts with the selected or named friendly NPC. Use `/af trainer` to learn available skills.
+- `/af accept selected` accepts a single quest from the selected giver. `/af accept <id|title>` asks for a specific quest. Use `/af accept all` to take all eligible offers.
+
+Select the companion in the roster before targeting an NPC or enemy. Overview shows the latest server order response, active cast, life state, and combo points. An accepted order was dispatched or started. A deferred NPC order reports arrival, failure, or interruption separately.
 
 ### Server / GM Commands (`.azerothfriend` / `.af`)
 - `.af bots` / `.af status` — List owned companions and planner status.

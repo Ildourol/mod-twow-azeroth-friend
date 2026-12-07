@@ -42,6 +42,7 @@ namespace AzerothFriendShared
     void QueueEvent(uint32 botGuid, std::string const& eventType, uint8 priority,
                     uint32 sourceGuid, std::string const& sourceName, std::string const& payloadJson);
     void SendTelemetry(Player* bot, std::string const& tag, std::string const& payload, Player* targetPlayer = nullptr);
+    void SendOrderFeedback(Player* bot, Player* owner, char const* stage, std::string const& action, std::string const& detail);
     void SendAddonError(Player* recipient, std::string const& errorMsg, std::string const& botName = "");
 }
 

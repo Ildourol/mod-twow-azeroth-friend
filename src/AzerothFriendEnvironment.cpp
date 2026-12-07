@@ -1126,6 +1126,11 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     AzerothFriend::PostureDecision const postureState =
         sAFPostureSelector->GetCurrentDisplayState(botGuid, configuredMode);
 
+    Spell* currentSpell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    bool const channeling = currentSpell != nullptr;
+    if (!currentSpell)
+        currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+
     std::ostringstream statePayload;
     statePayload << "Name: " << botName
                  << "|Guid: " << botGuid
@@ -1140,6 +1145,15 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
                  << "|Spellbook: " << uint32(bot->GetSpellMap().size()) << " known"
                  << "|Combat: " << (inCombat ? "IN COMBAT" : "NOT IN COMBAT")
                  << "|Target: " << (targetName.empty() ? "None" : targetName)
+                 << "|Life: " << (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) ? "Ghost" : (bot->IsAlive() ? "Alive" : "Dead"))
+                 << "|Combo: " << uint32(bot->GetComboPoints())
+                 << "|Casting: ";
+    if (currentSpell && currentSpell->GetSpellInfo())
+        statePayload << (channeling ? "Channeling" : "Casting") << " spell " << currentSpell->GetSpellInfo()->Id
+                     << " (" << currentSpell->GetCastedTime() << " ms)";
+    else
+        statePayload << "idle";
+    statePayload
                  << "|ActionMode: " << postureState.configuredMode
                  << "|EffectiveMode: " << postureState.effectiveMode
                  << "|ModeReason: " << postureState.modeReason;

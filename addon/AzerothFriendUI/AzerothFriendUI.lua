@@ -1694,11 +1694,27 @@ local function FormatOverviewText()
     if modeReason ~= "" then
         table.insert(out, COLORS.LABEL .. "Mode Reason: " .. COLORS.RESET .. COLORS.VALUE .. modeReason .. COLORS.RESET)
     end
+    if BotCache.life or BotCache.comboPoints or (BotCache.casting and BotCache.casting ~= "idle") then
+        local combatDetails = { BotCache.life or "" }
+        if BotCache.casting and BotCache.casting ~= "idle" then
+            table.insert(combatDetails, BotCache.casting)
+        end
+        if BotCache.comboPoints and BotCache.comboPoints > 0 then
+            table.insert(combatDetails, "Combo points " .. BotCache.comboPoints)
+        end
+        table.insert(out, table.concat(combatDetails, " | "))
+    end
 
     table.insert(out, "Autopilot handles routine behavior. Autonomy lets the planner choose actions toward a goal.")
 
     -- Active Action Execution (Thought -> Queued Action -> Result)
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Physical Execution Pipeline:" .. COLORS.RESET)
+    if BotCache.orderFeedback then
+        local order = BotCache.orderFeedback
+        local color = (order.stage == "accepted" or order.stage == "arrived") and COLORS.SUCCESS or COLORS.ALERT
+        table.insert(out, COLORS.LABEL .. "Latest order: " .. COLORS.RESET .. order.action .. " | " ..
+            color .. order.stage .. COLORS.RESET .. (order.detail ~= "" and (" - " .. order.detail) or ""))
+    end
     local actName = (BotCache and BotCache.activeAction) or "None"
     local actSt = (BotCache and BotCache.actionStatus) or "IDLE"
     local actSp = (BotCache and BotCache.actionStep) or "0 of 1"
@@ -3134,6 +3150,7 @@ local function ProcessMessage(msg)
         local raw = string.gsub(string.sub(msg, 15), "^%s+", "")
         local sawEffectiveMode = false
         local sawModeReason = false
+        BotCache.life, BotCache.comboPoints, BotCache.casting = nil, nil, nil
         for _, line in ipairs(UnflattenLines(raw)) do
             local k, v = AF_Match(line, "^([^:]+):%s*(.*)$")
             if k and v then
@@ -3153,6 +3170,8 @@ local function ProcessMessage(msg)
                 elseif kl == "target" and vt ~= "" then BotCache.target = vt
                 elseif kl == "spellbook" and vt ~= "" then BotCache.spellbook = vt
                 elseif kl == "casting" and vt ~= "" then BotCache.casting = vt
+                elseif kl == "life" and vt ~= "" then BotCache.life = vt
+                elseif kl == "combo" then BotCache.comboPoints = tonumber(vt)
                 elseif kl == "actionmode" then BotCache.actionMode = string.lower(vt)
                 elseif kl == "effectivemode" then
                     sawEffectiveMode = true
@@ -3172,6 +3191,14 @@ local function ProcessMessage(msg)
         if not sawModeReason then BotCache.modeReason = "" end
         RefreshMasterTab()
         if RefreshRosterList then RefreshRosterList() end
+        return true
+
+    elseif AF_Match(msg, "^%[FRIEND_ORDER_RESULT%]") then
+        local stage, action, detail = AF_Match(msg, "^%[FRIEND_ORDER_RESULT%]%s+(%a+)%s+([%w_]+)%s*(.*)$")
+        if guid and stage and action then
+            BotCache.orderFeedback = { stage = stage, action = action, detail = detail or "" }
+            RefreshMasterTab()
+        end
         return true
 
     -- 2. [FRIEND_CONTEXT] (Zero Token Self-Context)
@@ -5193,9 +5220,7 @@ local function InitMasterControlButtons()
 
     if AzerothFriendBtnAttack then
         AzerothFriendBtnAttack:SetScript("OnClick", function()
-            SendChatMessage(".af action attack")
-            SendChatMessage("attack", "WHISPER", nil, BotCache.name)
-            print(COLORS.ALERT .. "AzerothFriend: Attack target command sent to " .. BotCache.name .. "." .. COLORS.RESET)
+            SendChatMessage(".af run attack_my_target")
         end)
     end
 
@@ -6123,10 +6148,16 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
             end
             print(COLORS.ALERT .. "AzerothFriend: " .. COLORS.RESET .. "Grind & roam nearby initiated (Radius: " .. radius .. "y, Leash: 90y max).")
         end
-    elseif cmd == "attack" then
-        SendChatMessage(".af action attack")
-        SendChatMessage("attack", "WHISPER", nil, BotCache.name)
-        print(COLORS.ALERT .. "AzerothFriend: Attack target command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
+    elseif head and string.lower(head) == "attack" then
+        local target = Trim(tail)
+        SendChatMessage(target == "" and ".af run attack_my_target" or (".af run attack " .. target))
+    elseif head and (string.lower(head) == "talk" or string.lower(head) == "gossip") then
+        local target = Trim(tail)
+        SendChatMessage(".af run talk_to" .. (target ~= "" and (" " .. target) or ""))
+    elseif cmd == "interrupt" or cmd == "stopcombat" then
+        SendChatMessage(cmd == "interrupt" and ".af run interrupt" or ".af run stop_combat")
+    elseif head and string.lower(head) == "follow" and Trim(tail) ~= "" then
+        SendChatMessage(".af action follow_target " .. Trim(tail))
     elseif cmd == "follow" then
         SendChatMessage(".af action follow")
         SendChatMessage("follow", "WHISPER", nil, BotCache.name)
@@ -6172,13 +6203,15 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         SendChatMessage("accept", "WHISPER", nil, BotCache.name)
         print(COLORS.SUCCESS .. "AzerothFriend: Accept quests command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif string.find(cmd, "^accept%s+") then
-        local questId = AF_Match(cmd, "^accept%s+(%d+)$")
-        if questId then
-            SendChatMessage(".af action accept_quest " .. questId)
-        else
+        local query = Trim(tail)
+        local selection = string.lower(query)
+        if selection == "selected" or selection == "target" then
+            SendChatMessage(".af action accept_quest")
+        elseif selection == "all" then
             SendChatMessage(".af action accept_all_quests")
+        else
+            SendChatMessage(".af action accept_quest " .. query)
         end
-        print(COLORS.SUCCESS .. "AzerothFriend: Accept quest command sent to " .. (BotCache.name or "companion") .. "." .. COLORS.RESET)
     elseif string.find(cmd, "^reward%s*") then
         local rewIdx = Trim(string.gsub(cmd, "^reward%s*", ""))
         if rewIdx == "" then
@@ -6262,9 +6295,9 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         print(COLORS.SUBHEADER .. "/af | /afm | /om" .. COLORS.RESET .. " - Toggle unified Master HUD & Monitor")
         print(COLORS.SUBHEADER .. "/af overview | /af thoughts | /af actions | /af events | /af planner | /af party" .. COLORS.RESET .. " - Switch HUD tabs")
         print(COLORS.SUBHEADER .. "/af goal set [text] | /af autonomy on|off | /af autopilot [on|off|auto|status] | /af mode <mode>" .. COLORS.RESET .. " - Goal, autonomy & posture")
-        print(COLORS.SUBHEADER .. "/af attack | /af follow | /af stay | /af flee | /af grind [radius] | /af hunt [start|status|cancel]" .. COLORS.RESET .. " - Tactical movement & combat")
+        print(COLORS.SUBHEADER .. "/af attack [name] | /af follow [member] | /af interrupt | /af stopcombat | /af stay | /af flee | /af grind [radius]" .. COLORS.RESET .. " - Tactical movement & combat")
         print(COLORS.SUBHEADER .. "/af loot [all] | /af open | /af gear | /af bags | /af diag" .. COLORS.RESET .. " - Loot, items, gear, bags & diagnostics")
-        print(COLORS.SUBHEADER .. "/af rpg [id|?] | /af quests [nearby|accept|accept_all] | /af personality [list|preset]" .. COLORS.RESET .. " - Quests & personality")
+        print(COLORS.SUBHEADER .. "/af talk [NPC] | /af accept [selected|id|title|all] | /af quests [nearby|accept|accept_all] | /af personality [list|preset]" .. COLORS.RESET .. " - NPCs, quests & personality")
         print(COLORS.SUBHEADER .. "/af co | /af trainer | /af rest | /af cast <spell>" .. COLORS.RESET .. " - Cooldowns, trainer, rest & spells")
         print(COLORS.SUBHEADER .. "/af run <action|@role|help> | /af order <@role> <action>" .. COLORS.RESET .. " - Typed server actions & role orders")
         print(COLORS.SUBHEADER .. "/af cancel [scope] | /af ready [@role]" .. COLORS.RESET .. " - Cancel pending work & party readiness")

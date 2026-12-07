@@ -1,5 +1,6 @@
 #include "AzerothFriendBotQueue.h"
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendShared.h"
 #include "Chat/Chat.h"
 #include "ObjectAccessor.h"
 #include "Objects/Player.h"
@@ -121,6 +122,7 @@ void DrainOnWorldUpdate()
 
         std::string resultMessage;
         bool const ok = AzerothFriendBotAdapter::ExecuteBotAction(issuer, bot, item.action, item.arg, resultMessage);
+        AzerothFriendShared::SendOrderFeedback(bot, issuer, ok ? "accepted" : "declined", item.action, resultMessage);
         if (WorldSession* session = issuer->GetSession())
         {
             if (!session->IsHeadless() && session->HasNetworkTransport() && !resultMessage.empty())
