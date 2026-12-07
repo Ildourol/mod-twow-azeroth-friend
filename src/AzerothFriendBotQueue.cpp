@@ -5,14 +5,18 @@
 #include "Objects/Player.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <mutex>
+#include <utility>
 
 namespace AzerothFriendBotQueue
 {
 namespace
 {
     constexpr std::size_t kMaxGlobalQueueSize = 1024;
+    constexpr std::size_t kMaxCommandsPerUpdate = 16;
+    constexpr auto kCommandTimeBudget = std::chrono::milliseconds(2);
     std::mutex gQueueMutex;
     std::deque<QueuedBotCommand> gQueue;
 }
@@ -83,16 +87,23 @@ std::size_t CancelForBot(ObjectGuid botGuid, ObjectGuid issuerGuid)
 
 void DrainOnWorldUpdate()
 {
-    std::deque<QueuedBotCommand> local;
+    auto const deadline = std::chrono::steady_clock::now() + kCommandTimeBudget;
+    for (std::size_t processed = 0; processed < kMaxCommandsPerUpdate; ++processed)
     {
-        std::lock_guard<std::mutex> lock(gQueueMutex);
-        if (gQueue.empty())
-            return;
-        local.swap(gQueue);
-    }
+        // Always allow one command. A slow action can exceed the budget on its own.
+        if (processed && std::chrono::steady_clock::now() >= deadline)
+            break;
 
-    for (QueuedBotCommand const& item : local)
-    {
+        QueuedBotCommand item;
+        {
+            std::lock_guard<std::mutex> lock(gQueueMutex);
+            if (gQueue.empty())
+                break;
+            // Leave the backlog visible to cancellation and logout until dispatch.
+            item = std::move(gQueue.front());
+            gQueue.pop_front();
+        }
+
         Player* issuer = sObjectAccessor.FindPlayer(item.issuerGuid);
         if (!issuer)
             continue;
