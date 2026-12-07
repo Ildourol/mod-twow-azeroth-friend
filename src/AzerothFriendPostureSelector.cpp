@@ -544,7 +544,12 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
     }
 
     if (ctx.botOnline && AzerothFriendAiControl::HasActiveNpcHold(botGuid))
-        AzerothFriendAiControl::CheckOwnerTether(bot, ctx.isResting ? kTownTetherRadius : 35.0f);
+    {
+        if (ctx.botInCombat || ctx.ownerInCombat)
+            AzerothFriendAiControl::ClearNpcHold(bot, "combat_preemption");
+        else
+            AzerothFriendAiControl::CheckOwnerTether(bot, ctx.isResting ? kTownTetherRadius : 35.0f);
+    }
 
     ctx.actionInProgress = sAFNativeProvider->HasCommittedPlan(botGuid, now) ||
         sAFDispatcher->HasActivePlanStep(botGuid) ||
