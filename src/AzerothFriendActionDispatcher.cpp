@@ -5,6 +5,7 @@
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendEncounterRunner.h"
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
@@ -562,6 +563,7 @@ void AzerothFriendActionDispatcher::Shutdown()
         _botEvents.clear();
     }
     AzerothFriendAiControl::ReleaseAll();
+    AzerothFriendEncounterRunner::ClearAll();
     _initialized = false;
 }
 
@@ -574,8 +576,11 @@ void AzerothFriendActionDispatcher::Update(uint32 diff)
     {
         if (!_activeActions.empty())
             InterruptAllActiveActions("Module disabled while step in progress.");
+        AzerothFriendEncounterRunner::ClearAll();
         return;
     }
+
+    AzerothFriendEncounterRunner::Update(diff);
 
     _updateTimer += diff;
     if (_updateTimer >= sAzerothFriendConfig->tickIntervalMs)
@@ -1465,6 +1470,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
 void AzerothFriendActionDispatcher::InterruptBotPlan(uint32 botGuid, std::string const& reason, bool emitEvent)
 {
     std::string const detail = reason.empty() ? "Plan interrupted." : reason;
+    AzerothFriendEncounterRunner::ClearBot(botGuid);
     auto const claim = _pendingClaims.find(botGuid);
     if (claim != _pendingClaims.end())
     {
@@ -1652,6 +1658,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     if (actionType == "follow")
     {
         AzerothFriendHunt::CancelHuntForOrder(bot, "follow order", false);
+        AzerothFriendEncounterRunner::CancelRunnerForOrder(bot, "follow order", true);
         bool const ok = AzerothFriendBotController::Follow(bot, ai->GetLiveMaster());
         outMessage = ok ? "follow dispatched." : "follow failed.";
         return ok;
@@ -1660,6 +1667,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     if (actionType == "stay" || actionType == "stop")
     {
         AzerothFriendHunt::CancelHuntForOrder(bot, actionType + " order", false);
+        AzerothFriendEncounterRunner::CancelRunnerForOrder(bot, actionType + " order", true);
         bool const ok = AzerothFriendBotController::Stop(bot);
         outMessage = ok ? "stay dispatched." : "stay failed.";
         return ok;
@@ -1827,6 +1835,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     if (actionType == "stop_combat")
     {
         AzerothFriendHunt::CancelHuntForOrder(bot, "stop_combat order", false);
+        AzerothFriendEncounterRunner::CancelRunnerForOrder(bot, "stop_combat order", true);
         return AzerothFriendBotController::StopCombat(bot, outMessage);
     }
 
@@ -2822,52 +2831,79 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         return true;
     }
 
-    if (actionType == "dungeon_step")
+    if (actionType == "dungeon_step" || actionType == "dungeon_run")
     {
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, outMessage))
-            return false;
-        if (!bot->GetGroup())
+        std::string const mode = ToLowerDispatcherCopy(
+            ExtractJsonOrRawParam(paramsJson, { "phase", "mode", "command" }));
+        if (actionType == "dungeon_step" &&
+            mode != "start" && mode != "run" && mode != "status" &&
+            mode != "stop" && mode != "cancel" && mode != "audit" &&
+            mode != "list_plans" && mode != "plans")
         {
-            outMessage = "dungeon_step requires bot to be in a group.";
+            std::string strat = ExtractJsonOrRawParam(paramsJson, { "strategy", "mode" });
+            return AzerothFriendEncounterRunner::ApplyDungeonStrategy(ai->GetLiveMaster(), bot, strat, outMessage);
+        }
+
+        if (mode == "status")
+            return AzerothFriendEncounterRunner::GetStatus(ai->GetLiveMaster(), bot, outMessage);
+        if (mode == "stop" || mode == "cancel")
+            return AzerothFriendEncounterRunner::StopRun(ai->GetLiveMaster(), bot, "stopped by owner", outMessage);
+        if (mode == "audit")
+            return AzerothFriendEncounterRunner::AuditReachability(ai->GetLiveMaster(), bot, outMessage);
+        if (mode == "plans" || mode == "list_plans")
+            return AzerothFriendEncounterRunner::ListPlans(ai->GetLiveMaster(), bot, actionType == "dungeon_run", outMessage);
+
+        AzerothFriendEncounterRunner::RunnerStartRequest req;
+        req.planName = ExtractJsonString(paramsJson, "plan");
+        if (!TryExtractJsonUint(paramsJson, "leg", req.legIndex, req.hasLegIndex) ||
+            !TryExtractJsonUint(paramsJson, "step", req.stepIndex, req.hasStepIndex) ||
+            !TryExtractJsonUint(paramsJson, "max_steps", req.maxSteps, req.hasMaxSteps) ||
+            !TryExtractJsonUint(paramsJson, "duration_seconds", req.durationSeconds, req.hasDuration) ||
+            !TryExtractJsonUint(paramsJson, "step_timeout_seconds", req.stepTimeoutSeconds, req.hasStepTimeout))
+        {
+            outMessage = actionType + ": invalid numeric parameter (leg, step, max_steps, duration_seconds, step_timeout_seconds).";
             return false;
         }
-        std::string strat = ExtractJsonString(paramsJson, "strategy");
-        if (strat.empty())
-            strat = "dungeon";
-        std::transform(strat.begin(), strat.end(), strat.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        std::string spec = (strat[0] == '+' || strat[0] == '-') ? strat : ("+" + strat);
-        ai->ChangeStrategy(spec, BotState::BOT_STATE_COMBAT);
-        ai->ChangeStrategy(spec, BotState::BOT_STATE_NON_COMBAT);
-        outMessage = "dungeon_step applied strategy: " + spec;
-        return true;
+
+        if (!paramsJson.empty() &&
+            (paramsJson.find("\"kill_first\"") != std::string::npos ||
+             paramsJson.find("\"never_target\"") != std::string::npos ||
+             paramsJson.find("\"interrupt\"") != std::string::npos ||
+             paramsJson.find("\"dispel\"") != std::string::npos ||
+             paramsJson.find("\"move_out\"") != std::string::npos))
+        {
+            std::string err;
+            if (!AzerothFriendEncounterRunner::ParseEncounterRules(paramsJson, req.encounter, err))
+            {
+                outMessage = actionType + " encounter rules error: " + err;
+                return false;
+            }
+        }
+        return AzerothFriendEncounterRunner::StartRun(ai->GetLiveMaster(), bot, req, outMessage);
+    }
+
+    if (actionType == "encounter_rules")
+    {
+        std::string const mode = ToLowerDispatcherCopy(ExtractJsonOrRawParam(paramsJson, { "mode", "command" }));
+        if (mode == "clear" || mode == "reset" || mode == "off")
+            return AzerothFriendEncounterRunner::ClearEncounterRules(ai->GetLiveMaster(), bot, outMessage);
+        if (mode == "status")
+            return AzerothFriendEncounterRunner::GetStatus(ai->GetLiveMaster(), bot, outMessage);
+
+        AzerothFriendEncounterRunner::EncounterRuleSet rules;
+        std::string err;
+        if (!AzerothFriendEncounterRunner::ParseEncounterRules(paramsJson, rules, err))
+        {
+            outMessage = "encounter_rules error: " + err;
+            return false;
+        }
+        return AzerothFriendEncounterRunner::SetEncounterRules(ai->GetLiveMaster(), bot, rules, outMessage);
     }
 
     if (actionType == "raid_tactic")
     {
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, outMessage))
-            return false;
-        if (!bot->GetGroup())
-        {
-            outMessage = "raid_tactic requires bot to be in a group.";
-            return false;
-        }
-        std::string tactic = ExtractJsonString(paramsJson, "tactic");
-        if (tactic.empty())
-        {
-            outMessage = "raid_tactic requires a tactic name.";
-            return false;
-        }
-        std::transform(tactic.begin(), tactic.end(), tactic.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (tactic == "raid bomb runout" || tactic == "dragon flank" || tactic == "four horsemen rotate")
-        {
-            bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, tactic);
-            outMessage = ok ? ("raid_tactic executed: " + tactic) : ("raid_tactic could not execute: " + tactic);
-            return ok;
-        }
-        std::string spec = (tactic[0] == '+' || tactic[0] == '-') ? tactic : ("+" + tactic);
-        ai->ChangeStrategy(spec, BotState::BOT_STATE_COMBAT);
-        outMessage = "raid_tactic applied strategy: " + spec;
-        return true;
+        std::string const tactic = ExtractJsonOrRawParam(paramsJson, { "tactic", "strategy" });
+        return AzerothFriendEncounterRunner::ExecuteRaidTactic(ai->GetLiveMaster(), bot, tactic, paramsJson, outMessage);
     }
 
     if (actionType == "grind" || actionType == "grind_nearby" || actionType == "hunt_start")
@@ -3303,6 +3339,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             return false;
 
         AzerothFriendHunt::CancelHuntForOrder(bot, "action mode changed", false);
+        AzerothFriendEncounterRunner::CancelRunnerForOrder(bot, "action mode changed", true);
         InterruptBotPlan(botGuid, "owner changed action mode", false);
         CharacterDatabase.DirectPExecute(
             "UPDATE azeroth_friend_bots SET action_mode='%s', control_revision=control_revision+1 "
