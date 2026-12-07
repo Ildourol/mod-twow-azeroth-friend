@@ -638,7 +638,7 @@ void AzerothFriendActionDispatcher::TickActiveActions()
     for (auto it = _activeActions.begin(); it != _activeActions.end();)
     {
         uint32 const botGuid = it->first;
-        BotActiveAction const& active = it->second;
+        BotActiveAction& active = it->second;
 
         if (active.generation != _generation)
         {
@@ -730,6 +730,26 @@ void AzerothFriendActionDispatcher::TickActiveActions()
             continue;
         }
 
+        if ((active.kind == AFStepKind::Move || active.kind == AFStepKind::Wait) &&
+            AzerothFriendAiControl::IsInCombatSupremacy(bot))
+        {
+            std::string const detail = "Step preempted by combat.";
+            CancelAzerothFriendPlanStep(bot, active);
+            if (active.leased)
+                AzerothFriendAiControl::Release(bot, detail);
+            if (!active.claimToken.empty())
+            {
+                WriteTokenGuardedStatus(active.actionId, active.claimToken, "interrupted",
+                                        active.actionType, "interrupted_combat", detail);
+            }
+            RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
+                                 active.totalSteps, active.actionType, active.authority,
+                                 active.controlRevision, "plan_interrupted",
+                                 "interrupted_combat", detail);
+            it = _activeActions.erase(it);
+            continue;
+        }
+
         std::string stepMessage;
         AFQueuedStepResult const res = ObserveAzerothFriendPlanStep(bot, active, stepMessage);
         if (res == AFQueuedStepResult::Succeeded)
@@ -762,6 +782,31 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                                                   fmt::format("{}: {} ({})", active.actionType, msg, failCode));
             it = _activeActions.erase(it);
             continue;
+        }
+
+        if (active.kind == AFStepKind::Move && (now - active.lastProgressCheck) >= 3)
+        {
+            float const movedDist = std::hypot(bot->GetPositionX() - active.lastCheckX,
+                                               bot->GetPositionY() - active.lastCheckY);
+            active.lastProgressCheck = now;
+            if (movedDist >= 1.5f)
+            {
+                active.lastCheckX = bot->GetPositionX();
+                active.lastCheckY = bot->GetPositionY();
+                uint32 const maxTimeout = std::max<uint32>(1, sAzerothFriendConfig->actionStepTimeoutSeconds);
+                uint32 const hardCapSeconds = std::max<uint32>(maxTimeout, std::min<uint32>(maxTimeout * 4, 60));
+                time_t hardCap = active.startTime + static_cast<time_t>(hardCapSeconds);
+                if (active.expiresAt > 0)
+                    hardCap = std::min(hardCap, active.expiresAt);
+                time_t const extendedDeadline = std::min(hardCap, now + static_cast<time_t>(maxTimeout));
+                if (extendedDeadline > active.deadline)
+                    active.deadline = extendedDeadline;
+                if (active.leased && active.deadline > now)
+                {
+                    uint32 const remSeconds = static_cast<uint32>(active.deadline - now) + 2;
+                    AzerothFriendAiControl::Acquire(bot, remSeconds);
+                }
+            }
         }
 
         if (active.kind != AFStepKind::Wait && active.deadline > 0 && now >= active.deadline)

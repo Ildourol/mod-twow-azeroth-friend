@@ -18,9 +18,16 @@ namespace AzerothFriendAiControl
 {
     namespace
     {
+        struct NpcHoldInfo
+        {
+            time_t expires = 0;
+            bool hadStay = false;
+            std::string previousMovement;
+        };
+
         std::unordered_map<uint32, LeaseInfo> _leases;
         std::mutex _mutex;
-        std::unordered_map<uint32, time_t> _npcHolds;
+        std::unordered_map<uint32, NpcHoldInfo> _npcHolds;
         std::mutex _npcHoldMutex;
 
         PlayerbotAI* GetVerifiedAi(Player* bot)
@@ -111,9 +118,10 @@ namespace AzerothFriendAiControl
                 return;
             }
 
-            ai->ResetStrategies(true);
+            // Avoid heavy ResetStrategies(true) (DB reload + full 4-engine teardown) on every lease.
+            // Suspend only non-combat autonomy and movement reactions; Release() restores the snapshot.
             ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-            ai->ChangeStrategy("-follow,-wander,-guard", BotState::BOT_STATE_REACTION);
+            ai->ChangeStrategy("-follow,-wander,-guard,-stay", BotState::BOT_STATE_REACTION);
         }
 
         void ApplyLeaseMode(PlayerbotAI* ai, Player* bot, std::string const& mode)
@@ -195,14 +203,22 @@ namespace AzerothFriendAiControl
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
         time_t const now = time(nullptr);
 
+        bool hasExistingLease = false;
+        LeaseInfo existingLease;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             auto it = _leases.find(botGuid);
-            if (it != _leases.end() && it->second.leased && now < it->second.expires)
+            if (it != _leases.end() && it->second.leased)
             {
-                it->second.expires = now + durationSeconds;
-                it->second.durationSeconds = durationSeconds;
-                return true;
+                if (now < it->second.expires)
+                {
+                    it->second.expires = now + durationSeconds;
+                    it->second.durationSeconds = durationSeconds;
+                    return true;
+                }
+                // Preserve the original pre-lease strategy snapshot if an expired lease was not yet swept.
+                hasExistingLease = true;
+                existingLease = it->second;
             }
         }
 
@@ -222,15 +238,18 @@ namespace AzerothFriendAiControl
             return false;
         }
 
-        LeaseInfo lease;
+        LeaseInfo lease = hasExistingLease ? existingLease : LeaseInfo{};
         lease.leased = true;
         lease.expires = now + durationSeconds;
         lease.durationSeconds = durationSeconds;
-        lease.mode = "hold";
-        lease.nonCombat = CopyStrategies(ai, BotState::BOT_STATE_NON_COMBAT);
-        lease.combat = CopyStrategies(ai, BotState::BOT_STATE_COMBAT);
-        lease.dead = CopyStrategies(ai, BotState::BOT_STATE_DEAD);
-        lease.reaction = CopyStrategies(ai, BotState::BOT_STATE_REACTION);
+        if (!hasExistingLease)
+        {
+            lease.mode = "hold";
+            lease.nonCombat = CopyStrategies(ai, BotState::BOT_STATE_NON_COMBAT);
+            lease.combat = CopyStrategies(ai, BotState::BOT_STATE_COMBAT);
+            lease.dead = CopyStrategies(ai, BotState::BOT_STATE_DEAD);
+            lease.reaction = CopyStrategies(ai, BotState::BOT_STATE_REACTION);
+        }
 
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -650,6 +669,28 @@ namespace AzerothFriendAiControl
                 _leases.erase(botGuid);
             }
         }
+
+        std::vector<uint32> expiredHolds;
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            for (auto const& pair : _npcHolds)
+            {
+                if (now >= pair.second.expires)
+                    expiredHolds.push_back(pair.first);
+            }
+        }
+
+        for (uint32 botGuid : expiredHolds)
+        {
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid));
+            if (bot)
+                ClearNpcHold(bot, "npc hold expired");
+            else
+            {
+                std::lock_guard<std::mutex> lock(_npcHoldMutex);
+                _npcHolds.erase(botGuid);
+            }
+        }
     }
 
     bool AcquireNpcHold(Player* bot, uint32 durationSeconds)
@@ -662,19 +703,52 @@ namespace AzerothFriendAiControl
             return false;
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
-        time_t const expires = time(nullptr) + static_cast<time_t>(effectiveDuration);
-        {
-            std::lock_guard<std::mutex> lock(_npcHoldMutex);
-            _npcHolds[botGuid] = expires;
-        }
+        time_t const now = time(nullptr);
+        time_t const expires = now + static_cast<time_t>(effectiveDuration);
 
 #if HAVE_TORTOISEBOTS
-        if (PlayerbotAI* ai = GetVerifiedAi(bot))
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        NpcHoldInfo hold;
+        hold.expires = expires;
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            auto it = _npcHolds.find(botGuid);
+            if (it != _npcHolds.end() && now < it->second.expires)
+            {
+                it->second.expires = expires;
+            }
+            else
+            {
+                if (ai)
+                {
+                    hold.hadStay = ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) ||
+                                   ai->HasStrategy("stay", BotState::BOT_STATE_REACTION);
+                    if (ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT))
+                        hold.previousMovement = "follow";
+                    else if (ai->HasStrategy("wander", BotState::BOT_STATE_NON_COMBAT))
+                        hold.previousMovement = "wander";
+                    else if (ai->HasStrategy("guard", BotState::BOT_STATE_NON_COMBAT))
+                        hold.previousMovement = "guard";
+                    else if (hold.hadStay)
+                        hold.previousMovement = "stay";
+                    else
+                        hold.previousMovement = ai->GetDefaultMovementStrategy();
+                }
+                _npcHolds[botGuid] = hold;
+            }
+        }
+
+        if (ai)
         {
             ai->SetMovementStrategy("stay");
             SetStayPosition(ai, bot);
             ai->ChangeStrategy("+stay,-follow,-wander,-guard", BotState::BOT_STATE_NON_COMBAT);
             ai->ChangeStrategy("+stay,-follow,-wander,-guard", BotState::BOT_STATE_REACTION);
+        }
+#else
+        {
+            std::lock_guard<std::mutex> lock(_npcHoldMutex);
+            _npcHolds[botGuid].expires = expires;
         }
 #endif
         if (sAzerothFriendConfig->debug)
@@ -692,14 +766,7 @@ namespace AzerothFriendAiControl
         time_t const now = time(nullptr);
         std::lock_guard<std::mutex> lock(_npcHoldMutex);
         auto it = _npcHolds.find(botGuid);
-        if (it == _npcHolds.end())
-            return false;
-        if (now >= it->second)
-        {
-            _npcHolds.erase(it);
-            return false;
-        }
-        return true;
+        return it != _npcHolds.end() && now < it->second.expires;
     }
 
     void ClearNpcHold(Player* bot, std::string const& reason)
@@ -708,23 +775,41 @@ namespace AzerothFriendAiControl
             return;
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        NpcHoldInfo hold;
         bool existed = false;
         {
             std::lock_guard<std::mutex> lock(_npcHoldMutex);
-            existed = (_npcHolds.erase(botGuid) > 0);
+            auto it = _npcHolds.find(botGuid);
+            if (it != _npcHolds.end())
+            {
+                hold = it->second;
+                _npcHolds.erase(it);
+                existed = true;
+            }
         }
         if (!existed)
             return;
 
 #if HAVE_TORTOISEBOTS
-        if (bot->IsInWorld())
+        if (bot->IsInWorld() && !hold.hadStay)
         {
             if (PlayerbotAI* ai = GetVerifiedAi(bot))
             {
                 ai->ChangeStrategy("-stay", BotState::BOT_STATE_NON_COMBAT);
                 ai->ChangeStrategy("-stay", BotState::BOT_STATE_REACTION);
+                ai->ChangeStrategy("-stay", BotState::BOT_STATE_COMBAT);
+                if (!IsLeased(bot))
+                {
+                    std::string const restore = !hold.previousMovement.empty()
+                        ? hold.previousMovement
+                        : ai->GetDefaultMovementStrategy();
+                    if (!restore.empty())
+                        ai->SetMovementStrategy(restore);
+                }
             }
         }
+#else
+        (void)hold;
 #endif
         if (sAzerothFriendConfig->debug)
         {
