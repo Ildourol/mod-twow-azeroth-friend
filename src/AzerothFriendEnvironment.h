@@ -61,6 +61,11 @@ public:
     std::string BuildCapabilitiesJson(Player* bot, uint32 controlRevision) const;
 
 private:
+    struct TickCache;
+    std::string BuildSurroundingsJsonCached(Player* bot, TickCache* cache) const;
+    void PublishLiveStateCached(Player* bot, TickCache* cache);
+    void BroadcastTelemetryCached(Player* bot, Player* targetPlayer, TickCache* cache);
+    std::string BuildLightEnvironmentJsonCached(Player* bot, TickCache* cache);
     void SaveEnvironmentCheckpoint(Player* bot, std::string const& envJson, uint8 hpPct,
                                    uint8 pwrPct, bool inCombat, uint32 targetGuid);
     std::unordered_map<uint32, BotEnvironmentState> _botStates;
