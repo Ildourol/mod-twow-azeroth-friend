@@ -219,6 +219,10 @@ namespace AzerothFriend
         void HandoffAllTrackedBots(std::string const& reason);
         static NativePlanResponse ExecuteRequest(NativeProviderConfigSnapshot const& cfg,
                                                  NativeBotSnapshot const& snap);
+        static NativePlanResponse ExecuteRequest(NativeProviderConfigSnapshot const& cfg,
+                                                 NativeBotSnapshot const& snap,
+                                                 std::atomic<bool> const* stopping,
+                                                 std::atomic<uint64> const* currentGeneration);
         static void CancelAllHttp();
 
         std::atomic<bool> _running{false};
@@ -227,6 +231,7 @@ namespace AzerothFriend
         uint32 _scheduleTimerMs = 0;
         uint32 _postureFallbackTimerMs = 0;
         uint32 _proactiveLeaderTimerMs = 0;
+        uint32 _nextScheduleCursorGuid = 0;
 
         mutable std::mutex _mutex;
         mutable std::recursive_mutex _botStatesMutex;

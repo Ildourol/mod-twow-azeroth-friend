@@ -168,7 +168,7 @@ namespace
 
         for (Creature* c : creatures)
         {
-            if (!c || !c->IsInWorld() || !bot->IsWithinLOSInMap(c))
+            if (!c || !c->IsInWorld())
                 continue;
 
             float const dist = bot->GetDistance(c);
@@ -217,6 +217,9 @@ namespace
             }
 
             if (!isFocus && candidates.size() > 8 && type == "neutral" && c->IsCivilian() && dMaster > 10.0f)
+                continue;
+
+            if (!bot->IsWithinLOSInMap(c))
                 continue;
 
             EntityCandidate candidate;
@@ -377,6 +380,113 @@ namespace
     }
 }
 
+struct AzerothFriendEnvironment::TickCache
+{
+    bool hasCandidates = false;
+    std::vector<EntityCandidate> candidates;
+    bool hasVitals = false;
+    std::string vitalsJson;
+    bool hasSurroundings = false;
+    std::string surroundingsJson;
+    bool hasOwner = false;
+    std::string ownerJson;
+    bool hasSelfContext = false;
+    std::string selfContext;
+    bool hasCapabilities = false;
+    std::string capabilitiesJson;
+
+    std::vector<EntityCandidate> const& GetCandidates(Player* bot, Player* master)
+    {
+        if (!hasCandidates)
+        {
+            candidates = CollectNearbyCandidates(bot, master);
+            hasCandidates = true;
+        }
+        return candidates;
+    }
+};
+
+std::string AzerothFriendEnvironment::BuildSurroundingsJsonCached(Player* bot, TickCache* cache) const
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return "{}";
+
+        if (cache && cache->hasSurroundings)
+            return cache->surroundingsJson;
+
+        Player* master = FindMaster(bot);
+        uint32 const zoneId = bot->GetZoneId();
+        uint32 const areaId = bot->GetAreaId();
+        AreaEntry const* zoneEntry = AreaEntry::GetById(zoneId);
+        AreaEntry const* areaEntry = AreaEntry::GetById(areaId);
+        char const* zp = zoneEntry ? zoneEntry->Name : nullptr;
+        char const* ap = areaEntry ? areaEntry->Name : nullptr;
+        std::string const zoneName = zp ? zp : "";
+        std::string const areaName = ap ? ap : "";
+
+        char const* mapNamePtr = bot->GetMap()->GetMapName();
+        std::string const mapName = mapNamePtr ? mapNamePtr : "";
+        bool const isDead = bot->IsDead();
+        bool const isGhost = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST);
+        bool const isCasting = bot->IsNonMeleeSpellCasted(false);
+        bool const isResting = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING);
+        bool const isOutdoors = (bot->GetMap() && bot->GetMap()->GetTerrain())
+            ? bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
+            : true;
+        uint32 const threatCount = uint32(bot->GetAttackers().size());
+
+        std::vector<EntityCandidate> localCandidates;
+        std::vector<EntityCandidate> const& candidates = cache
+            ? cache->GetCandidates(bot, master)
+            : (localCandidates = CollectNearbyCandidates(bot, master));
+
+        std::ostringstream ss;
+        ss << "{"
+           << "\"map_id\":" << bot->GetMapId() << ","
+           << "\"map_name\":" << DoubleQuote(mapName) << ","
+           << "\"zone_name\":" << DoubleQuote(zoneName) << ","
+           << "\"area_name\":" << DoubleQuote(areaName) << ","
+           << "\"is_outdoors\":" << (isOutdoors ? "true" : "false") << ","
+           << "\"in_inn\":" << (isResting ? "true" : "false") << ","
+           << "\"is_resting\":" << (isResting ? "true" : "false") << ","
+           << "\"is_swimming\":" << (bot->IsInWater() ? "true" : "false") << ","
+           << "\"is_underwater\":" << (bot->IsUnderwater() ? "true" : "false") << ","
+           << "\"is_mounted\":" << (bot->IsMounted() ? "true" : "false") << ","
+           << "\"in_combat\":" << (bot->IsInCombat() ? "true" : "false") << ","
+           << "\"is_dead\":" << (isDead ? "true" : "false") << ","
+           << "\"is_ghost\":" << (isGhost ? "true" : "false") << ","
+           << "\"is_casting\":" << (isCasting ? "true" : "false") << ","
+           << "\"threat_count\":" << threatCount << ","
+           << "\"crowd_count\":" << candidates.size() << ","
+           << "\"nearby\":" << RenderNearbyJson(candidates, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxVisibleEntities : 16) << ",";
+
+        ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
+            bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
+        if (sAFLiveState)
+        {
+            AzerothFriend::BotControlRecord control;
+            if (sAFLiveState->GetBotControl(bot->GetObjectGuid().GetCounter(), control) &&
+                control.enabled && control.masterGuid != 0)
+            {
+                std::string const navJson = AzerothFriendNavHops::BuildPlannerNavJson(
+                    bot->GetObjectGuid().GetCounter(),
+                    control.controlRevision,
+                    bot->GetMapId(),
+                    bot->GetMap()->GetInstanceId());
+                if (!navJson.empty() && navJson != "{}")
+                    ss << ",\"nav\":" << navJson;
+            }
+        }
+        ss << "}";
+        if (cache)
+        {
+            cache->surroundingsJson = ss.str();
+            cache->hasSurroundings = true;
+            return cache->surroundingsJson;
+        }
+        return ss.str();
+}
+
 std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*controlRevision*/) const
 {
     if (!bot || !bot->IsInWorld() || !bot->GetMap())
@@ -480,71 +590,7 @@ std::string AzerothFriendEnvironment::BuildOwnerJson(Player* bot) const
 
 std::string AzerothFriendEnvironment::BuildSurroundingsJson(Player* bot) const
 {
-    if (!bot || !bot->IsInWorld() || !bot->GetMap())
-        return "{}";
-
-    Player* master = FindMaster(bot);
-    uint32 const zoneId = bot->GetZoneId();
-    uint32 const areaId = bot->GetAreaId();
-    AreaEntry const* zoneEntry = AreaEntry::GetById(zoneId);
-    AreaEntry const* areaEntry = AreaEntry::GetById(areaId);
-    char const* zp = zoneEntry ? zoneEntry->Name : nullptr;
-    char const* ap = areaEntry ? areaEntry->Name : nullptr;
-    std::string const zoneName = zp ? zp : "";
-    std::string const areaName = ap ? ap : "";
-
-    char const* mapNamePtr = bot->GetMap()->GetMapName();
-    std::string const mapName = mapNamePtr ? mapNamePtr : "";
-    bool const isDead = bot->IsDead();
-    bool const isGhost = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST);
-    bool const isCasting = bot->IsNonMeleeSpellCasted(false);
-    bool const isResting = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING);
-    bool const isOutdoors = (bot->GetMap() && bot->GetMap()->GetTerrain())
-        ? bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
-        : true;
-    uint32 const threatCount = uint32(bot->GetAttackers().size());
-
-    std::vector<EntityCandidate> candidates = CollectNearbyCandidates(bot, master);
-
-    std::ostringstream ss;
-    ss << "{"
-       << "\"map_id\":" << bot->GetMapId() << ","
-       << "\"map_name\":" << DoubleQuote(mapName) << ","
-       << "\"zone_name\":" << DoubleQuote(zoneName) << ","
-       << "\"area_name\":" << DoubleQuote(areaName) << ","
-       << "\"is_outdoors\":" << (isOutdoors ? "true" : "false") << ","
-       << "\"in_inn\":" << (isResting ? "true" : "false") << ","
-       << "\"is_resting\":" << (isResting ? "true" : "false") << ","
-       << "\"is_swimming\":" << (bot->IsInWater() ? "true" : "false") << ","
-       << "\"is_underwater\":" << (bot->IsUnderwater() ? "true" : "false") << ","
-       << "\"is_mounted\":" << (bot->IsMounted() ? "true" : "false") << ","
-       << "\"in_combat\":" << (bot->IsInCombat() ? "true" : "false") << ","
-       << "\"is_dead\":" << (isDead ? "true" : "false") << ","
-       << "\"is_ghost\":" << (isGhost ? "true" : "false") << ","
-       << "\"is_casting\":" << (isCasting ? "true" : "false") << ","
-       << "\"threat_count\":" << threatCount << ","
-       << "\"crowd_count\":" << candidates.size() << ","
-       << "\"nearby\":" << RenderNearbyJson(candidates, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxVisibleEntities : 16) << ",";
-
-    ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
-        bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
-    if (sAFLiveState)
-    {
-        AzerothFriend::BotControlRecord control;
-        if (sAFLiveState->GetBotControl(bot->GetObjectGuid().GetCounter(), control) &&
-            control.enabled && control.masterGuid != 0)
-        {
-            std::string const navJson = AzerothFriendNavHops::BuildPlannerNavJson(
-                bot->GetObjectGuid().GetCounter(),
-                control.controlRevision,
-                bot->GetMapId(),
-                bot->GetMap()->GetInstanceId());
-            if (!navJson.empty() && navJson != "{}")
-                ss << ",\"nav\":" << navJson;
-        }
-    }
-    ss << "}";
-    return ss.str();
+    return BuildSurroundingsJsonCached(bot, nullptr);
 }
 
 std::string AzerothFriendEnvironment::BuildCapabilitiesJson(Player* bot, uint32 /*controlRevision*/) const
@@ -557,29 +603,84 @@ std::string AzerothFriendEnvironment::BuildCapabilitiesJson(Player* bot, uint32 
     return ss.str();
 }
 
-std::string AzerothFriendEnvironment::BuildLightEnvironmentJson(Player* bot)
+std::string AzerothFriendEnvironment::BuildLightEnvironmentJsonCached(Player* bot, TickCache* cache)
 {
     if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return "{}";
 
+    std::string vitals;
+    if (cache && cache->hasVitals)
+        vitals = cache->vitalsJson;
+    else
+    {
+        vitals = BuildVitalsJson(bot, 0);
+        if (cache)
+        {
+            cache->vitalsJson = vitals;
+            cache->hasVitals = true;
+        }
+    }
+
+    std::string surroundings = BuildSurroundingsJsonCached(bot, cache);
+
     std::vector<std::string> parts = {
-        BuildVitalsJson(bot, 0),
-        BuildSurroundingsJson(bot),
+        std::move(vitals),
+        std::move(surroundings),
     };
 
-    std::string const ownerJson = BuildOwnerJson(bot);
+    std::string ownerJson;
+    if (cache && cache->hasOwner)
+        ownerJson = cache->ownerJson;
+    else
+    {
+        ownerJson = BuildOwnerJson(bot);
+        if (cache)
+        {
+            cache->ownerJson = ownerJson;
+            cache->hasOwner = true;
+        }
+    }
     if (ownerJson != "{}")
         parts.push_back("{\"master\":" + ownerJson + "}");
     else
         parts.push_back("{\"master\":null}");
 
     if (sAzerothFriendConfig && sAzerothFriendConfig->selfContextEnable)
-        parts.push_back(BuildCapabilitiesJson(bot, 0));
+    {
+        if (cache)
+        {
+            if (!cache->hasCapabilities)
+            {
+                if (!cache->hasSelfContext)
+                {
+                    cache->selfContext = AzerothFriendBotController::CollectSelfContext(bot);
+                    cache->hasSelfContext = true;
+                }
+                cache->capabilitiesJson = "{\"self_context\":" + cache->selfContext + "}";
+                cache->hasCapabilities = true;
+            }
+            parts.push_back(cache->capabilitiesJson);
+        }
+        else
+        {
+            parts.push_back(BuildCapabilitiesJson(bot, 0));
+        }
+    }
 
     return JoinJsonObjects(parts);
 }
 
+std::string AzerothFriendEnvironment::BuildLightEnvironmentJson(Player* bot)
+{
+    return BuildLightEnvironmentJsonCached(bot, nullptr);
+}
+
 void AzerothFriendEnvironment::PublishLiveState(Player* bot)
+{
+    PublishLiveStateCached(bot, nullptr);
+}
+
+void AzerothFriendEnvironment::PublishLiveStateCached(Player* bot, TickCache* cache)
 {
     if (!sAFLiveState)
         return;
@@ -603,9 +704,28 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
     bool const haveControl = sAFLiveState->GetBotControl(botGuid, control);
     uint32 const revision = haveControl ? control.controlRevision : 0;
 
-    sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Vitals, BuildVitalsJson(bot, revision));
-    sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Surroundings, BuildSurroundingsJson(bot));
-    sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Owner, BuildOwnerJson(bot));
+    if (cache)
+    {
+        if (!cache->hasVitals)
+        {
+            cache->vitalsJson = BuildVitalsJson(bot, revision);
+            cache->hasVitals = true;
+        }
+        if (!cache->hasOwner)
+        {
+            cache->ownerJson = BuildOwnerJson(bot);
+            cache->hasOwner = true;
+        }
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Vitals, cache->vitalsJson);
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Surroundings, BuildSurroundingsJsonCached(bot, cache));
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Owner, cache->ownerJson);
+    }
+    else
+    {
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Vitals, BuildVitalsJson(bot, revision));
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Surroundings, BuildSurroundingsJson(bot));
+        sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Owner, BuildOwnerJson(bot));
+    }
 
     auto const postureState = (haveControl && sAFPostureSelector)
         ? sAFPostureSelector->GetCurrentDisplayState(botGuid, control.actionMode)
@@ -636,7 +756,25 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
 
     if (fullRefresh || now - state.lastCapabilityPublishTime >= 30)
     {
-        std::string capabilities = BuildCapabilitiesJson(bot, revision);
+        std::string capabilities;
+        if (cache && sAzerothFriendConfig && sAzerothFriendConfig->selfContextEnable)
+        {
+            if (!cache->hasCapabilities)
+            {
+                if (!cache->hasSelfContext)
+                {
+                    cache->selfContext = AzerothFriendBotController::CollectSelfContext(bot);
+                    cache->hasSelfContext = true;
+                }
+                cache->capabilitiesJson = "{\"self_context\":" + cache->selfContext + "}";
+                cache->hasCapabilities = true;
+            }
+            capabilities = cache->capabilitiesJson;
+        }
+        else
+        {
+            capabilities = BuildCapabilitiesJson(bot, revision);
+        }
         if (capabilities != "{}" && !capabilities.empty() && capabilities.back() == '}')
         {
             capabilities.pop_back();
@@ -1013,9 +1151,16 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
     state.lastTelemetryTime = now;
     state.checkpointDirty = true;
 
-    std::string envJson = BuildLightEnvironmentJson(bot);
+    TickCache cache;
+    bool const needRamSnapshot = (sAzerothFriendConfig->storageMode == 1);
+    bool const needCheckpoint = state.checkpointDirty &&
+        (now - state.lastCheckpointTime >= time_t(sAzerothFriendConfig->environmentCheckpointSeconds));
 
-    if (sAzerothFriendConfig->storageMode == 1)
+    std::string envJson;
+    if (needRamSnapshot || needCheckpoint)
+        envJson = BuildLightEnvironmentJsonCached(bot, &cache);
+
+    if (needRamSnapshot)
     {
         AzerothFriend::SnapshotMemory::Instance().StoreSnapshot(
             botGuid, envJson,
@@ -1023,7 +1168,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
             sAzerothFriendConfig->snapshotTtlMinutes);
     }
 
-    PublishLiveState(bot);
+    PublishLiveStateCached(bot, &cache);
 
     auto& stateAfter = _botStates[botGuid];
     if (stateAfter.checkpointDirty &&
@@ -1031,10 +1176,12 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
     {
         stateAfter.lastCheckpointTime = now;
         stateAfter.checkpointDirty = false;
+        if (envJson.empty())
+            envJson = BuildLightEnvironmentJsonCached(bot, &cache);
         SaveEnvironmentCheckpoint(bot, envJson, hpPct, pwrPct, inCombat, targetGuid);
     }
 
-    BroadcastTelemetry(bot);
+    BroadcastTelemetryCached(bot, nullptr, &cache);
 }
 
 void AzerothFriendEnvironment::SaveEnvironmentCheckpoint(Player* bot, std::string const& envJson,
@@ -1094,6 +1241,11 @@ void AzerothFriendEnvironment::SaveEnvironmentCheckpoint(Player* bot, std::strin
 }
 
 void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPlayer)
+{
+    BroadcastTelemetryCached(bot, targetPlayer, nullptr);
+}
+
+void AzerothFriendEnvironment::BroadcastTelemetryCached(Player* bot, Player* targetPlayer, TickCache* cache)
 {
     if (!bot || !bot->IsInWorld() || !bot->GetMap() ||
         !sAzerothFriendConfig || !sAFLiveState || !sAFPostureSelector)
@@ -1163,7 +1315,20 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     bool const isOutdoors = (bot->GetMap() && bot->GetMap()->GetTerrain())
         ? bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
         : true;
-    std::string const selfCtx = AzerothFriendBotController::CollectSelfContext(bot);
+    std::string selfCtx;
+    if (cache)
+    {
+        if (!cache->hasSelfContext)
+        {
+            cache->selfContext = AzerothFriendBotController::CollectSelfContext(bot);
+            cache->hasSelfContext = true;
+        }
+        selfCtx = cache->selfContext;
+    }
+    else
+    {
+        selfCtx = AzerothFriendBotController::CollectSelfContext(bot);
+    }
     std::ostringstream ctxPayload;
     ctxPayload << "Bot: " << botName
                << "|SelfContext: " << selfCtx
@@ -1307,7 +1472,10 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     }
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_PLAYERS", players.str(), targetPlayer);
 
-    std::vector<EntityCandidate> const candidates = CollectNearbyCandidates(bot, master);
+    std::vector<EntityCandidate> localCandidates;
+    std::vector<EntityCandidate> const& candidates = cache
+        ? cache->GetCandidates(bot, master)
+        : (localCandidates = CollectNearbyCandidates(bot, master));
     size_t const shown = std::min<size_t>(candidates.size(), sAzerothFriendConfig->GetThinkingProfile().maxVisibleEntities);
     std::ostringstream envPayload;
     envPayload << "Scan: " << int(sAzerothFriendConfig->scanRadius) << "y | " << candidates.size() << " in range | showing " << shown;

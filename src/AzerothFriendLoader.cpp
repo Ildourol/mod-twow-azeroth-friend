@@ -229,17 +229,16 @@ private:
                         if (rec.botName != liveBotName)
                         {
                             std::string const escBotName = AzerothFriendShared::EscapeSqlString(liveBotName);
-                            if (CharacterDatabase.DirectPExecute(
-                                    "UPDATE azeroth_friend_bots SET bot_name='%s', master_name='%s', "
-                                    "control_revision=control_revision+1 WHERE bot_guid=%u AND master_guid=%u",
-                                    escBotName.c_str(),
-                                    AzerothFriendShared::EscapeSqlString(liveOwnerName).c_str(),
-                                    botGuid, ownerGuid))
-                            {
-                                rec.botName = liveBotName;
-                                ++rec.controlRevision;
-                                sAFLiveState->UpsertBotControl(rec);
-                            }
+                            CharacterDatabase.PExecute(
+                                "UPDATE azeroth_friend_bots SET bot_name='%s', master_name='%s', "
+                                "control_revision=control_revision+1 WHERE bot_guid=%u AND master_guid=%u",
+                                escBotName.c_str(),
+                                AzerothFriendShared::EscapeSqlString(liveOwnerName).c_str(),
+                                botGuid, ownerGuid);
+                            rec.botName = liveBotName;
+                            ++rec.controlRevision;
+                            sAFLiveState->UpsertBotControl(rec);
+                            sAFLiveState->RefreshBotControlAsync();
                         }
                         continue;
                     }

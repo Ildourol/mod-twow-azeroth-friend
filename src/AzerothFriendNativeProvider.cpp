@@ -117,6 +117,7 @@ namespace
     }
 
     constexpr size_t kMaxNativeQueue = 32;
+    constexpr size_t kMaxAdmissionsPerTick = 4;
     constexpr size_t kMaxHostileNpcs = 6;
     constexpr uint32 kMaxWaitSeconds = 300;
     constexpr float kMaxCoordAbs = 64000.0f;
@@ -2023,6 +2024,20 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
     std::unordered_set<uint32> eligibleGuids;
     std::unordered_set<uint32> enrolledGuids;
 
+    struct AdmissionCandidate
+    {
+        BotControlRecord rec;
+        Player* bot = nullptr;
+        Player* owner = nullptr;
+        bool hasPendingOwnerCommand = false;
+        uint64 ownerCommandSeq = 0;
+        std::vector<std::string> recentThoughts;
+        std::vector<std::string> recentOutcomes;
+        std::vector<NativeStepCorrelation> correlatedOutcomes;
+        std::vector<NativeChatMessage> recentChat;
+    };
+    std::vector<AdmissionCandidate> readyCandidates;
+
     std::lock_guard<std::recursive_mutex> botStatesLock(_botStatesMutex);
     for (BotControlRecord const& rec : controlled)
     {
@@ -2080,121 +2095,195 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
                 continue;
         }
 
-        AzerothFriendNavHops::RefreshForBot(bot, owner, rec.controlRevision);
-        uint32 const instanceId = bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0;
+        AdmissionCandidate cand;
+        cand.rec = rec;
+        cand.bot = bot;
+        cand.owner = owner;
+        cand.hasPendingOwnerCommand = state.hasPendingOwnerCommand;
+        cand.ownerCommandSeq = state.ownerCommandSeq;
+        cand.recentThoughts = state.recentThoughts;
+        cand.recentOutcomes = state.recentOutcomes;
+        cand.correlatedOutcomes = state.correlatedOutcomes;
+        cand.recentChat = state.recentChat;
+        readyCandidates.push_back(std::move(cand));
+    }
 
-        NativeBotSnapshot snap;
-        snap.botGuid = rec.botGuid;
-        snap.botName = rec.botName;
-        snap.masterGuid = rec.masterGuid;
-        snap.controlRevision = rec.controlRevision;
-        snap.mapId = bot->GetMapId();
-        snap.instanceId = instanceId;
-        snap.zoneId = bot->GetZoneId();
-        snap.x = bot->GetPositionX();
-        snap.y = bot->GetPositionY();
-        snap.z = bot->GetPositionZ();
-        snap.healthPct = static_cast<uint8>(bot->GetHealthPercent());
-        snap.powerPct = static_cast<uint8>(bot->GetPowerPercent(bot->GetPowerType()));
-        snap.inCombat = bot->IsInCombat();
-        snap.isAlive = bot->IsAlive();
-        snap.autonomyEnabled = rec.autonomyEnabled;
-        snap.hasPendingOwnerCommand = state.hasPendingOwnerCommand;
-        snap.ownerCommandSeq = state.ownerCommandSeq;
-        snap.generation = gen;
-        snap.masterDist = bot->GetDistance(owner);
-        snap.masterInCombat = owner->IsInCombat();
-        Unit* const masterSelected = owner->GetSelectedUnit();
-        if (IsValidHostileUnit(bot, masterSelected))
+    if (!readyCandidates.empty())
+    {
+        std::vector<size_t> priorityOrder;
+        std::vector<size_t> regularOrder;
+        priorityOrder.reserve(readyCandidates.size());
+        regularOrder.reserve(readyCandidates.size());
+        for (size_t i = 0; i < readyCandidates.size(); ++i)
         {
-            snap.masterHasHostileTarget = true;
-            if (masterSelected->GetObjectGuid().GetHigh() == HIGHGUID_UNIT)
-                snap.masterTargetGuid = masterSelected->GetObjectGuid().GetCounter();
+            if (readyCandidates[i].hasPendingOwnerCommand)
+                priorityOrder.push_back(i);
+            else
+                regularOrder.push_back(i);
         }
-        snap.actionMode = rec.actionMode.empty() ? "travel" : rec.actionMode;
-        PostureDecision const postureState = sAFPostureSelector->GetCurrentDisplayState(rec.botGuid, snap.actionMode);
-        snap.effectiveMode = postureState.effectiveMode;
-        snap.modeReason = postureState.modeReason;
+
+        std::sort(regularOrder.begin(), regularOrder.end(), [&](size_t a, size_t b)
+        {
+            return readyCandidates[a].rec.botGuid < readyCandidates[b].rec.botGuid;
+        });
+
+        size_t startIdx = 0;
+        for (size_t i = 0; i < regularOrder.size(); ++i)
+        {
+            if (readyCandidates[regularOrder[i]].rec.botGuid > _nextScheduleCursorGuid)
+            {
+                startIdx = i;
+                break;
+            }
+        }
+
+        std::vector<size_t> admitOrder;
+        admitOrder.reserve(std::min(kMaxAdmissionsPerTick, readyCandidates.size()));
+        for (size_t idx : priorityOrder)
+        {
+            if (admitOrder.size() >= kMaxAdmissionsPerTick)
+                break;
+            admitOrder.push_back(idx);
+        }
+        uint32 lastRegularGuid = _nextScheduleCursorGuid;
+        for (size_t offset = 0; offset < regularOrder.size() && admitOrder.size() < kMaxAdmissionsPerTick; ++offset)
+        {
+            size_t const idx = regularOrder[(startIdx + offset) % regularOrder.size()];
+            admitOrder.push_back(idx);
+            lastRegularGuid = readyCandidates[idx].rec.botGuid;
+        }
+        if (!regularOrder.empty() && lastRegularGuid != _nextScheduleCursorGuid)
+            _nextScheduleCursorGuid = lastRegularGuid;
+
         auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
-        snap.personality = rec.personality;
-        snap.memorySummary = sAFLiveState->GetMemorySummary(rec.botGuid);
-        snap.recentThoughts = state.recentThoughts;
-        snap.recentOutcomes = state.recentOutcomes;
-        snap.correlatedOutcomes = state.correlatedOutcomes;
-        snap.recentChat = state.recentChat;
-        CollectBoundedNearbyNpcs(bot, owner, profile.maxVisibleEntities, snap.hostileNpcs, snap.nearbyFriendlyNpcs);
-        snap.navJson = AzerothFriendNavHops::BuildPlannerNavJson(
-            rec.botGuid, rec.controlRevision, bot->GetMapId(), instanceId);
-        snap.activeQuestsJson = AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, profile.maxQuests);
-        if (snap.inCombat || snap.masterInCombat || snap.masterHasHostileTarget || snap.effectiveMode == "combat")
-            snap.scenario = "combat";
-        else if (bot->GetMap() && bot->GetMap()->Instanceable())
-            snap.scenario = "dungeon";
-        else if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || !snap.nearbyFriendlyNpcs.empty())
-            snap.scenario = "town";
-        else if (snap.masterDist > 15.0f || snap.effectiveMode == "travel")
-            snap.scenario = "travel";
-        else if (!snap.activeQuestsJson.empty() && snap.activeQuestsJson != "[]")
-            snap.scenario = "questing";
-        else
-            snap.scenario = "idle";
-
+        for (size_t idx : admitOrder)
         {
-            uint32 freeSlots = 0;
-            uint32 grayItems = 0;
-            auto countItem = [&](Item* item)
             {
-                if (!item)
-                {
-                    ++freeSlots;
-                    return;
-                }
-                ItemPrototype const* proto = item->GetProto();
-                if (proto && proto->Quality == ITEM_QUALITY_POOR && proto->SellPrice > 0)
-                    ++grayItems;
-            };
-            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-                countItem(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
-            for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
-            {
-                Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
-                {
-                    for (uint32 s = 0; s < bag->GetBagSize(); ++s)
-                        countItem(bag->GetItemByPos(static_cast<uint8>(s)));
-                }
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (_requests.size() >= kMaxNativeQueue)
+                    break;
             }
-            uint8 lowestDur = 100;
-            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-            {
-                Item* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-                if (!eq)
-                    continue;
-                uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
-                if (maxDur == 0)
-                    continue;
-                uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
-                uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
-                lowestDur = std::min(lowestDur, pct);
-            }
-            snap.freeBagSlots = static_cast<uint16>(std::min<uint32>(freeSlots, 0xFFFFu));
-            snap.grayItemCount = static_cast<uint16>(std::min<uint32>(grayItems, 0xFFFFu));
-            snap.lowestDurabilityPct = lowestDur;
-        }
 
-        bool queued = false;
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            if (_inFlightBots.find(rec.botGuid) == _inFlightBots.end() && _requests.size() < kMaxNativeQueue)
+            AdmissionCandidate const& cand = readyCandidates[idx];
+            BotControlRecord const& rec = cand.rec;
+            Player* bot = cand.bot;
+            Player* owner = cand.owner;
+
+            AzerothFriendNavHops::RefreshForBot(bot, owner, rec.controlRevision);
+            uint32 const instanceId = bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0;
+
+            NativeBotSnapshot snap;
+            snap.botGuid = rec.botGuid;
+            snap.botName = rec.botName;
+            snap.masterGuid = rec.masterGuid;
+            snap.controlRevision = rec.controlRevision;
+            snap.mapId = bot->GetMapId();
+            snap.instanceId = instanceId;
+            snap.zoneId = bot->GetZoneId();
+            snap.x = bot->GetPositionX();
+            snap.y = bot->GetPositionY();
+            snap.z = bot->GetPositionZ();
+            snap.healthPct = static_cast<uint8>(bot->GetHealthPercent());
+            snap.powerPct = static_cast<uint8>(bot->GetPowerPercent(bot->GetPowerType()));
+            snap.inCombat = bot->IsInCombat();
+            snap.isAlive = bot->IsAlive();
+            snap.autonomyEnabled = rec.autonomyEnabled;
+            snap.hasPendingOwnerCommand = cand.hasPendingOwnerCommand;
+            snap.ownerCommandSeq = cand.ownerCommandSeq;
+            snap.generation = gen;
+            snap.masterDist = bot->GetDistance(owner);
+            snap.masterInCombat = owner->IsInCombat();
+            Unit* const masterSelected = owner->GetSelectedUnit();
+            if (IsValidHostileUnit(bot, masterSelected))
             {
-                _inFlightBots[rec.botGuid] = gen;
-                _requests.push_back(NativePlanRequest{cfg, std::move(snap)});
-                ++_diagnostics.requestsScheduled;
-                queued = true;
+                snap.masterHasHostileTarget = true;
+                if (masterSelected->GetObjectGuid().GetHigh() == HIGHGUID_UNIT)
+                    snap.masterTargetGuid = masterSelected->GetObjectGuid().GetCounter();
             }
+            snap.actionMode = rec.actionMode.empty() ? "travel" : rec.actionMode;
+            PostureDecision const postureState = sAFPostureSelector->GetCurrentDisplayState(rec.botGuid, snap.actionMode);
+            snap.effectiveMode = postureState.effectiveMode;
+            snap.modeReason = postureState.modeReason;
+            snap.personality = rec.personality;
+            snap.memorySummary = sAFLiveState->GetMemorySummary(rec.botGuid);
+            snap.recentThoughts = cand.recentThoughts;
+            snap.recentOutcomes = cand.recentOutcomes;
+            snap.correlatedOutcomes = cand.correlatedOutcomes;
+            snap.recentChat = cand.recentChat;
+            CollectBoundedNearbyNpcs(bot, owner, profile.maxVisibleEntities, snap.hostileNpcs, snap.nearbyFriendlyNpcs);
+            snap.navJson = AzerothFriendNavHops::BuildPlannerNavJson(
+                rec.botGuid, rec.controlRevision, bot->GetMapId(), instanceId);
+            snap.activeQuestsJson = AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, profile.maxQuests);
+            if (snap.inCombat || snap.masterInCombat || snap.masterHasHostileTarget || snap.effectiveMode == "combat")
+                snap.scenario = "combat";
+            else if (bot->GetMap() && bot->GetMap()->Instanceable())
+                snap.scenario = "dungeon";
+            else if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || !snap.nearbyFriendlyNpcs.empty())
+                snap.scenario = "town";
+            else if (snap.masterDist > 15.0f || snap.effectiveMode == "travel")
+                snap.scenario = "travel";
+            else if (!snap.activeQuestsJson.empty() && snap.activeQuestsJson != "[]")
+                snap.scenario = "questing";
+            else
+                snap.scenario = "idle";
+
+            {
+                uint32 freeSlots = 0;
+                uint32 grayItems = 0;
+                auto countItem = [&](Item* item)
+                {
+                    if (!item)
+                    {
+                        ++freeSlots;
+                        return;
+                    }
+                    ItemPrototype const* proto = item->GetProto();
+                    if (proto && proto->Quality == ITEM_QUALITY_POOR && proto->SellPrice > 0)
+                        ++grayItems;
+                };
+                for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+                    countItem(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+                for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+                {
+                    Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+                    if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                    {
+                        for (uint32 s = 0; s < bag->GetBagSize(); ++s)
+                            countItem(bag->GetItemByPos(static_cast<uint8>(s)));
+                    }
+                }
+                uint8 lowestDur = 100;
+                for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                {
+                    Item* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+                    if (!eq)
+                        continue;
+                    uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+                    if (maxDur == 0)
+                        continue;
+                    uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
+                    uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
+                    lowestDur = std::min(lowestDur, pct);
+                }
+                snap.freeBagSlots = static_cast<uint16>(std::min<uint32>(freeSlots, 0xFFFFu));
+                snap.grayItemCount = static_cast<uint16>(std::min<uint32>(grayItems, 0xFFFFu));
+                snap.lowestDurabilityPct = lowestDur;
+            }
+
+            bool queued = false;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (_inFlightBots.find(rec.botGuid) == _inFlightBots.end() && _requests.size() < kMaxNativeQueue)
+                {
+                    _inFlightBots[rec.botGuid] = gen;
+                    _requests.push_back(NativePlanRequest{cfg, std::move(snap)});
+                    ++_diagnostics.requestsScheduled;
+                    queued = true;
+                }
+            }
+            if (queued)
+                _cv.notify_one();
         }
-        if (queued)
-            _cv.notify_one();
     }
 
     _diagnostics.eligibleBots = static_cast<uint32>(eligibleGuids.size());
@@ -2695,10 +2784,13 @@ void NativeProviderService::WorkerLoop()
             _requests.pop_front();
         }
 
+        if (_stopping.load(std::memory_order_acquire))
+            break;
+
         NativePlanResponse resp;
         try
         {
-            resp = ExecuteRequest(req.config, req.snapshot);
+            resp = ExecuteRequest(req.config, req.snapshot, &_stopping, &_generation);
         }
         catch (std::exception const& ex)
         {
@@ -2734,6 +2826,14 @@ void NativeProviderService::WorkerLoop()
 NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSnapshot const& cfg,
                                                          NativeBotSnapshot const& snap)
 {
+    return ExecuteRequest(cfg, snap, nullptr, nullptr);
+}
+
+NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSnapshot const& cfg,
+                                                         NativeBotSnapshot const& snap,
+                                                         std::atomic<bool> const* stopping,
+                                                         std::atomic<uint64> const* currentGeneration)
+{
     NativePlanResponse resp;
     resp.botGuid = snap.botGuid;
     resp.controlRevision = snap.controlRevision;
@@ -2741,6 +2841,21 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     resp.generation = snap.generation;
     resp.hasPendingOwnerCommand = snap.hasPendingOwnerCommand;
     resp.ownerCommandSeq = snap.ownerCommandSeq;
+
+    auto shouldAbort = [&]() -> bool
+    {
+        if (stopping && stopping->load(std::memory_order_acquire))
+            return true;
+        if (currentGeneration && currentGeneration->load(std::memory_order_acquire) != snap.generation)
+            return true;
+        return false;
+    };
+
+    if (shouldAbort())
+    {
+        resp.error = "Native provider request aborted due to shutdown or reload.";
+        return resp;
+    }
 
     ParsedUrl parsed;
     if (!ParseProviderUrl(cfg.providerUrl, parsed))
@@ -2776,7 +2891,18 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     }
     try
     {
-    std::string const systemPrompt = SanitizeUtf8(BuildDynamicSystemPrompt(cfg.maxPlanSteps, cfg.thinkingBracket));
+    static thread_local uint32 tls_cachedMaxPlanSteps = 0;
+    static thread_local std::string tls_cachedBracket;
+    static thread_local std::string tls_cachedSystemPrompt;
+    if (tls_cachedSystemPrompt.empty() ||
+        tls_cachedMaxPlanSteps != cfg.maxPlanSteps ||
+        tls_cachedBracket != cfg.thinkingBracket)
+    {
+        tls_cachedMaxPlanSteps = cfg.maxPlanSteps;
+        tls_cachedBracket = cfg.thinkingBracket;
+        tls_cachedSystemPrompt = SanitizeUtf8(BuildDynamicSystemPrompt(cfg.maxPlanSteps, cfg.thinkingBracket));
+    }
+    std::string const& systemPrompt = tls_cachedSystemPrompt;
 
     Json userState = {
         {"bot", SanitizeUtf8(snap.botName)},
@@ -2972,11 +3098,25 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         }
     }
 
+        if (shouldAbort())
+        {
+            resp.error = "Native provider request aborted due to shutdown or reload.";
+            return resp;
+        }
+
+        uint32 const connectTimeoutSec = std::max<uint32>(1, cfg.connectTimeoutSeconds);
+        uint32 const requestTimeoutSec = std::max<uint32>(1, cfg.requestTimeoutSeconds);
+
         httplib::Client client(parsed.base);
         ScopedClient scoped(&client);
-        client.set_connection_timeout(static_cast<time_t>(cfg.connectTimeoutSeconds), 0);
-        client.set_read_timeout(static_cast<time_t>(cfg.requestTimeoutSeconds), 0);
-        client.set_write_timeout(static_cast<time_t>(cfg.requestTimeoutSeconds), 0);
+        if (shouldAbort())
+        {
+            resp.error = "Native provider request aborted due to shutdown or reload.";
+            return resp;
+        }
+        client.set_connection_timeout(static_cast<time_t>(connectTimeoutSec), 0);
+        client.set_read_timeout(static_cast<time_t>(requestTimeoutSec), 0);
+        client.set_write_timeout(static_cast<time_t>(requestTimeoutSec), 0);
         client.set_keep_alive(true);
         if (parsed.isHttps)
         {
@@ -2995,8 +3135,9 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         std::string responseBody;
         bool exceededMaxBytes = false;
         bool deadlineExceeded = false;
+        bool aborted = false;
         auto const deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(std::max<uint32>(1, cfg.requestTimeoutSeconds));
+                              std::chrono::seconds(requestTimeoutSec);
 
         httplib::Request req;
         req.method = "POST";
@@ -3004,6 +3145,11 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         req.headers = std::move(headers);
         req.body = SanitizeUtf8(payload.dump());
         req.response_handler = [&](httplib::Response const& res) -> bool {
+            if (shouldAbort())
+            {
+                aborted = true;
+                return false;
+            }
             if (res.has_header("Content-Length") &&
                 res.get_header_value_u64("Content-Length") > cfg.maxResponseBytes)
             {
@@ -3013,6 +3159,11 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             return true;
         };
         req.content_receiver = [&](char const* data, size_t len, uint64_t, uint64_t) -> bool {
+            if (shouldAbort())
+            {
+                aborted = true;
+                return false;
+            }
             if (std::chrono::steady_clock::now() > deadline)
             {
                 deadlineExceeded = true;
@@ -3027,6 +3178,11 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             return true;
         };
         req.progress = [&](uint64_t, uint64_t) -> bool {
+            if (shouldAbort())
+            {
+                aborted = true;
+                return false;
+            }
             if (std::chrono::steady_clock::now() > deadline)
             {
                 deadlineExceeded = true;
@@ -3036,9 +3192,11 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         };
 
         auto res = client.send(req);
-        if (exceededMaxBytes || deadlineExceeded || !res || res->status < 200 || res->status >= 300)
+        if (aborted || exceededMaxBytes || deadlineExceeded || !res || res->status < 200 || res->status >= 300)
         {
-            if (exceededMaxBytes)
+            if (aborted)
+                resp.error = "Native provider request aborted due to shutdown or reload.";
+            else if (exceededMaxBytes)
                 resp.error = "Provider response exceeded MaxResponseBytes.";
             else if (deadlineExceeded)
                 resp.error = "Provider request exceeded deadline.";
