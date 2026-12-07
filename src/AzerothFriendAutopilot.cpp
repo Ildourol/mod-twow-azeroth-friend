@@ -15,6 +15,7 @@
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendErrands.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLootHistory.h"
 #include "AzerothFriendPlayerbot.h"
 #include "AzerothFriendProgress.h"
 #include "AzerothFriendRoute.h"
@@ -499,11 +500,10 @@ void AutopilotPlayerScript::OnLevelChanged(Player* player, uint8 oldLevel)
     }
 }
 
-void AutopilotPlayerScript::OnLootItem(Player* player, Item* item, uint32 count, ObjectGuid /*lootGuid*/)
+void AutopilotPlayerScript::OnLootItem(Player* player, Item* item, uint32 count, ObjectGuid lootGuid)
 {
-    (void)count;
-    if (!player || !item)
-        return;
+    if (player && item && player->GetSession() && player->GetSession()->IsHeadless())
+        AzerothFriendLootHistory::RecordAcquisition(player->GetObjectGuid(), lootGuid, item->GetEntry(), count);
 }
 
 void AutopilotPlayerScript::OnDelete(ObjectGuid guid, uint32 /*accountId*/)

@@ -12,6 +12,7 @@
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendInspector.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLootHistory.h"
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendPartyOrders.h"
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -3819,6 +3821,57 @@ namespace
         return true;
     }
 
+    bool HandleSurvey(ChatHandler* handler, char* args)
+    {
+        WorldSession* session = nullptr;
+        Player* player = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend survey", session, player))
+            return handler != nullptr;
+        if (!IsModuleEnabled() || !AzerothFriendBotAdapter::IsBotSupportCompiled() ||
+            !AzerothFriendCompat::GetConfigBool("AzerothFriend.BotControl.Enable", false))
+        {
+            handler->SendSysMessage("Azeroth Friend bot integration is disabled.");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string const botName = TakeWord(input);
+        std::string const report = ToLowerAscii(TakeWord(input));
+        std::string const rest = TrimCopy(input);
+        uint32 before = 0;
+        if (botName.empty() || (report != "hazards" && report != "pull" && report != "loot") ||
+            (!rest.empty() && (report != "loot" || !TryParseStrictUint32(rest, before) || !before)))
+        {
+            handler->SendSysMessage("Syntax: .af survey <bot> <hazards|pull|loot [before]>");
+            return true;
+        }
+
+        std::string message;
+        Player* bot = ResolveVerifiedOwnedBot(handler, player, botName, message);
+        if (!bot)
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", message.c_str());
+            return true;
+        }
+        if (report == "loot")
+        {
+            uint32 next = 0;
+            auto const page = AzerothFriendLootHistory::ReadPage(player->GetObjectGuid(), bot->GetObjectGuid(), before, next);
+            if (page.empty())
+                handler->SendSysMessage("No matching recent loot events.");
+            for (std::string const& line : page)
+                handler->SendSysMessage(line.c_str());
+            if (next)
+                handler->PSendSysMessage("Older entries: .af survey %s loot %u", bot->GetName(), next);
+            return true;
+        }
+
+        bool const ok = report == "hazards" ? AzerothFriendBotController::ReportHazards(bot, player, message)
+                                             : AzerothFriendBotController::PreviewPull(bot, player, message);
+        handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", message.c_str());
+        return true;
+    }
+
     bool HandleQuests(ChatHandler* handler, char* args)
     {
         WorldSession* session = nullptr;
@@ -3882,6 +3935,31 @@ namespace
             }
             sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest accept", false);
             ok = AzerothFriendBotController::AcceptQuest(bot, questId, msg, player);
+        }
+        else if (sub == "turnin")
+        {
+            std::string params = rest;
+            uint32 questId = 0;
+            uint32 oneBasedChoice = 0;
+            std::string const idToken = TakeWord(params);
+            std::string const choiceToken = TakeWord(params);
+            if (!TryParseStrictUint32(idToken, questId) || !questId || !TrimCopy(params).empty() ||
+                (!choiceToken.empty() && (!TryParseStrictUint32(choiceToken, oneBasedChoice) || !oneBasedChoice)))
+            {
+                handler->SendSysMessage("Syntax: .af quests <bot> turnin <questId> [reward slot starting at 1]");
+                return true;
+            }
+            if (AzerothFriendBotController::IsBotClaimed(bot))
+            {
+                handler->SendSysMessage("Azeroth Friend [Denied]: Companion is under manual control.");
+                return true;
+            }
+            std::optional<uint32> rewardChoice;
+            if (oneBasedChoice)
+                rewardChoice = oneBasedChoice - 1;
+            sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest turn-in", false);
+            ok = AzerothFriendBotController::TurnInQuest(bot, questId, msg, rewardChoice, player);
+            AzerothFriendShared::SendOrderFeedback(bot, player, ok ? "accepted" : "declined", "turn_in_quest", msg);
         }
         else if (sub == "accept_all" || sub == "all")
         {
@@ -4245,7 +4323,8 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "order",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args]", nullptr, 0, "", 0, &HandleOrder },
         { "cancel",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend cancel <botName|@role> [all|queue|plan|fishing|errands|hunt]", nullptr, 0, "", 0, &HandleCancel },
         { "hunt",        SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", nullptr, 0, "", 0, &HandleHunt },
-        { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all]", nullptr, 0, "", 0, &HandleQuests },
+        { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .af quests <bot> [nearby [radius] | accept <questId> | accept_all | turnin <questId> [reward slot]]", nullptr, 0, "", 0, &HandleQuests },
+        { "survey",      SEC_PLAYER,    false, nullptr, "Syntax: .af survey <bot> <hazards|pull|loot [before]>", nullptr, 0, "", 0, &HandleSurvey },
         { "reset",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend reset", nullptr, 0, "", 0, &HandleReset },
         { "noop",        SEC_PLAYER,    false, nullptr, "", nullptr, 0, "", 0, &HandleNoop },
         { "status",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend status", nullptr, 0, "", 0, &HandleStatus },

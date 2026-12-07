@@ -13,6 +13,7 @@
 #include "AzerothFriendExpression.h"
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLootHistory.h"
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendPostureSelector.h"
@@ -49,6 +50,7 @@ public:
     void OnStartup() override
     {
         sAzerothFriendConfig->Load();
+        AzerothFriendLootHistory::SetEnabled(sAzerothFriendConfig->enable);
         Monitor_LoadConfig();
         Buffs_LoadConfig();
         Autopilot_LoadConfig();
@@ -63,6 +65,7 @@ public:
     void OnAfterConfigLoad(bool reload) override
     {
         sAzerothFriendConfig->Load();
+        AzerothFriendLootHistory::SetEnabled(sAzerothFriendConfig->enable);
         Monitor_LoadConfig();
         Buffs_LoadConfig();
         Autopilot_LoadConfig();
@@ -143,6 +146,7 @@ public:
         AzerothFriendProfessions::ClearAll();
         AzerothFriendHunt::ClearAll();
         AzerothFriendNavHops::ClearAll();
+        AzerothFriendLootHistory::SetEnabled(false);
         AzerothFriendBotController::ClearPendingNpcInteractions();
         AzerothFriendBotQueue::ClearAll();
         sAFDispatcher->Shutdown();
@@ -320,5 +324,6 @@ void Addmod_twow_azeroth_friendScripts()
     new AzerothFriendEmoteScript();
     new AzerothFriendEventScript();
     new AzerothFriendMonitorScript();
+    AzerothFriendLootHistory::RegisterObserver();
     AzerothFriend::RegisterAzerothFriendCommand();
 }

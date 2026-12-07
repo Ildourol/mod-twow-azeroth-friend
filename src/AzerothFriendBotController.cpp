@@ -24,6 +24,7 @@
 #include "ObjectAccessor.h"
 #include "Objects/Bag.h"
 #include "Objects/Creature.h"
+#include "Objects/DynamicObject.h"
 #include "Objects/GameObject.h"
 #include "Objects/Item.h"
 #include "ObjectMgr.h"
@@ -35,6 +36,10 @@
 
 #if HAVE_TORTOISEBOTS
 #include "ai/playerbot/LootObjectStack.h"
+#include "ai/playerbot/PullAggroEstimatePolicy.h"
+#include "ai/playerbot/strategy/values/HazardsValue.h"
+#include "CreatureGroups.h"
+#include "Group/CreatureLinkingMgr.h"
 #include "ai/playerbot/PlayerbotAIConfig.h"
 #include "ai/playerbot/strategy/actions/AttackAction.h"
 #include "ai/playerbot/strategy/actions/MovementActions.h"
@@ -74,6 +79,36 @@ namespace AzerothFriendBotController
         std::unordered_map<uint32, bool> s_stuckLateralFlip;
 
 #if HAVE_TORTOISEBOTS
+        struct HostileAreaSurvey
+        {
+            Player* bot;
+            struct Area { float distance; float radius; uint32 spellId; };
+            std::vector<Area> areas;
+            bool truncated = false;
+
+            void Visit(DynamicObjectMapType& objects)
+            {
+                for (auto& reference : objects)
+                {
+                    DynamicObject* object = reference.getSource();
+                    if (!object || !object->IsInWorld() || object->GetType() != DYNAMIC_OBJECT_AREA_SPELL ||
+                        !bot->IsWithinDistInMap(object, 60.0f) || object->GetRadius() <= 0.0f || !object->IsHostileTo(bot))
+                        continue;
+                    SpellEntry const* spell = sSpellMgr.GetSpellEntry(object->GetSpellId());
+                    if (!spell || spell->IsPositiveEffect(object->GetEffIndex()))
+                        continue;
+                    if (areas.size() == 24)
+                    {
+                        truncated = true;
+                        return;
+                    }
+                    areas.push_back({bot->GetDistance(object), object->GetRadius(), object->GetSpellId()});
+                }
+            }
+
+            template<class T> void Visit(GridRefManager<T>&) {}
+        };
+
         class AfStuckAction : public ai::MovementAction
         {
         public:
@@ -265,6 +300,7 @@ namespace AzerothFriendBotController
             ObjectGuid targetGuid;
             NpcInteractionKind kind = NpcInteractionKind::TalkTo;
             uint32 questId = 0;
+            std::optional<uint32> rewardChoice;
             std::string param;
             uint64 expiresAtMs = 0;
             uint64 nextMoveAtMs = 0;
@@ -280,7 +316,8 @@ namespace AzerothFriendBotController
         }
 
         void QueuePendingNpcInteraction(Player* bot, Player* master, ObjectGuid targetGuid,
-                                        NpcInteractionKind kind, uint32 questId = 0, std::string const& param = "")
+                                        NpcInteractionKind kind, uint32 questId = 0, std::string const& param = "",
+                                        std::optional<uint32> rewardChoice = std::nullopt)
         {
             if (!bot || !master || !bot->IsInWorld() || targetGuid.IsEmpty())
                 return;
@@ -294,6 +331,7 @@ namespace AzerothFriendBotController
             entry.targetGuid = targetGuid;
             entry.kind = kind;
             entry.questId = questId;
+            entry.rewardChoice = rewardChoice;
             entry.param = param;
             entry.expiresAtMs = now + static_cast<uint64>(timeoutSec) * 1000ULL;
             entry.nextMoveAtMs = now + 2000ULL;
@@ -2573,14 +2611,15 @@ namespace AzerothFriendBotController
         return true;
     }
 
-    bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage)
+    bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage, std::optional<uint32> rewardChoice,
+                     Player* owner, WorldObject* arrivedAt)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->IsAlive())
         {
             outMessage = "turn_in_quest: bot is unavailable or dead.";
             return false;
         }
-        PlayerbotAI* ai = GetVerifiedAi(bot);
+        PlayerbotAI* ai = GetVerifiedAi(bot, owner);
         if (!ai)
         {
             outMessage = "turn_in_quest: companion ownership could not be verified.";
@@ -2609,21 +2648,30 @@ namespace AzerothFriendBotController
             outMessage = "turn_in_quest: quest is not complete.";
             return false;
         }
-        if (quest->GetRewChoiceItemsCount() > 1)
+        uint32 const choiceCount = quest->GetRewChoiceItemsCount();
+        if (choiceCount > 1 && !rewardChoice)
         {
             outMessage = "turn_in_quest: quest has multiple reward choices; owner must choose reward.";
             return false;
         }
-        uint32 const rewardIndex = 0;
-        bool const eligible = (quest->GetRewChoiceItemsCount() == 1)
-            ? bot->CanRewardQuest(quest, rewardIndex, false)
-            : bot->CanRewardQuest(quest, false);
-        if (!eligible)
+        if (rewardChoice && *rewardChoice >= choiceCount)
+        {
+            outMessage = choiceCount == 0 ? "turn_in_quest: this quest has no selectable rewards."
+                : "turn_in_quest: reward index is outside the available choices.";
+            return false;
+        }
+        uint32 const rewardIndex = rewardChoice.value_or(0);
+        if (choiceCount > 0 && !quest->RewChoiceItemId[rewardIndex])
+        {
+            outMessage = "turn_in_quest: the selected slot has no reward item.";
+            return false;
+        }
+        if (!bot->CanRewardQuest(quest, rewardIndex, false))
         {
             outMessage = "turn_in_quest: bot is not eligible for quest reward.";
             return false;
         }
-        WorldObject* questEnder = FindLocalQuestEnder(bot, questId, INTERACTION_DISTANCE);
+        WorldObject* questEnder = arrivedAt ? arrivedAt : FindLocalQuestEnder(bot, questId, INTERACTION_DISTANCE);
         if (!questEnder)
         {
 #if HAVE_TORTOISEBOTS
@@ -2631,8 +2679,8 @@ namespace AzerothFriendBotController
             {
                 if (MoveToNpcInteractRange(bot, farEnder))
                 {
-                    QueuePendingNpcInteraction(bot, ai->GetLiveMaster(), farEnder->GetObjectGuid(),
-                                               NpcInteractionKind::TurnInQuest, questId);
+                    QueuePendingNpcInteraction(bot, owner ? owner : ai->GetLiveMaster(), farEnder->GetObjectGuid(),
+                                               NpcInteractionKind::TurnInQuest, questId, "", rewardChoice);
                     outMessage = "turn_in_quest: moving to " + std::string(farEnder->GetName()) + ".";
                     return true;
                 }
@@ -2642,8 +2690,13 @@ namespace AzerothFriendBotController
             return false;
         }
 
+        if (!questEnder->HasInvolvedQuest(questId) || !bot->CanInteractWithQuestGiver(questEnder))
+        {
+            outMessage = "turn_in_quest: the quest giver cannot be interacted with.";
+            return false;
+        }
         bot->SetFacingToObject(questEnder);
-        bool const announce = (quest->GetRewChoiceItemsCount() > 0);
+        bool const announce = choiceCount > 0;
         bot->RewardQuest(quest, rewardIndex, questEnder, announce);
 
         bool const observedHandedIn = bot->GetQuestRewardStatus(questId) ||
@@ -4383,6 +4436,178 @@ namespace AzerothFriendBotController
 #endif
     }
 
+    bool ReportHazards(Player* bot, Player* owner, std::string& outMessage)
+    {
+#if HAVE_TORTOISEBOTS
+        PlayerbotAI* ai = GetVerifiedAi(bot, owner);
+        if (ai && bot->IsInWorld() && ai->GetAiObjectContext())
+        {
+            auto* value = ai->GetAiObjectContext()->GetValue<std::list<ai::HazardPosition>>("hazards");
+            if (value)
+            {
+                ai::WorldPosition const origin(bot);
+                std::vector<std::pair<float, float>> nearby;
+                for (auto const& [position, radius] : value->Get())
+                {
+                    if (position.GetMapId() != origin.GetMapId())
+                        continue;
+                    float const distance = origin.distance(position);
+                    if (distance <= 60.0f + radius)
+                        nearby.emplace_back(distance, radius);
+                }
+                std::sort(nearby.begin(), nearby.end());
+                outMessage = fmt::format("{} tracked hazard(s) nearby.", nearby.size());
+                for (size_t i = 0; i < std::min<size_t>(nearby.size(), 5); ++i)
+                {
+                    auto const [distance, radius] = nearby[i];
+                    outMessage += fmt::format(" {:.1f} y away (radius {:.1f} y{}).",
+                        distance, radius, distance <= radius ? ", inside" : "");
+                }
+                HostileAreaSurvey live{bot, {}, false};
+                Cell::VisitGridObjects(bot, live, 60.0f);
+                if (!live.areas.empty())
+                {
+                    std::sort(live.areas.begin(), live.areas.end(), [](auto const& left, auto const& right)
+                    {
+                        return left.distance < right.distance;
+                    });
+                    outMessage += fmt::format(" {}{} hostile ground spell(s).", live.areas.size(), live.truncated ? "+" : "");
+                    for (size_t i = 0; i < std::min<size_t>(live.areas.size(), 3); ++i)
+                    {
+                        auto const& area = live.areas[i];
+                        outMessage += fmt::format(" Spell {}: {:.1f} y away (radius {:.1f} y).", area.spellId, area.distance, area.radius);
+                    }
+                }
+                return true;
+            }
+        }
+#else
+        (void)bot;
+        (void)owner;
+#endif
+        outMessage = "Companion hazard tracking is unavailable.";
+        return false;
+    }
+
+    bool PreviewPull(Player* bot, Player* owner, std::string& outMessage)
+    {
+#if HAVE_TORTOISEBOTS
+        if (!owner || !GetVerifiedAi(bot, owner) || !bot->IsInWorld() || !bot->IsAlive())
+        {
+            outMessage = "Pull preview requires a living owned companion in the world.";
+            return false;
+        }
+
+        Unit* selected = owner->GetSelectedUnit();
+        Creature* target = selected ? selected->ToCreature() : nullptr;
+        if (!target || !target->IsAlive() || target->IsInCombat() || !bot->IsInMap(target) ||
+            !bot->IsValidAttackTarget(target) || !target->IsHostileTo(bot) || bot->GetDistance(target) > 80.0f)
+        {
+            outMessage = "Select a living hostile creature within 80 yards of the companion and out of combat.";
+            return false;
+        }
+
+        constexpr float scanRadius = 45.0f;
+        constexpr size_t maxOtherCreatures = 47;
+        std::list<Creature*> others;
+        bool truncated = false;
+        auto check = [&](Creature* creature)
+        {
+            if (!creature || creature == target || !creature->IsAlive() || !creature->IsInWorld() ||
+                creature->IsInCombat() || !creature->IsHostileTo(bot) || !bot->IsValidAttackTarget(creature) ||
+                !target->IsWithinDistInMap(creature, scanRadius))
+                return false;
+            if (others.size() >= maxOtherCreatures)
+            {
+                truncated = true;
+                return false;
+            }
+            return true;
+        };
+        MaNGOS::CreatureListSearcher<decltype(check)> searcher(others, check);
+        Cell::VisitGridObjects(target, searcher, scanRadius);
+
+        ai::AggroEstimateParams params;
+        ai::AggroPoint const engage = ai::EngagePoint(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+            ai::AggroPoint{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()}, bot->GetDistance(target));
+        params.engageX = engage.x;
+        params.engageY = engage.y;
+        params.engageZ = engage.z;
+        params.lowestPartyLevel = bot->GetLevel();
+        params.aggroRate = sWorld.getConfig(CONFIG_FLOAT_RATE_CREATURE_AGGRO);
+        params.familyAssistYd = sWorld.getConfig(CONFIG_FLOAT_CREATURE_FAMILY_ASSISTANCE_RADIUS);
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot) && member->GetDistance(bot) <= 45.0f)
+                    params.lowestPartyLevel = std::min<uint32>(params.lowestPartyLevel, member->GetLevel());
+
+        others.push_front(target);
+        std::vector<Creature*> const creatures(others.begin(), others.end());
+        std::vector<ai::AggroMob> mobs;
+        mobs.reserve(creatures.size());
+        for (Creature* creature : creatures)
+        {
+            ai::AggroMob mob;
+            mob.x = creature->GetPositionX();
+            mob.y = creature->GetPositionY();
+            mob.z = creature->GetPositionZ();
+            mob.level = creature->GetLevel();
+            mob.detectionYd = creature->GetDetectionRange();
+            mob.faction = creature->GetFactionTemplateId();
+            mob.noAggro = creature->HasExtraFlag(CREATURE_FLAG_EXTRA_NO_AGGRO);
+            mob.noAssist = creature->HasExtraFlag(CREATURE_FLAG_EXTRA_NO_ASSIST);
+            mob.normalRank = !creature->IsElite();
+            if (CreatureGroup* pack = creature->GetCreatureGroup(); pack && pack->HasGroupFlag(OPTION_AGGRO_TOGETHER))
+                mob.groupId = pack->GetOriginalLeaderGuid().GetCounter();
+
+            if (creature != target)
+            {
+                float const reach = ai::AggroRadius(mob, params.lowestPartyLevel, params.aggroRate) + params.spreadYd;
+                if (creature->GetDistanceSqr(engage.x, engage.y, engage.z) <= reach * reach)
+                    mob.partySees = creature->IsWithinLOS(engage.x, engage.y, engage.z + 1.0f, true, 0.0f);
+                if (creature->GetDistance(target) <= params.familyAssistYd)
+                    mob.seen = target->IsWithinLOSInMap(creature);
+            }
+            mobs.push_back(mob);
+        }
+
+        for (size_t slave = 0; slave < creatures.size(); ++slave)
+        {
+            CreatureLinkingInfo const* link = sCreatureLinkingMgr.GetLinkedTriggerInformation(creatures[slave]);
+            if (!link || !(link->linkingFlag & (FLAG_AGGRO_ON_AGGRO | FLAG_TO_AGGRO_ON_AGGRO)))
+                continue;
+            bool addedReverse = false;
+            for (size_t master = 0; master < creatures.size(); ++master)
+            {
+                if (master == slave)
+                    continue;
+                Creature* candidate = creatures[master];
+                bool const matches = link->masterDBGuid ? candidate->GetGUIDLow() == link->masterDBGuid
+                                                       : candidate->GetEntry() == link->masterId;
+                if (!matches || (link->searchRange && creatures[slave]->GetDistance(candidate) > link->searchRange))
+                    continue;
+                if (link->linkingFlag & FLAG_AGGRO_ON_AGGRO)
+                    params.links.push_back({master, slave});
+                if (!addedReverse && (link->linkingFlag & FLAG_TO_AGGRO_ON_AGGRO))
+                {
+                    params.links.push_back({slave, master});
+                    addedReverse = true;
+                }
+            }
+        }
+
+        ai::AggroEstimate const estimate = ai::EstimateAggro(mobs, 0, params);
+        outMessage = fmt::format("{}: approximately {} hostile(s), including {} joiner(s).{} Local estimate at engagement.",
+            target->GetName(), estimate.bodies, estimate.joiners, truncated ? " Scan capped." : "");
+        return true;
+#else
+        (void)bot;
+        (void)owner;
+        outMessage = "TortoiseBots support not compiled.";
+        return false;
+#endif
+    }
+
     bool Pull(Player* bot, Player* master, uint32 targetGuid, uint32 joinDelaySeconds,
               std::string const& mode, bool pullback, std::string& outMessage)
     {
@@ -5691,7 +5916,7 @@ namespace AzerothFriendBotController
                         ok = AcceptNearbyEligibleQuests(bot, master, msg);
                         break;
                     case NpcInteractionKind::TurnInQuest:
-                        ok = TurnInQuest(bot, entry.questId, msg);
+                        ok = TurnInQuest(bot, entry.questId, msg, entry.rewardChoice, master, target);
                         break;
                     case NpcInteractionKind::Sell:
                         ok = AzerothFriendPlayerbotActions::DoAction(bot, "sell", entry.param.empty() ? "*" : entry.param);

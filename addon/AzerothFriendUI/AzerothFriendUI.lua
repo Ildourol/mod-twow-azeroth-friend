@@ -6113,6 +6113,26 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         else
             SendChatMessage(".af hunt " .. huntArg)
         end
+    elseif head and (string.lower(head) == "hazards" or string.lower(head) == "pullpreview" or
+                     string.lower(head) == "lootlog" or string.lower(head) == "turnin") then
+        local verb = string.lower(head)
+        local args = Trim(tail)
+        local bot = BotCache.name
+        if not bot or bot == "" then
+            print("AzerothFriend: Select a companion first.")
+        elseif verb == "turnin" then
+            if args == "" then
+                print("Usage: /af turnin <quest ID> [reward slot starting at 1]")
+            else
+                SendChatMessage(".af quests " .. bot .. " turnin " .. args)
+            end
+        elseif verb == "lootlog" then
+            SendChatMessage(".af survey " .. bot .. " loot" .. (args ~= "" and (" " .. args) or ""))
+        elseif args == "" then
+            SendChatMessage(".af survey " .. bot .. (verb == "hazards" and " hazards" or " pull"))
+        else
+            print("Usage: /af " .. verb)
+        end
     elseif cmd == "quests" or string.find(cmd, "^quests%s+") then
         local qArg = Trim(string.gsub(raw, "^[Qq][Uu][Ee][Ss][Tt][Ss]%s*", ""))
         if qArg == "" then qArg = "nearby" end
@@ -6297,7 +6317,8 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         print(COLORS.SUBHEADER .. "/af goal set [text] | /af autonomy on|off | /af autopilot [on|off|auto|status] | /af mode <mode>" .. COLORS.RESET .. " - Goal, autonomy & posture")
         print(COLORS.SUBHEADER .. "/af attack [name] | /af follow [member] | /af interrupt | /af stopcombat | /af stay | /af flee | /af grind [radius]" .. COLORS.RESET .. " - Tactical movement & combat")
         print(COLORS.SUBHEADER .. "/af loot [all] | /af open | /af gear | /af bags | /af diag" .. COLORS.RESET .. " - Loot, items, gear, bags & diagnostics")
-        print(COLORS.SUBHEADER .. "/af talk [NPC] | /af accept [selected|id|title|all] | /af quests [nearby|accept|accept_all] | /af personality [list|preset]" .. COLORS.RESET .. " - NPCs, quests & personality")
+        print(COLORS.SUBHEADER .. "/af talk [NPC] | /af accept [selected|id|title|all] | /af turnin <quest ID> [reward slot]" .. COLORS.RESET .. " - NPCs & quests")
+        print(COLORS.SUBHEADER .. "/af hazards | /af pullpreview | /af lootlog [before]" .. COLORS.RESET .. " - Field reports")
         print(COLORS.SUBHEADER .. "/af co | /af trainer | /af rest | /af cast <spell>" .. COLORS.RESET .. " - Cooldowns, trainer, rest & spells")
         print(COLORS.SUBHEADER .. "/af run <action|@role|help> | /af order <@role> <action>" .. COLORS.RESET .. " - Typed server actions & role orders")
         print(COLORS.SUBHEADER .. "/af cancel [scope] | /af ready [@role]" .. COLORS.RESET .. " - Cancel pending work & party readiness")

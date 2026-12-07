@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "ObjectGuid.h"
 #include "Objects/Player.h"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,11 @@ namespace AzerothFriendBotController
     bool ListNearbyEligibleQuests(Player* bot, Player* master, float radius, std::string& outMessage);
     bool AcceptNearbyEligibleQuests(Player* bot, Player* master, std::string& outMessage);
     bool TurnInQuest(Player* bot, uint32 questId);
-    bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage);
+    bool TurnInQuest(Player* bot, uint32 questId, std::string& outMessage,
+                     std::optional<uint32> rewardChoice = std::nullopt, Player* owner = nullptr,
+                     WorldObject* arrivedAt = nullptr);
+    bool PreviewPull(Player* bot, Player* owner, std::string& outMessage);
+    bool ReportHazards(Player* bot, Player* owner, std::string& outMessage);
     bool Say(Player* bot, std::string const& message, std::string const& channel = "party");
     bool Emote(Player* bot, std::string const& emoteName);
     bool Follow(Player* bot, Player* master = nullptr);

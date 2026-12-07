@@ -32,6 +32,9 @@
 - `/af attack [name]`, `/af interrupt`, `/af stopcombat` — Order the selected companion to engage, interrupt, or disengage. With no name, `attack` uses your in-game target.
 - `/af follow [member]` — Follow you or the named group member. `/af talk [NPC]` approaches and interacts with the selected or named friendly NPC. Use `/af trainer` to learn available skills.
 - `/af accept selected` accepts a single quest from the selected giver. `/af accept <id|title>` asks for a specific quest. Use `/af accept all` to take all eligible offers.
+- `/af turnin <quest ID> [reward slot]` hands in a completed quest. Reward slots start at 1. Quests with several rewards require an explicit slot.
+- `/af hazards` lists native hazards tracked by the selected companion and nearby hostile ground spells. `/af pullpreview` estimates the size of a pull against your selected enemy using nearby creatures and their pack relationships. It does not initiate combat.
+- `/af lootlog [before]` shows recent companion acquisitions and group roll offers and outcomes sent to you. The report gives the cursor for older entries. It keeps recent events in memory until server restart.
 
 Select the companion in the roster before targeting an NPC or enemy. Overview shows the latest server order response, active cast, life state, and combo points. An accepted order was dispatched or started. A deferred NPC order reports arrival, failure, or interruption separately.
 
@@ -44,6 +47,7 @@ Select the companion in the roster before targeting an NPC or enemy. Overview sh
 - `.af run <bot|@role> <action> [args]` — Dispatch validated owner-authorized actions (`follow`, `stay`, `attack`, `talk_to`, `accept_quest`, `turn_in_quest`, `repair_errand`, `sell_junk_preview`, `sell_junk`, `fish_start`, `fish_status`, `fish_cancel`, `gather_start`, `gather_status`, `gather_cancel`, `loot_sweep`, `grind`, `engage`, `cc_mark`, `spread`, `spread_reset`, `class_choice`, `blessing_assign`, `totem_preset`, `dungeon_step`, `raid_tactic`, etc.).
 - `.af hunt <bot> [start|status|cancel]` — Manage bounded hunting sessions.
 - `.af party_ready [@all|@tank|@heal|@dps|@melee|@ranged]` — Check party readiness and block reasons.
+- `.af survey <bot> <hazards|pull|loot [before]>` — Show the selected report. `.af quests <bot> turnin <quest ID> [reward slot]` hands in a completed quest.
 - `.af cancel <bot|@role> [all|queue|plan|fishing|errands|hunt]` — Cancel active module work.
 
 ## Optional Python Bridge (`tools/`)
