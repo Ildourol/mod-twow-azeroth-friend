@@ -37,3 +37,20 @@ Compare module disabled, baseline enabled and integrated enabled on the same hos
 For eligible native time, exclude explicit stay/hold, active rest, cooldown or scripted travel where waiting is expected, and offline/dead/claimed periods. Count module-attributable waiting only when a comparable native activity is eligible and prevented by module state. Compare native update opportunities and actual updates and track action dispatch delay in eligible executor ticks. Use a monotonic clock for lease age, backlog age and subsystem durations. Sample CPU/RSS outside the server process. Use aggregate counters for lease releases/orphans, admission, claims, saturation, denial and step outcomes. Keep debug sink settings equal across comparisons and collect no chat text or credentials.
 
 Run the fast, delayed, unavailable and malformed loopback provider scenarios, durable SQL failure/recovery, crowded scans, buffered commands and native follow/combat/quest/loot/recovery/stay. Exercise controls through logout, death, map change and shutdown. Treat unmeasured gates as not run. Review the external queue after interruption for token-guarded transitions and ordering. Rollback must preserve existing storage and configurations and use an archived previous module build in a controlled environment. No live realm deployment, schema reset, or provider credentials are needed for the static or offline phase.
+
+## Handoff for independent integration review
+
+| Source | Commit | Evidence |
+| --- | --- | --- |
+| `perf/agy1-native-ai` | `dc181febaafb4120f29000f6f2608c1e868d2c2f` | Lease acquisition, NPC holds, combat preemption, movement progress. Five local source contracts passed. |
+| `perf/agy2-infrastructure` | `df92be1419f0efb14b53136376ade5d8ed4199c8` | Admission budget, per-update sensing reuse, transport checks. Five local source contracts passed. |
+| `perf/agy4-sql` | `7fca9501ebfeb21fd333a7555ea4605e0d14bb8d` | External SQL claim predicates. Four static SQL tests passed. |
+| `perf/mission-support` | `67b5641f8c226d1a8b0319872341343071c103a3` | Owner queue budget. Baseline 413 tests and support branch 414 tests passed in the canonical workspace. Structural checks, port lint, immutability and offline loopback probe passed. |
+
+Review these cases before publishing an integrated candidate:
+
+- `AcquireNpcHold` on AGY1's branch refreshes a still-active record but snapshots the current movement for an expired record that still exists. This can record the hold's own `stay` as intentional. Refresh the original record when no restore occurred, or restore the old record before taking a fresh snapshot. Test a timer expiry and reacquisition between sweeps, an explicit `stay`, and lease/hold overlap. Movement deadline extensions currently count any 2D displacement. Test movement away from the destination and preserve a hard deadline.
+- AGY2's abort callbacks run once HTTP reaches a response or content stage. A shutdown between the last check and opening a socket can still wait on a worker that entered DNS or connect. Keep the shutdown bound unverified and test cancellation in those phases. The separate stop/join and synchronous auto-enrollment SQL paths still need review. The admission cap bounds snapshot starts, while eligibility still iterates the controlled roster.
+- AGY4's cleanup arithmetic uses an unsigned `step_index` column. Make `CAST(pending.step_index AS SIGNED) - 1` explicit before relying on predicate order to avoid unsigned underflow on step zero. Check fixture rows for step zero, gaps and malformed rows, then compare `EXPLAIN` and outcomes against the baseline on disposable MariaDB. Index use and short-circuit behavior are optimizer-dependent.
+
+AGY3's launch hit its individual quota. Combined build, runtime integration, sanitizer and benchmark gates are not run. No branch was pushed or deployed. These review notes preserve separate role ownership and leave the final integration to AGY3.
