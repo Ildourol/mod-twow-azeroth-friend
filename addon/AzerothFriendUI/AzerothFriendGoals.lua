@@ -77,8 +77,6 @@ local function send(command)
     if kind == "inspect" then
         if state.bot and state.bot ~= "" then
             SendChatMessage(".azerothfriend inspect " .. state.bot, "SAY")
-        else
-            SendChatMessage(".azerothfriend bots", "SAY")
         end
         return
     end
@@ -95,7 +93,7 @@ local function send(command)
             rest = "clear"
         end
     end
-    if state.bot and state.bot ~= "" and (kind == "goal" or kind == "memory" or kind == "autonomy" or kind == "autopilot" or kind == "bot" or kind == "mode" or kind == "suggest" or kind == "run") then
+    if state.bot and state.bot ~= "" and (kind == "goal" or kind == "memory" or kind == "autonomy" or kind == "autopilot" or kind == "bot" or kind == "mode" or kind == "suggest" or kind == "run" or kind == "hunt" or kind == "quests" or (kind == "personality" and string.lower(rest) ~= "list")) then
         local first = AF_Match(rest, "^(%S+)")
         local isRoleSelector = (kind == "run") and first and string.sub(first, 1, 1) == "@"
         if first ~= state.bot and not isRoleSelector then
@@ -181,7 +179,7 @@ local function create()
         end
         button:SetText(control[2])
         button:SetScript("OnClick", control[3])
-        if control[1] ~= "Refresh" then table.insert(goalButtons, button) end
+        table.insert(goalButtons, button)
         if control[1] == "Autonomy" then autonomyButton = button end
     end
 
@@ -257,7 +255,6 @@ function AFHandleSlash(input)
             panel:Hide()
         else
             panel:Show()
-            send("inspect")
         end
         settings().visible = panel:IsShown()
         return true
@@ -267,11 +264,37 @@ function AFHandleSlash(input)
         if AFRequestSuggestions then AFRequestSuggestions(scope) else send("suggest " .. scope) end
         return true
     end
-    if command == "grind" or command == "hunt" or command == "roam" or command == "wander" then
+    if command == "hunt" then
+        local arg = (rest ~= "") and rest or "status"
+        if AF_Match(arg, "^(%d+)$") then
+            send("hunt start 120 " .. arg)
+        else
+            send("hunt " .. arg)
+        end
+        return true
+    end
+    if command == "grind" or command == "roam" or command == "wander" then
+        local lowerRest = string.lower(rest)
+        if lowerRest == "status" or lowerRest == "cancel" then
+            send("hunt " .. lowerRest)
+            return true
+        end
         local radius = tonumber(AF_Match(rest, "(%d+)")) or 60
         if radius < 10 then radius = 10 end
         if radius > 100 then radius = 100 end
         send('action grind_nearby {"radius":' .. radius .. "}")
+        return true
+    end
+    if command == "quests" then
+        send("quests " .. ((rest ~= "") and rest or "nearby"))
+        return true
+    end
+    if command == "personality" then
+        send("personality " .. ((rest ~= "") and rest or "list"))
+        return true
+    end
+    if command == "autopilot" and rest ~= "" then
+        send("autopilot " .. rest)
         return true
     end
     if command == "cast" then

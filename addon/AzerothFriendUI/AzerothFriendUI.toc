@@ -11,3 +11,4 @@ AzerothFriendFavorites.lua
 AzerothFriendUI.xml
 AzerothFriendGoals.lua
 AzerothFriendInspector.lua
+AzerothFriendClassGrids.lua

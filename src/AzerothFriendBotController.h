@@ -36,6 +36,7 @@ namespace AzerothFriendBotController
     bool Say(Player* bot, std::string const& message, std::string const& channel = "party");
     bool Emote(Player* bot, std::string const& emoteName);
     bool Follow(Player* bot, Player* master = nullptr);
+    bool FollowTarget(Player* bot, Player* master, std::string const& targetName, std::string& outMessage);
     bool Stop(Player* bot);
     bool Come(Player* bot, Player* master, std::string& outMessage);
     bool Guard(Player* bot, std::string& outMessage);
@@ -52,7 +53,13 @@ namespace AzerothFriendBotController
     bool Engage(Player* bot, Player* master, std::string& outMessage);
     bool ControlledSpread(Player* bot, Player* master, float distanceYards, bool hasDistance,
                           std::string const& mode, std::string& outMessage);
+    bool Spread(Player* bot, Player* master, float distanceYards, bool hasDistance,
+                std::string const& mode, std::string& outMessage);
     bool ResetSpread(Player* bot, Player* master, std::string& outMessage);
+    bool Disperse(Player* bot, Player* master, float distanceYards, bool hasDistance, std::string& outMessage);
+    bool DisperseDisable(Player* bot, Player* master, std::string& outMessage);
+    bool RoamNearby(Player* bot, float radiusYards, bool hasRadius, std::string& outMessage);
+    bool TravelTo(Player* bot, uint32 mapId, float x, float y, float z, float radius, std::string& outMessage);
     bool CrowdControlMark(Player* bot, Player* master, std::string const& mark, std::string& outMessage);
     bool FocusSkull(Player* bot, Player* master, uint32 targetGuid, std::string& outMessage);
     bool ToggleCombatBehavior(Player* bot, std::string const& key, std::string const& mode, std::string& outMessage);
@@ -93,6 +100,12 @@ namespace AzerothFriendBotController
     bool GroupShare(Player* bot, uint32 questId, std::string& outMessage);
     bool OpenObject(Player* bot, uint32 targetGuid, std::string& outMessage);
     bool DisenchantItem(Player* bot, std::string const& itemQuery, std::string& outMessage);
+    bool UseItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage);
+    bool EquipItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage);
+    bool UnequipItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage);
+    bool DisenchantItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage);
+    bool DestroyItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage);
+    bool TradeItemToOwner(Player* bot, Player* master, std::string const& itemQuery, uint32 count, std::string& outMessage);
     bool AhSell(Player* bot, std::string const& itemQuery, std::string const& priceStr, std::string& outMessage);
     bool AhBuy(Player* bot, std::string const& itemQuery, std::string const& priceStr, std::string& outMessage);
 

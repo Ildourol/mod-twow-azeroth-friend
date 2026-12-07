@@ -79,6 +79,11 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "set_action_mode": ("strategy", "mode", "Set companion action mode (combat, travel, idle, social, automatic).", False),
     "pet_summon": ("strategy", "pet", "Select active pet (imp, voidwalker, succubus, felhunter, felguard).", False),
     "soulstone": ("strategy", "target", "Use soulstone on target (master, self, tank, healer).", False),
+    "class_choice": ("strategy", "kind,value", "Set class choice (aura, aspect, curse, poison_mh, poison_oh, sting, pet) to value or auto.", False),
+    "blessing_assign": ("strategy", "class_or_player,blessing", "Assign Paladin blessing order for a class or party member (or auto).", False),
+    "totem_preset": ("strategy", "slot_or_mode,value", "Configure Shaman totem slot (earth, fire, water, air, mode, drop) in party.", False),
+    "dungeon_step": ("strategy", "strategy_or_mode", "Enable or toggle dungeon strategy/boss mode for party/raid.", False),
+    "raid_tactic": ("combat", "tactic", "Enable or execute a raid boss tactic or survival maneuver in party/raid.", False),
 
     # -------------------------------------------------------------- quests / RPG
     "talk_to": ("quest", "guid|name,[kind]", "Walk to an NPC and talk.", False),
@@ -103,6 +108,10 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "loot_all": ("loot", "", "Enable auto loot and loot everything reachable.", False),
     "loot_nearest": ("loot", "[radius]", "Walk to and loot the nearest corpse.", False),
     "gather": ("loot", "", "Gather nearby herbs, veins and resource nodes.", False),
+    "gather_start": ("loot", "[kind],[duration_seconds],[radius]", "Start an owner-authorized bounded gathering and corpse-processing session.", False),
+    "gather_status": ("loot", "", "Report active gathering session status and looted count.", False),
+    "gather_cancel": ("loot", "", "Cancel active gathering session and restore strategies.", False),
+    "loot_sweep": ("loot", "[radius]", "Bounded one-shot corpse and gathering node loot sweep.", False),
     "open_loot": ("loot", "", "Open the current loot window.", False),
     "loot_filter": ("loot", "filter,[item]", "Set loot filter (all, normal, gray, quest, skill) or add/remove item.", False),
 
@@ -116,18 +125,27 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "fish_start": ("economy", "[duration_seconds]", "Start an owner-authorized bounded fishing session with native bobber interaction.", False),
     "fish_status": ("economy", "", "Report active fishing session status, remaining duration, and cast/bobber counts.", False),
     "fish_cancel": ("economy", "", "Cancel active fishing session, restore combat weapon and preexisting strategies.", False),
-    "bank": ("economy", "[action],[item]", "Deposit or withdraw items from the bank.", False),
-    "guild_bank": ("economy", "action,item", "Deposit or withdraw items from guild bank.", False),
-    "mail": ("economy", "", "Check and handle mail.", False),
-    "send_mail": ("economy", "item|money", "Send one item or money to the master through a mailbox.", False),
+    "bank": ("economy", "[action],[item],[count]", "Deposit or withdraw items from the bank.", False),
+    "bank_deposit": ("economy", "item,[count]", "Deposit an item into the bank.", False),
+    "bank_withdraw": ("economy", "item,[count]", "Withdraw an item from the bank.", False),
+    "guild_bank": ("economy", "action,item,[count],[tab]", "Deposit or withdraw items from guild bank.", False),
+    "mail": ("economy", "[take]", "Check and handle mail.", False),
+    "mail_check": ("economy", "[take]", "Check mailbox and optionally take mail items/gold.", False),
+    "mail_send": ("economy", "recipient,item|money,[count]", "Send an item or money to a recipient via mailbox.", False),
+    "send_mail": ("economy", "item|money,[recipient],[count]", "Send one item or money to the master through a mailbox.", False),
     "craft": ("economy", "item,[count]", "Set a playerbot crafting request for a known recipe.", False),
-    "equip": ("economy", "item", "Equip an item by name or id.", False),
+    "craft_status": ("economy", "", "Report active crafting session status and remaining count.", False),
+    "craft_cancel": ("economy", "", "Cancel active crafting session.", False),
+    "auction_sell": ("economy", "item,price,[count]", "List an item on the auction house.", False),
+    "equip": ("economy", "[item],[bag],[slot]", "Equip an item by name, id, or bag/slot.", False),
+    "equip_item": ("economy", "[item],[bag],[slot]", "Equip an item from bags by name, id, or bag/slot.", False),
     "unequip": ("economy", "item|slot", "Unequip an item by name or equipment slot.", False),
     "equip_upgrades": ("economy", "", "Auto-equip upgrades found in bags.", False),
     "open_items": ("economy", "", "Open items in inventory that have loot (satchels, boxes).", False),
-    "use_item": ("economy", "item", "Use an item from inventory.", False),
+    "use_item": ("economy", "[item],[bag],[slot]", "Use an item from inventory.", False),
     "use_item_on": ("economy", "item,target", "Use an item on a target (e.g. gem on item).", False),
-    "destroy_item": ("economy", "item", "Destroy an item from inventory.", False),
+    "disenchant_item": ("economy", "[item],[bag],[slot]", "Disenchant an item from bags.", False),
+    "destroy_item": ("economy", "[item],[bag],[slot],[count]", "Destroy an item from inventory.", False),
     "give_gold": ("economy", "gold,[silver],[copper]", "Give gold to the master.", False),
     "outfit": ("economy", "name,action,[item]", "Manage outfits (equip, replace, update, reset, add, remove).", False),
     "maintenance": ("economy", "", "Run full playerbots maintenance.", False),
@@ -166,6 +184,7 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "trade_set_item": ("social", "item,[slot],[count]", "Place an item into the active trade window.", False),
     "trade_clear_item": ("social", "[slot],[item]", "Remove an item from the active trade window.", False),
     "trade_set_gold": ("social", "gold|copper", "Set the gold offered in the active trade window.", False),
+    "trade_item": ("social", "[item],[bag],[slot],[count]", "Trade an item to the owner.", False),
     "trade_link_items": ("social", "[category]", "Link inventory items in chat (consumable, potion, trade_goods, equipment, all).", False),
     "inspect": ("social", "[guid|name|target]", "Inspect target or master.", False),
     "target": ("social", "guid|name", "Set selection target by name or guid.", False),
@@ -194,6 +213,44 @@ CATALOG: Dict[str, Tuple[str, str, str, bool]] = {
     "playerbot_action": ("meta", "action,[param]", "Escape hatch: run ANY native mod-playerbots action (validated server side).", True),
     "playerbot_command": ("meta", "command", "Escape hatch: raw playerbot chat command (separator aware, denylist filtered).", True),
     "wait": ("meta", "seconds", "Pause the plan for N seconds.", False),
+    # -------------------------------------------------------------- retinue_sync
+    "follow_target": ("movement", "[player]", "Follow a specific group member, master, or clear with none.", False),
+    "guard_set": ("movement", "[action]", "Set or reset the guard anchor position (set, reset, or ?).", False),
+    "position_reset": ("movement", "", "Reset the stored guard position anchor.", False),
+    "aoe_fear": ("combat", "[mode]", "Set or toggle AoE fear behavior (on, off, toggle).", False),
+    "focus_heal": ("combat", "[mode]", "Set or toggle focus-heal-targets priority (on, off, toggle).", False),
+    "max_dps": ("combat", "", "Switch bot into maximum DPS combat mode.", False),
+    "combat_range": ("combat", "[yards],[type]", "Set or query combat/spell/heal/follow range.", False),
+    "wait_attack_time": ("combat", "seconds", "Set wait-for-attack delay in seconds (0..99).", False),
+    "pull_rti": ("combat", "", "Pull the configured RTI focus target.", False),
+    "sap": ("combat", "", "Attempt Rogue Sap on CC or current target.", False),
+    "rti": ("combat", "[mark]", "Set or query focus raid target icon (skull, cross, square, moon, triangle, diamond, circle, star, none).", False),
+    "rti_cc": ("combat", "[mark]", "Set or query CC raid target icon (moon, square, diamond, star, none).", False),
+    "attack_rti": ("combat", "", "Attack the configured RTI focus target.", False),
+    "boost_target": ("combat", "[player]", "Assign, clear (none), or query boost spell targets.", False),
+    "buff_target": ("combat", "[player]", "Assign, clear (none), or query assigned buff targets.", False),
+    "revive_target": ("combat", "[player]", "Assign, clear (none), or query assigned revive targets.", False),
+    "save_mana": ("strategy", "[level]", "Set mana conservation threshold (1..10, *, or ?).", False),
+    "pet_stance": ("strategy", "stance", "Set active pet stance (aggressive, defensive, passive).", False),
+    "pet_autocast": ("strategy", "spell", "Toggle autocast on a pet spell.", False),
+    "clean_quest_log": ("quest", "", "Clean grey, failed, or banned quests from the quest log.", False),
+    "buy_back": ("economy", "[item]", "Buy back recently sold items from a nearby vendor.", False),
+    "autogear": ("economy", "", "Alias of equip_upgrades: auto-equip upgrades found in bags.", False),
+    "buff": ("survival", "", "Apply consumable buffs in bags and refresh class buffs.", False),
+    "cure": ("survival", "[mode]", "Cure debuffs on self/party or toggle cure strategy (on, off, toggle, now).", False),
+    "dispel": ("survival", "[mode]", "Dispel debuffs on self/party or toggle cure strategy (on, off, toggle, now).", False),
+    "potions": ("survival", "[mode]", "Set or toggle automatic potion usage reaction strategy (on, off, toggle).", False),
+    "mimic_consumables": ("survival", "[mode]", "Set or toggle consumable mirroring strategy (on, off, toggle).", False),
+    "set_home": ("survival", "", "Bind hearthstone home location at a nearby or selected innkeeper.", False),
+    "self_res": ("survival", "", "Use class or item self-resurrection after death.", False),
+    "corpse_run": ("survival", "", "Run back to corpse or accept resurrection after death.", False),
+    "reset_ai": ("meta", "", "Reset playerbot AI state cleanly.", False),
+    "reset_strats": ("meta", "", "Reset playerbot strategies to spec defaults.", False),
+    "reset_values": ("meta", "", "Reset playerbot runtime values.", False),
+    "reset_travel": ("meta", "", "Reset playerbot travel target.", False),
+    "tell_attackers": ("meta", "", "Report current attackers targeting the bot.", False),
+    "tell_target": ("meta", "", "Report details of the bot's current target.", False),
+    "stats": ("meta", "", "Report bot character and resource stats.", False),
 }
 
 BOT_API_VERSION = 1
@@ -216,8 +273,14 @@ OWNER_COMMAND_ACTIONS = {
     "set_action_mode",
     "buy", "sell", "repair", "repair_errand", "sell_junk_preview", "sell_junk",
     "fish_start", "fish_status", "fish_cancel",
-    "bank", "guild_bank", "mail", "send_mail", "craft",
-    "destroy_item", "give_gold", "outfit",
+    "gather_start", "gather_status", "gather_cancel",
+    "class_choice", "blessing_assign", "totem_preset", "dungeon_step", "raid_tactic",
+    "bank", "bank_deposit", "bank_withdraw", "guild_bank",
+    "mail", "mail_check", "mail_send", "send_mail",
+    "craft", "craft_status", "craft_cancel",
+    "auction_sell",
+    "use_item", "equip_item", "equip", "unequip",
+    "disenchant_item", "destroy_item", "trade_item", "give_gold", "outfit",
     "nearby_quests", "accept_quest", "accept_all_quests", "drop_quest", "trainer_learn", "talents",
     "invite", "leave_group", "give_leader", "lfg", "duel_start", "duel_accept", "duel_decline", "pvp",
     "trade", "trade_start", "trade_accept", "trade_cancel", "trade_set_item", "trade_clear_item",
@@ -261,6 +324,7 @@ ACTION_QUEUE_AUTONOMOUS_ACTIONS = frozenset({
     "goto_hunt",
     "goto_mailbox",
     "quest_do",
+    "loot_sweep",
 })
 ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS = frozenset({
     "rebuff",
@@ -296,12 +360,39 @@ ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS = frozenset({
     "fish_start",
     "fish_status",
     "fish_cancel",
+    "gather_start",
+    "gather_status",
+    "gather_cancel",
+    "class_choice",
+    "blessing_assign",
+    "totem_preset",
+    "dungeon_step",
+    "raid_tactic",
     "repair_errand",
     "sell_junk_preview",
     "sell_junk",
     "nearby_quests",
     "accept_quest",
     "accept_all_quests",
+    "craft",
+    "craft_status",
+    "craft_cancel",
+    "bank",
+    "bank_deposit",
+    "bank_withdraw",
+    "guild_bank",
+    "mail",
+    "mail_check",
+    "mail_send",
+    "send_mail",
+    "auction_sell",
+    "use_item",
+    "equip_item",
+    "equip",
+    "unequip",
+    "disenchant_item",
+    "destroy_item",
+    "trade_item",
 })
 ACTION_QUEUE_ALLOWED_ACTIONS = ACTION_QUEUE_AUTONOMOUS_ACTIONS | ACTION_QUEUE_OWNER_IMMEDIATE_ACTIONS
 
@@ -757,6 +848,69 @@ QUEUED_CATALOG: Dict[str, Dict[str, Any]] = {
         "params_contract": {},
         "outcome_contract": "ok | step_failed",
     },
+    "gather_start": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"kind": "[all|herbalism|mining|skinning|lockpicking|loot]", "duration_seconds": "[uint32[15..300]]", "radius": "[float[10..80]]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | step_failed",
+    },
+    "gather_status": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "gather_cancel": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "loot_sweep": {
+        "mode": "immediate",
+        "allow_autonomous": True,
+        "allow_owner_command": True,
+        "params_contract": {"radius": "[float[5..60]]"},
+        "outcome_contract": "ok | rejected_precondition_combat | step_failed",
+    },
+    "class_choice": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"kind": "aura|aspect|curse|poison_mh|poison_oh|sting|pet", "value": "string"},
+        "outcome_contract": "ok | step_failed",
+    },
+    "blessing_assign": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"target": "string", "blessing": "might|wisdom|kings|salvation|sanctuary|light|auto"},
+        "outcome_contract": "ok | rejected_not_in_group | step_failed",
+    },
+    "totem_preset": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"slot": "earth|fire|water|air|mode|drop", "value": "string"},
+        "outcome_contract": "ok | rejected_not_in_group | step_failed",
+    },
+    "dungeon_step": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"strategy": "string"},
+        "outcome_contract": "ok | rejected_not_in_group | step_failed",
+    },
+    "raid_tactic": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"tactic": "string"},
+        "outcome_contract": "ok | rejected_not_in_group | step_failed",
+    },
     "repair_errand": {
         "mode": "immediate",
         "allow_autonomous": False,
@@ -799,7 +953,141 @@ QUEUED_CATALOG: Dict[str, Dict[str, Any]] = {
         "params_contract": {},
         "outcome_contract": "ok | step_failed",
     },
+    "craft": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "string", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "craft_status": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "craft_cancel": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {},
+        "outcome_contract": "ok | step_failed",
+    },
+    "bank": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"action": "[string]", "item": "[string]", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "bank_deposit": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "string", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "bank_withdraw": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "string", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "guild_bank": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"action": "string", "item": "string", "count": "[uint32>0]", "tab": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "mail": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"take": "[boolean]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "mail_check": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"take": "[boolean]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "mail_send": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"recipient": "string", "item": "[string]", "money": "[string]", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "send_mail": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "money": "[string]", "recipient": "[string]", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "auction_sell": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "string", "price": "string", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "use_item": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "equip_item": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "equip": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "unequip": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "slot": "[string|uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "disenchant_item": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "destroy_item": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
+    "trade_item": {
+        "mode": "immediate",
+        "allow_autonomous": False,
+        "allow_owner_command": True,
+        "params_contract": {"item": "[string]", "bag": "[uint32]", "slot": "[uint32]", "count": "[uint32>0]"},
+        "outcome_contract": "ok | rejected_precondition_combat | rejected_precondition_dead | rejected_precondition_flying | step_failed",
+    },
 }
+
 
 
 def queued_catalog_spec(action_name: str) -> Optional[Dict[str, Any]]:
@@ -918,10 +1206,11 @@ COMMAND_INDEX: Dict[str, List[str]] = {
         "aoe", "auto_cc", "focus_fire", "kite", "pull", "pull_back", "end_pull",
         "engage", "spread", "spread_reset", "cc_mark", "focus_skull",
         "cc", "focus", "threat", "boost", "tank_face", "behind", "mark_rti",
-        "pet_attack", "cast", "cast_on", "spell_exclude", "use_trinket", "racial",
+        "pet_attack", "cast", "cast_on", "spell_exclude", "use_trinket", "racial", "raid_tactic",
     ],
     "strategy": [
         "strategy", "set_action_mode", "pet_summon", "soulstone",
+        "class_choice", "blessing_assign", "totem_preset", "dungeon_step",
     ],
     "quest": [
         "talk_to", "interact", "use_object", "nearby_quests", "accept_quest", "accept_all_quests",
@@ -932,13 +1221,19 @@ COMMAND_INDEX: Dict[str, List[str]] = {
         "rpg_status", "rpg_do_quest",
     ],
     "loot": [
-        "loot", "loot_all", "loot_nearest", "gather", "open_loot", "loot_filter",
+        "loot", "loot_all", "loot_nearest", "gather", "gather_start", "gather_status", "gather_cancel", "loot_sweep",
+        "open_loot", "loot_filter",
     ],
     "economy": [
         "sell", "sell_junk_preview", "sell_junk", "buy", "repair", "repair_errand",
         "fish_start", "fish_status", "fish_cancel",
-        "bank", "guild_bank", "mail", "send_mail", "craft", "equip", "unequip",
-        "equip_upgrades", "open_items", "use_item", "use_item_on", "destroy_item",
+    "gather_start", "gather_status", "gather_cancel",
+    "class_choice", "blessing_assign", "totem_preset", "dungeon_step", "raid_tactic",
+        "bank", "bank_deposit", "bank_withdraw", "guild_bank",
+        "mail", "mail_check", "mail_send", "send_mail",
+        "craft", "craft_status", "craft_cancel", "auction_sell",
+        "equip", "equip_item", "unequip",
+        "equip_upgrades", "open_items", "use_item", "use_item_on", "disenchant_item", "destroy_item",
         "give_gold", "outfit", "maintenance",
     ],
     "survival": [
@@ -949,7 +1244,7 @@ COMMAND_INDEX: Dict[str, List[str]] = {
         "emote", "say", "greet", "invite", "leave_group", "give_leader", "lfg", "ready",
         "duel_start", "duel_accept", "duel_decline", "attack_duel_opponent",
         "trade", "trade_start", "trade_accept", "trade_cancel",
-        "trade_set_item", "trade_clear_item", "trade_set_gold", "trade_link_items",
+        "trade_set_item", "trade_clear_item", "trade_set_gold", "trade_item", "trade_link_items",
         "inspect", "target", "pvp", "roll",
     ],
     "autopilot": [
@@ -1045,7 +1340,6 @@ ALIASES: Dict[str, str] = {
     "disperse_set": "disperse",
 
     # Category-prefixed aliases emitted by LLM (MAF-004)
-    "trade_item": "trade_set_item",
     "trade_put_item": "trade_set_item",
     "trade_add_item": "trade_set_item",
     "trade_remove_item": "trade_clear_item",
@@ -1633,11 +1927,30 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
         else:
             params["all_junk"] = True
 
-    elif name in ("equip", "unequip", "use_item", "destroy_item"):
+    elif name in ("equip", "equip_item", "use_item", "disenchant_item", "destroy_item", "trade_item"):
         item = str(params.get("item", params.get("name", ""))).strip()
-        if not item:
-            return None, f"{name} requires an item"
-        params["item"] = item
+        bag = _as_int(params.get("bag"))
+        slot = _as_int(params.get("slot"))
+        if not item and (bag is None or slot is None):
+            return None, f"{name} requires an item or bag+slot"
+        if item:
+            params["item"] = item
+        if bag is not None:
+            params["bag"] = max(0, bag)
+        if slot is not None:
+            params["slot"] = max(0, slot)
+        if name in ("destroy_item", "trade_item") and params.get("count") is not None:
+            params["count"] = max(1, _as_int(params.get("count")) or 1)
+
+    elif name == "unequip":
+        item = str(params.get("item", params.get("name", ""))).strip()
+        slot_val = params.get("slot")
+        if not item and slot_val is None:
+            return None, "unequip requires an item or slot"
+        if item:
+            params["item"] = item
+        if slot_val is not None:
+            params["slot"] = slot_val
 
     elif name == "use_item_on":
         item = str(params.get("item", "")).strip()
@@ -1664,6 +1977,33 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
             return None, "guild_bank requires an item"
         params["action"] = action
         params["item"] = item
+        if params.get("count") is not None:
+            params["count"] = max(1, _as_int(params.get("count")) or 1)
+        if params.get("tab") is not None:
+            params["tab"] = max(0, _as_int(params.get("tab")) or 0)
+
+    elif name in ("bank_deposit", "bank_withdraw"):
+        item = str(params.get("item", params.get("name", ""))).strip()
+        if not item:
+            return None, f"{name} requires an item"
+        params["item"] = item
+        if params.get("count") is not None:
+            params["count"] = max(1, _as_int(params.get("count")) or 1)
+
+    elif name in ("mail", "mail_check"):
+        if "take" in params:
+            params["take"] = bool(params["take"])
+
+    elif name == "auction_sell":
+        item = str(params.get("item", params.get("name", ""))).strip()
+        price = params.get("price")
+        price_str = str(price).strip() if price is not None and not isinstance(price, bool) else ""
+        if not item or not price_str:
+            return None, "auction_sell requires item and price"
+        params["item"] = item
+        params["price"] = price_str
+        if params.get("count") is not None:
+            params["count"] = max(1, _as_int(params.get("count")) or 1)
 
     elif name == "outfit":
         outfit_name = str(params.get("name", "")).strip()
@@ -1676,16 +2016,23 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
         if item:
             params["item"] = item
 
-    elif name == "send_mail":
+    elif name in ("send_mail", "mail_send"):
+        recipient = str(params.get("recipient", "")).strip()
         item = str(params.get("item", "")).strip()
         money = str(params.get("money", "")).strip()
+        if name == "mail_send" and not recipient:
+            return None, "mail_send requires a recipient"
         if not item and not money:
-            return None, "send_mail requires one item or a money amount"
+            return None, f"{name} requires one item or a money amount"
+        if recipient:
+            params["recipient"] = recipient
         if item:
             params["item"] = item
             params.pop("money", None)
         else:
             params["money"] = money
+        if params.get("count") is not None:
+            params["count"] = max(1, _as_int(params.get("count")) or 1)
 
     elif name == "craft":
         item = str(params.get("item", params.get("id", ""))).strip()
@@ -1706,6 +2053,88 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
             params = {"duration_seconds": dur}
         else:
             params = {}
+
+    elif name == "gather_start":
+        extra = set(params.keys()) - {"kind", "duration_seconds", "radius"}
+        if extra:
+            return None, f"gather_start has unsupported params: {sorted(extra)}"
+        out_p: Dict[str, Any] = {}
+        if "kind" in params and params["kind"] is not None:
+            k = str(params["kind"]).strip().lower()
+            if k not in ("all", "herb", "herbalism", "mine", "mining", "ore", "skin", "skinning", "lock", "lockpicking", "chest", "loot", "corpse", "corpses"):
+                return None, "gather_start kind is invalid"
+            out_p["kind"] = k
+        if "duration_seconds" in params and params["duration_seconds"] is not None:
+            dur = _as_int(params.get("duration_seconds"))
+            if dur is None or dur < 15 or dur > 300:
+                return None, "gather_start duration_seconds must be in 15..300"
+            out_p["duration_seconds"] = dur
+        if "radius" in params and params["radius"] is not None:
+            rad = _as_float(params.get("radius"))
+            if rad is None or rad < 10.0 or rad > 80.0:
+                return None, "gather_start radius must be in 10..80"
+            out_p["radius"] = rad
+        params = out_p
+
+    elif name == "loot_sweep":
+        extra = set(params.keys()) - {"radius"}
+        if extra:
+            return None, f"loot_sweep has unsupported params: {sorted(extra)}"
+        if "radius" in params and params["radius"] is not None:
+            rad = _as_float(params.get("radius"))
+            if rad is None or rad < 5.0 or rad > 60.0:
+                return None, "loot_sweep radius must be in 5..60"
+            params = {"radius": rad}
+        else:
+            params = {}
+
+    elif name == "class_choice":
+        extra = set(params.keys()) - {"kind", "value"}
+        if extra:
+            return None, f"class_choice has unsupported params: {sorted(extra)}"
+        kind = str(params.get("kind", "")).strip().lower()
+        val = str(params.get("value", "")).strip().lower()
+        if kind not in ("aura", "aspect", "curse", "poison_mh", "poison_oh", "sting", "pet") or not val:
+            return None, "class_choice requires valid kind and value"
+        params = {"kind": kind, "value": val}
+
+    elif name == "blessing_assign":
+        extra = set(params.keys()) - {"target", "blessing"}
+        if extra:
+            return None, f"blessing_assign has unsupported params: {sorted(extra)}"
+        tgt = str(params.get("target", "")).strip().lower()
+        bls = str(params.get("blessing", "")).strip().lower()
+        if not tgt or bls not in ("might", "wisdom", "kings", "salvation", "sanctuary", "light", "auto"):
+            return None, "blessing_assign requires target and valid blessing"
+        params = {"target": tgt, "blessing": bls}
+
+    elif name == "totem_preset":
+        extra = set(params.keys()) - {"slot", "value"}
+        if extra:
+            return None, f"totem_preset has unsupported params: {sorted(extra)}"
+        slot = str(params.get("slot", "")).strip().lower()
+        val = str(params.get("value", "")).strip().lower()
+        if slot not in ("earth", "fire", "water", "air", "mode", "drop") or (slot != "drop" and not val):
+            return None, "totem_preset requires valid slot and value"
+        params = {"slot": slot, "value": val}
+
+    elif name == "dungeon_step":
+        extra = set(params.keys()) - {"strategy"}
+        if extra:
+            return None, f"dungeon_step has unsupported params: {sorted(extra)}"
+        strat = str(params.get("strategy", "")).strip().lower()
+        if not strat:
+            return None, "dungeon_step requires strategy"
+        params = {"strategy": strat}
+
+    elif name == "raid_tactic":
+        extra = set(params.keys()) - {"tactic"}
+        if extra:
+            return None, f"raid_tactic has unsupported params: {sorted(extra)}"
+        tactic = str(params.get("tactic", "")).strip().lower()
+        if not tactic:
+            return None, "raid_tactic requires tactic"
+        params = {"tactic": tactic}
 
     elif name == "repair_errand":
         extra = set(params.keys()) - {"budget_copper"}
@@ -1732,9 +2161,10 @@ def validate_step(step: Dict[str, Any], action_queue_enabled: bool = False) -> T
     elif name in (
         "follow", "stay", "stop", "come", "guard", "free", "flee",
         "stop_combat", "end_pull", "engage", "spread_reset", "eat_drink", "food", "drink", "rebuff",
-        "ready", "release", "revive",
+        "ready", "release", "revive", "gather_status", "gather_cancel",
         "mount", "dismount", "duel_accept", "trade_accept", "trade_cancel",
-        "fish_status", "fish_cancel", "sell_junk_preview", "accept_all_quests",
+        "fish_status", "fish_cancel", "craft_status", "craft_cancel",
+        "sell_junk_preview", "accept_all_quests",
     ):
         if action_queue_enabled and params:
             return None, f"{name} does not accept params: {sorted(params)}"
@@ -2143,9 +2573,11 @@ def prompt_catalog_text(authority: str = "autonomous", allow_raw_passthrough: bo
                         action_queue_enabled: bool = False) -> str:
     """Compact, token-friendly catalogue listing organized by semantic domain."""
     lines = []
+    seen = set()
     for domain, action_names in COMMAND_INDEX.items():
         formatted_actions = []
         for name in action_names:
+            seen.add(name)
             if action_queue_enabled and name not in ACTION_QUEUE_ALLOWED_ACTIONS:
                 continue
             if name in ("playerbot_action", "playerbot_command") and (not allow_raw_passthrough or action_queue_enabled):
@@ -2160,6 +2592,22 @@ def prompt_catalog_text(authority: str = "autonomous", allow_raw_passthrough: bo
                 formatted_actions.append(name)
         if formatted_actions:
             lines.append(f"- {domain.upper()}: " + ", ".join(formatted_actions))
+    extra_actions = []
+    for name in sorted(CATALOG):
+        if name in seen:
+            continue
+        if action_queue_enabled and name not in ACTION_QUEUE_ALLOWED_ACTIONS:
+            continue
+        if name in ("playerbot_action", "playerbot_command") and (not allow_raw_passthrough or action_queue_enabled):
+            continue
+        if name in UNSUPPORTED_ACTIONS and not include_unsupported and authority != "gm_manual":
+            continue
+        entry = CATALOG[name]
+        if authority_allows(name, authority):
+            params = entry[1]
+            extra_actions.append(f"{name}({params})" if params else name)
+    if extra_actions:
+        lines.append("- EXTRA: " + ", ".join(extra_actions))
     return "\n".join(lines)
 
 

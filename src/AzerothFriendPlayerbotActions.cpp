@@ -10,6 +10,7 @@
 #include <sstream>
 
 #if HAVE_TORTOISEBOTS
+    #include "Maps/Map.h"
     #include "ai/playerbot/strategy/actions/MovementActions.h"
 #endif
 
@@ -82,6 +83,13 @@ namespace AzerothFriendPlayerbotActions
 
             bool MoveToRange(uint32 mapId, float x, float y, float z, float range)
             {
+                if (bot && bot->GetMap() && bot->GetMapId() == mapId && !bot->IsInWater())
+                {
+                    float const groundZ = bot->GetMap()->GetHeight(x, y, z + 5.0f, true);
+                    if (groundZ > INVALID_HEIGHT)
+                        z = groundZ;
+                }
+
                 if (range > 0.5f)
                     return MoveNear(mapId, x, y, z, range);
 
@@ -113,7 +121,7 @@ namespace AzerothFriendPlayerbotActions
         if (!ai)
             return false;
 
-        ai::Event event("", param);
+        ai::Event event("", param, ai->GetLiveMaster());
         bool result = ai->DoSpecificAction(actionName, event, silent);
         if (!result && sAzerothFriendConfig->debug)
         {
@@ -145,7 +153,7 @@ namespace AzerothFriendPlayerbotActions
         if (!ai)
             return false;
 
-        Player* sender = ai->GetLiveMaster();
+        Player* sender = senderOverride ? senderOverride : ai->GetLiveMaster();
         if (!sender || !sender->GetSession() || sender->GetSession()->IsHeadless() ||
             !sender->GetSession()->HasNetworkTransport())
             return false;
@@ -178,7 +186,12 @@ namespace AzerothFriendPlayerbotActions
             if (IsDeniedCommand(part))
                 return false;
 
-            ai->HandleCommand(CHAT_MSG_WHISPER, part, *sender);
+            std::string dispatchPart = part;
+            std::string const& prefix = sPlayerbotAIConfig.commandPrefix;
+            if (!prefix.empty() && dispatchPart.rfind(prefix, 0) != 0)
+                dispatchPart = prefix + dispatchPart;
+
+            ai->HandleCommand(CHAT_MSG_WHISPER, dispatchPart, *sender);
             dispatched = true;
         }
 
@@ -223,10 +236,8 @@ namespace AzerothFriendPlayerbotActions
         if (probe.empty())
             return false;
 
-        if (probe.rfind("do ", 0) == 0)
-            return IsDeniedAction(probe.substr(3)) || IsDeniedCommand(probe.substr(3));
 #if HAVE_TORTOISEBOTS
-        std::string separator = sPlayerbotAIConfig.commandSeparator;
+        std::string const separator = sPlayerbotAIConfig.commandSeparator;
         if (!separator.empty() && probe.find(separator) != std::string::npos)
         {
             size_t start = 0, end;
@@ -238,7 +249,29 @@ namespace AzerothFriendPlayerbotActions
             }
             return IsDeniedCommand(probe.substr(start));
         }
+        std::string const prefixLower = ToLower(sPlayerbotAIConfig.commandPrefix);
+        if (!prefixLower.empty() && probe.rfind(prefixLower, 0) == 0)
+            probe = Trim(probe.substr(prefixLower.size()));
 #endif
+        if (probe.rfind("bot\t", 0) == 0)
+            probe = Trim(probe.substr(4));
+
+        static char const* const kChatPrefixes[] = { "#w ", "#p ", "#r ", "#a ", "#g " };
+        for (char const* chatPrefix : kChatPrefixes)
+        {
+            if (probe.rfind(chatPrefix, 0) == 0)
+            {
+                probe = Trim(probe.substr(3));
+                break;
+            }
+        }
+        if (probe.empty())
+            return false;
+
+        if (probe.rfind("do ", 0) == 0)
+            return IsDeniedAction(probe.substr(3)) || IsDeniedCommand(probe.substr(3));
+        if (probe.rfind("d ", 0) == 0)
+            return IsDeniedAction(probe.substr(2)) || IsDeniedCommand(probe.substr(2));
 
         if (MatchesList(probe, sAzerothFriendConfig->deniedCommands))
             return true;
@@ -314,17 +347,31 @@ namespace AzerothFriendPlayerbotActions
         if (!bot)
             return false;
 
-        if (DoAction(bot, "follow"))
+#if HAVE_TORTOISEBOTS
+        if (PlayerbotAI* ai = GetVerifiedAi(bot))
+        {
+            ai->SetMovementStrategy("follow");
+            DoAction(bot, "follow");
             return true;
-
-        return ChangeStrategies(bot, "+follow,-stay", false);
+        }
+#endif
+        return false;
     }
 
     bool StopMovement(Player* bot)
     {
         if (!bot)
             return false;
-        return DoAction(bot, "stay") || ChangeStrategies(bot, "+stay,-follow", false);
+
+#if HAVE_TORTOISEBOTS
+        if (PlayerbotAI* ai = GetVerifiedAi(bot))
+        {
+            ai->SetMovementStrategy("stay");
+            DoAction(bot, "stay");
+            return true;
+        }
+#endif
+        return false;
     }
 
     bool ChangeStrategies(Player* bot, std::string const& spec, bool combat)

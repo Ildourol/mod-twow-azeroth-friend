@@ -29,16 +29,19 @@
 #include "QuestDef.h"
 #include "WorldSession.h"
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
     std::atomic<bool> g_autopilotEnable{ false };
     std::atomic<bool> g_autopilotLoaded{ false };
     uint32_t          g_sweepTimer = 0;
+    uint32_t          g_autonomyTimer = 0;
 
     struct EnrolledBotState
     {
@@ -80,38 +83,124 @@ void Autopilot_Update(uint32_t diff)
         return;
 
 #if HAVE_TORTOISEBOTS
+    auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
+    uint32_t const autonomyIntervalMs = std::clamp<uint32_t>(profile.autonomyTickSeconds, 1u, 3600u) * 1000U;
+    g_autonomyTimer += diff;
+    bool const runAutonomyTick = (g_autonomyTimer >= autonomyIntervalMs);
+    if (runAutonomyTick)
+        g_autonomyTimer = 0;
+
     g_sweepTimer += diff;
-    if (g_sweepTimer < 1000)
+    if (g_sweepTimer < 1000 && !runAutonomyTick)
         return;
-    g_sweepTimer = 0;
+    bool const runSweep = (g_sweepTimer >= 1000);
+    if (runSweep)
+        g_sweepTimer = 0;
 
     uint32_t const now = static_cast<uint32_t>(std::time(nullptr));
-    std::lock_guard<std::mutex> lock(g_stateMutex);
-    for (auto it = g_enrolled.begin(); it != g_enrolled.end();)
+    struct EnrolledSnapshot
     {
-        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(it->first));
+        uint64_t guid = 0;
+        bool errandActive = false;
+        uint32_t startedAt = 0;
+        AutopilotErrand errand;
+    };
+    struct PendingErrandTick
+    {
+        uint64_t guid = 0;
+        uint32_t startedAt = 0;
+        AutopilotErrand errand;
+    };
+
+    std::vector<EnrolledSnapshot> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        snapshot.reserve(g_enrolled.size());
+        for (auto const& kv : g_enrolled)
+        {
+            EnrolledSnapshot s;
+            s.guid = kv.first;
+            s.errandActive = kv.second.errand.active;
+            if (runSweep && s.errandActive)
+            {
+                s.startedAt = kv.second.errand.startedAt;
+                s.errand = kv.second.errand;
+            }
+            snapshot.push_back(std::move(s));
+        }
+    }
+
+    std::vector<uint64_t> staleGuids;
+    std::vector<PendingErrandTick> activeErrands;
+    std::vector<uint64_t> autonomyBots;
+    for (EnrolledSnapshot& entry : snapshot)
+    {
+        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(entry.guid));
         PlayerbotAI* ai = bot ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
         std::string denyReason;
         if (!bot || !ai || !AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
         {
-            AzerothFriendStrategy::SetBotEnrolled(it->first, false);
-            it = g_enrolled.erase(it);
+            AzerothFriendStrategy::SetBotEnrolled(entry.guid, false);
+            staleGuids.push_back(entry.guid);
             continue;
         }
 
         if (AzerothFriendBotController::IsBotClaimed(bot))
-        {
-            ++it;
             continue;
-        }
 
-        if (it->second.errand.active)
+        if (runSweep && entry.errandActive)
+            activeErrands.push_back(PendingErrandTick{ entry.guid, entry.startedAt, std::move(entry.errand) });
+        if (runAutonomyTick && !entry.errandActive)
+            autonomyBots.push_back(entry.guid);
+    }
+
+    if (!staleGuids.empty())
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        for (uint64_t const staleGuid : staleGuids)
+            g_enrolled.erase(staleGuid);
+    }
+
+    if (runAutonomyTick && sAzerothFriendConfig->autonomyEnable)
+    {
+        for (uint64_t const rawGuid : autonomyBots)
         {
-            AutopilotErrandUpdate const upd = AzerothFriendErrands::UpdateErrand(bot, ai, it->second.errand, now);
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(rawGuid));
+            PlayerbotAI* ai = bot ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+            if (!bot || !ai)
+                continue;
+            Player* owner = ai->GetLiveMaster();
+            if (!owner || !owner->IsInWorld())
+                continue;
+
+            AzerothFriend::BotControlRecord control;
+            if (!sAFLiveState || !sAFLiveState->GetBotControl(bot->GetObjectGuid().GetCounter(), control))
+                continue;
+            if (!control.enabled || !control.autonomyEnabled ||
+                !AzerothFriend::PostureSelector::IsAutomaticMode(control.actionMode))
+                continue;
+
+            sAFPostureSelector->EvaluateAndApplyWorldTick(bot, owner, control, static_cast<time_t>(now));
+        }
+    }
+
+    for (PendingErrandTick& item : activeErrands)
+    {
+        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(item.guid));
+        PlayerbotAI* ai = bot ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+        if (!bot || !ai)
+            continue;
+
+        AutopilotErrandUpdate const upd = AzerothFriendErrands::UpdateErrand(bot, ai, item.errand, now);
+
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        auto it = g_enrolled.find(item.guid);
+        if (it != g_enrolled.end() && it->second.errand.active && it->second.errand.startedAt == item.startedAt)
+        {
+            it->second.errand = std::move(item.errand);
             if (!upd.note.empty())
                 it->second.doing = upd.note;
         }
-        ++it;
     }
 #else
     (void)diff;
@@ -126,13 +215,19 @@ void Autopilot_SaveAll()
 
 void Autopilot_Off()
 {
-    std::lock_guard<std::mutex> lock(g_stateMutex);
-    for (auto const& kv : g_enrolled)
+    std::vector<uint64_t> enrolledGuids;
     {
-        if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(kv.first)))
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        enrolledGuids.reserve(g_enrolled.size());
+        for (auto const& kv : g_enrolled)
+            enrolledGuids.push_back(kv.first);
+        g_enrolled.clear();
+    }
+    for (uint64_t const raw : enrolledGuids)
+    {
+        if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(raw)))
             AzerothFriendStrategy::AutopilotStrategy_Remove(bot);
     }
-    g_enrolled.clear();
     AzerothFriendStrategy::ClearEnrolledBots();
     g_autopilotLoaded.store(false, std::memory_order_relaxed);
 }
@@ -200,7 +295,7 @@ bool Autopilot_MonitorCommand(Player* gm, std::string const& sub, std::string co
             std::lock_guard<std::mutex> lock(g_stateMutex);
             EnrolledBotState& st = g_enrolled[raw];
             st.guid  = raw;
-            st.name  = bot->GetName();
+            st.name  = bot->GetName() ? bot->GetName() : "";
             st.level = static_cast<uint8_t>(bot->GetLevel());
             st.cls   = static_cast<uint8_t>(bot->GetClass());
             st.zone  = AzerothFriendProgress::ZoneName(bot->GetZoneId());
@@ -361,7 +456,7 @@ void AutopilotPlayerScript::OnCreatureKill(Player* killer, Creature* victim)
         return;
     uint64_t const raw = killer->GetObjectGuid().GetRawValue();
     if (AzerothFriendStrategy::IsBotEnrolled(raw))
-        AzerothFriendProgress::QueueEvent(raw, "kill", victim->GetName());
+        AzerothFriendProgress::QueueEvent(raw, "kill", victim->GetName() ? victim->GetName() : "");
 }
 
 void AutopilotPlayerScript::OnPVPKill(Player* killer, Player* killed)
@@ -370,7 +465,7 @@ void AutopilotPlayerScript::OnPVPKill(Player* killer, Player* killed)
         return;
     uint64_t const raw = killer->GetObjectGuid().GetRawValue();
     if (AzerothFriendStrategy::IsBotEnrolled(raw))
-        AzerothFriendProgress::QueueEvent(raw, "pvp", killed->GetName());
+        AzerothFriendProgress::QueueEvent(raw, "pvp", killed->GetName() ? killed->GetName() : "");
 }
 
 void AutopilotPlayerScript::OnPlayerJustDied(Player* player)

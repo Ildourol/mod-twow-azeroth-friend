@@ -37,7 +37,30 @@ namespace
         uint32_t flags   = 0;
     };
 
-    std::unordered_map<uint32_t, std::vector<Spawn>> g_spawns;
+    constexpr int   kSpatialGridDim  = 256;
+    constexpr float kSpatialGridMin  = -17066.667f;
+    constexpr float kSpatialGridSpan = 34133.334f;
+    constexpr float kSpatialCellSize = kSpatialGridSpan / static_cast<float>(kSpatialGridDim);
+
+    inline std::pair<int, int> SpatialCoords(float x, float y)
+    {
+        int const cx = std::clamp(static_cast<int>((x - kSpatialGridMin) / kSpatialCellSize), 0, kSpatialGridDim - 1);
+        int const cy = std::clamp(static_cast<int>((y - kSpatialGridMin) / kSpatialCellSize), 0, kSpatialGridDim - 1);
+        return { cx, cy };
+    }
+
+    inline uint16_t SpatialCellKey(int cx, int cy)
+    {
+        return static_cast<uint16_t>((cx << 8) | cy);
+    }
+
+    template <typename T>
+    using SpatialBucketMap = std::unordered_map<uint16_t, std::vector<T>>;
+
+    template <typename T>
+    using SpatialGridMap = std::unordered_map<uint32_t, SpatialBucketMap<T>>;
+
+    SpatialGridMap<Spawn> g_spawns;
 
     struct SpawnAt
     {
@@ -173,7 +196,7 @@ namespace
         uint32_t faction = 0;
         uint8_t  minLevel = 0, maxLevel = 0;
     };
-    std::unordered_map<uint32_t, std::vector<Mob>> g_mobs;
+    SpatialGridMap<Mob> g_mobs;
 
     constexpr uint32_t kServiceMask =
         UNIT_NPC_FLAG_REPAIR | UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_TRAINER |
@@ -494,7 +517,9 @@ namespace AzerothFriendWorldIndex
                 if (!t->npc_flags && t->rank == CREATURE_ELITE_NORMAL && t->type != CREATURE_TYPE_CRITTER &&
                     !(t->unit_flags & (UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PLAYER)))
                 {
-                    g_mobs[mapId].push_back(Mob{ x, y, z, entry, t->faction, uint8_t(t->level_min), uint8_t(t->level_max) });
+                    auto const cell = SpatialCoords(x, y);
+                    g_mobs[mapId][SpatialCellKey(cell.first, cell.second)].push_back(
+                        Mob{ x, y, z, entry, t->faction, uint8_t(t->level_min), uint8_t(t->level_max) });
                 }
 
                 const uint32_t flags = t->npc_flags & kServiceMask;
@@ -511,7 +536,8 @@ namespace AzerothFriendWorldIndex
                 s.entry = entry;
                 s.faction = t->faction;
                 s.flags = flags;
-                g_spawns[mapId].push_back(s);
+                auto const cell = SpatialCoords(x, y);
+                g_spawns[mapId][SpatialCellKey(cell.first, cell.second)].push_back(s);
                 ++count;
             } while (res->NextRow());
         }
@@ -528,16 +554,35 @@ namespace AzerothFriendWorldIndex
 
         const Spawn* best = nullptr;
         float bestDist = 0.0f;
-        for (const Spawn& s : it->second)
+        auto const center = SpatialCoords(bot->GetPositionX(), bot->GetPositionY());
+        int const maxRing = std::max({ center.first, kSpatialGridDim - 1 - center.first,
+                                       center.second, kSpatialGridDim - 1 - center.second });
+        for (int ring = 0; ring <= maxRing; ++ring)
         {
-            if (!Serves(bot, s, service))
-                continue;
-            const float d = bot->GetDistance(s.x, s.y, s.z);
-            if (!best || d < bestDist)
+            for (int cx = std::max(0, center.first - ring); cx <= std::min(kSpatialGridDim - 1, center.first + ring); ++cx)
             {
-                best     = &s;
-                bestDist = d;
+                for (int cy = std::max(0, center.second - ring); cy <= std::min(kSpatialGridDim - 1, center.second + ring); ++cy)
+                {
+                    if (std::max(std::abs(cx - center.first), std::abs(cy - center.second)) != ring)
+                        continue;
+                    auto bucketIt = it->second.find(SpatialCellKey(cx, cy));
+                    if (bucketIt == it->second.end())
+                        continue;
+                    for (const Spawn& s : bucketIt->second)
+                    {
+                        if (!Serves(bot, s, service))
+                            continue;
+                        const float d = bot->GetDistance(s.x, s.y, s.z);
+                        if (!best || d < bestDist)
+                        {
+                            best     = &s;
+                            bestDist = d;
+                        }
+                    }
+                }
             }
+            if (best && bestDist <= static_cast<float>(ring) * kSpatialCellSize)
+                break;
         }
         if (!best)
             return false;
@@ -599,16 +644,35 @@ namespace AzerothFriendWorldIndex
 
         const Spawn* best = nullptr;
         float bestDist = 0.0f;
-        for (const Spawn& s : it->second)
+        auto const center = SpatialCoords(bot->GetPositionX(), bot->GetPositionY());
+        int const maxRing = std::max({ center.first, kSpatialGridDim - 1 - center.first,
+                                       center.second, kSpatialGridDim - 1 - center.second });
+        for (int ring = 0; ring <= maxRing; ++ring)
         {
-            if (!Serves(bot, s, AutopilotService::Profession) || TrainerSkill(s.entry) != skillId)
-                continue;
-            const float d = bot->GetDistance(s.x, s.y, s.z);
-            if (!best || d < bestDist)
+            for (int cx = std::max(0, center.first - ring); cx <= std::min(kSpatialGridDim - 1, center.first + ring); ++cx)
             {
-                best     = &s;
-                bestDist = d;
+                for (int cy = std::max(0, center.second - ring); cy <= std::min(kSpatialGridDim - 1, center.second + ring); ++cy)
+                {
+                    if (std::max(std::abs(cx - center.first), std::abs(cy - center.second)) != ring)
+                        continue;
+                    auto bucketIt = it->second.find(SpatialCellKey(cx, cy));
+                    if (bucketIt == it->second.end())
+                        continue;
+                    for (const Spawn& s : bucketIt->second)
+                    {
+                        if (!Serves(bot, s, AutopilotService::Profession) || TrainerSkill(s.entry) != skillId)
+                            continue;
+                        const float d = bot->GetDistance(s.x, s.y, s.z);
+                        if (!best || d < bestDist)
+                        {
+                            best     = &s;
+                            bestDist = d;
+                        }
+                    }
+                }
             }
+            if (best && bestDist <= static_cast<float>(ring) * kSpatialCellSize)
+                break;
         }
         if (!best)
             return false;
@@ -645,15 +709,18 @@ namespace AzerothFriendWorldIndex
 
         const Spawn* best = nullptr;
         float bestDist = 0.0f;
-        for (const Spawn& s : it->second)
+        for (auto const& bucketKv : it->second)
         {
-            if (!Usable(bot, s) || !InZone(zoneId, s.x, s.y))
-                continue;
-            const float d = std::hypot(s.x - cx, s.y - cy);
-            if (!best || d < bestDist)
+            for (const Spawn& s : bucketKv.second)
             {
-                best     = &s;
-                bestDist = d;
+                if (!Usable(bot, s) || !InZone(zoneId, s.x, s.y))
+                    continue;
+                const float d = std::hypot(s.x - cx, s.y - cy);
+                if (!best || d < bestDist)
+                {
+                    best     = &s;
+                    bestDist = d;
+                }
             }
         }
         if (!best)
@@ -901,20 +968,39 @@ namespace AzerothFriendWorldIndex
             return false;
 
         const int32_t level = static_cast<int32_t>(bot->GetLevel());
+        auto const center = SpatialCoords(bot->GetPositionX(), bot->GetPositionY());
+        int const maxRing = std::max({ center.first, kSpatialGridDim - 1 - center.first,
+                                       center.second, kSpatialGridDim - 1 - center.second });
         std::vector<std::pair<float, const Mob*>> fit;
         for (const auto& band : { std::pair<int32_t, int32_t>{ 4, 1 }, std::pair<int32_t, int32_t>{ 8, 2 } })
         {
-            for (const Mob& m : it->second)
+            for (int ring = 0; ring <= maxRing; ++ring)
             {
-                if (m.maxLevel < level - band.first || m.minLevel > level + band.second)
-                    continue;
-                FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(m.faction);
-                if (!theirs || !theirs->IsHostileTo(*mine))
-                    continue;
-                const float d = bot->GetDistance(m.x, m.y, m.z);
-                if (d < 40.0f)
-                    continue;
-                fit.emplace_back(d, &m);
+                for (int cx = std::max(0, center.first - ring); cx <= std::min(kSpatialGridDim - 1, center.first + ring); ++cx)
+                {
+                    for (int cy = std::max(0, center.second - ring); cy <= std::min(kSpatialGridDim - 1, center.second + ring); ++cy)
+                    {
+                        if (std::max(std::abs(cx - center.first), std::abs(cy - center.second)) != ring)
+                            continue;
+                        auto bucketIt = it->second.find(SpatialCellKey(cx, cy));
+                        if (bucketIt == it->second.end())
+                            continue;
+                        for (const Mob& m : bucketIt->second)
+                        {
+                            if (m.maxLevel < level - band.first || m.minLevel > level + band.second)
+                                continue;
+                            FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(m.faction);
+                            if (!theirs || !theirs->IsHostileTo(*mine))
+                                continue;
+                            const float d = bot->GetDistance(m.x, m.y, m.z);
+                            if (d < 40.0f)
+                                continue;
+                            fit.emplace_back(d, &m);
+                        }
+                    }
+                }
+                if (fit.size() >= 400)
+                    break;
             }
             if (!fit.empty())
                 break;
@@ -1099,7 +1185,7 @@ namespace AzerothFriendWorldIndex
 
     std::string QuestsOnOffer(Player* bot, float range)
     {
-        if (!bot)
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || range <= 0.0f)
             return "";
         struct Giver
         {
@@ -1108,45 +1194,55 @@ namespace AzerothFriendWorldIndex
             std::string quests;
             uint32_t    count    = 0;
         };
-        std::vector<Giver> givers;
         FactionTemplateEntry const* mine = OwnFaction(bot);
-        QuestRelationsMap& relations = sObjectMgr.GetCreatureQuestRelationsMap();
         if (!mine)
             return "";
 
-        for (auto it = relations.begin(); it != relations.end();)
+        std::list<Creature*> nearby;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, range);
+        MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(bot, searcher, range);
+
+        std::unordered_map<uint32_t, float> nearestByEntry;
+        for (Creature* c : nearby)
         {
-            const uint32_t entry = it->first;
-            const auto     end   = relations.upper_bound(entry);
-
-            float nearest = range + 1.0f;
-            auto spawns = g_byEntry.find(entry);
-            if (spawns != g_byEntry.end())
-                for (const SpawnAt& s : spawns->second)
-                    if (s.map == bot->GetMapId())
-                        nearest = std::min(nearest, bot->GetDistance(s.x, s.y, s.z));
-
-            CreatureInfo const* t = nearest <= range ? sObjectMgr.GetCreatureTemplate(entry) : nullptr;
+            if (!c || !c->IsAlive() || !c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER))
+                continue;
+            CreatureInfo const* t = c->GetCreatureInfo();
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
-            if (theirs && !mine->IsHostileTo(*theirs) && !theirs->IsHostileTo(*mine))
+            if (!theirs || mine->IsHostileTo(*theirs) || theirs->IsHostileTo(*mine))
+                continue;
+            uint32_t const entry = c->GetEntry();
+            float const dist = bot->GetDistance(c);
+            auto it = nearestByEntry.find(entry);
+            if (it == nearestByEntry.end() || dist < it->second)
+                nearestByEntry[entry] = dist;
+        }
+
+        QuestRelationsMap& relations = sObjectMgr.GetCreatureQuestRelationsMap();
+        std::vector<Giver> givers;
+        for (auto const& kv : nearestByEntry)
+        {
+            uint32_t const entry = kv.first;
+            auto const bounds = relations.equal_range(entry);
+            if (bounds.first == bounds.second)
+                continue;
+
+            Giver giver{ kv.second, entry, {}, 0 };
+            for (auto q = bounds.first; q != bounds.second; ++q)
             {
-                Giver giver{ nearest, entry, {}, 0 };
-                for (auto q = it; q != end; ++q)
-                {
-                    Quest const* quest = sObjectMgr.GetQuestTemplate(q->second);
-                    if (!quest || !bot->CanTakeQuest(quest, false))
-                        continue;
-                    const int32 level = quest->GetQuestLevel() > 0 ? quest->GetQuestLevel() : int32(bot->GetLevel());
-                    if (level + 5 < int32(bot->GetLevel()))
-                        continue;
-                    if (++giver.count <= 3)
-                        giver.quests += SafeFormat("{}[{}] {} (level {})", giver.quests.empty() ? "" : ", ",
-                                                   quest->GetQuestId(), quest->GetTitle(), level);
-                }
-                if (giver.count)
-                    givers.push_back(std::move(giver));
+                Quest const* quest = sObjectMgr.GetQuestTemplate(q->second);
+                if (!quest || !bot->CanTakeQuest(quest, false))
+                    continue;
+                const int32 level = quest->GetQuestLevel() > 0 ? quest->GetQuestLevel() : int32(bot->GetLevel());
+                if (level + 5 < int32(bot->GetLevel()))
+                    continue;
+                if (++giver.count <= 3)
+                    giver.quests += SafeFormat("{}[{}] {} (level {})", giver.quests.empty() ? "" : ", ",
+                                               quest->GetQuestId(), quest->GetTitle(), level);
             }
-            it = end;
+            if (giver.count)
+                givers.push_back(std::move(giver));
         }
 
         std::sort(givers.begin(), givers.end(), [](const Giver& a, const Giver& b) { return a.distance < b.distance; });

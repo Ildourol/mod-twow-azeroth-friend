@@ -456,14 +456,7 @@
                                     <Offset><AbsDimension x="12" y="0"/></Offset>
                                 </Anchor>
                                 <Anchor point="RIGHT">
-                                    <Offset><AbsDimension x="-380" y="0"/></Offset>
-                                </Anchor>
-                            </Anchors>
-                        </FontString>
-                        <FontString name="AzerothFriendMasterFrameSubtitle" inherits="GameFontHighlightSmall" text="|cff00ccff[Unified Tactical Monitor]|r">
-                            <Anchors>
-                                <Anchor point="RIGHT">
-                                    <Offset><AbsDimension x="-32" y="0"/></Offset>
+                                    <Offset><AbsDimension x="-200" y="0"/></Offset>
                                 </Anchor>
                             </Anchors>
                         </FontString>
@@ -484,32 +477,24 @@
             </Button>
 
             <!-- Navigation Tabs (Row 3: y = -128) -->
-            <Button name="AzerothFriendMasterTab1" inherits="UIPanelButtonTemplate" text="Overview">
-                <Size><AbsDimension x="70" y="22"/></Size>
+            <Button name="AzerothFriendMasterTab1" inherits="UIPanelButtonTemplate" text="Overview &amp; Context">
+                <Size><AbsDimension x="124" y="22"/></Size>
                 <Anchors>
                     <Anchor point="TOPLEFT">
                         <Offset><AbsDimension x="296" y="-128"/></Offset>
                     </Anchor>
                 </Anchors>
             </Button>
-            <Button name="AzerothFriendMasterTab2" inherits="UIPanelButtonTemplate" text="Context">
-                <Size><AbsDimension x="64" y="22"/></Size>
+            <Button name="AzerothFriendMasterTab3" inherits="UIPanelButtonTemplate" text="Mindset &amp; Thoughts">
+                <Size><AbsDimension x="130" y="22"/></Size>
                 <Anchors>
                     <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab1" relativePoint="RIGHT">
                         <Offset><AbsDimension x="2" y="0"/></Offset>
                     </Anchor>
                 </Anchors>
             </Button>
-            <Button name="AzerothFriendMasterTab3" inherits="UIPanelButtonTemplate" text="Mindset">
-                <Size><AbsDimension x="64" y="22"/></Size>
-                <Anchors>
-                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab2" relativePoint="RIGHT">
-                        <Offset><AbsDimension x="2" y="0"/></Offset>
-                    </Anchor>
-                </Anchors>
-            </Button>
-            <Button name="AzerothFriendMasterTab4" inherits="UIPanelButtonTemplate" text="Actions">
-                <Size><AbsDimension x="62" y="22"/></Size>
+            <Button name="AzerothFriendMasterTab8" inherits="UIPanelButtonTemplate" text="Planner &amp; Events">
+                <Size><AbsDimension x="118" y="22"/></Size>
                 <Anchors>
                     <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab3" relativePoint="RIGHT">
                         <Offset><AbsDimension x="2" y="0"/></Offset>
@@ -518,30 +503,6 @@
             </Button>
             <Button name="AzerothFriendMasterTab5" inherits="UIPanelButtonTemplate" text="Bot API v1">
                 <Size><AbsDimension x="78" y="22"/></Size>
-                <Anchors>
-                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab4" relativePoint="RIGHT">
-                        <Offset><AbsDimension x="2" y="0"/></Offset>
-                    </Anchor>
-                </Anchors>
-            </Button>
-            <Button name="AzerothFriendMasterTab6" inherits="UIPanelButtonTemplate" text="Thoughts &amp; Memory">
-                <Size><AbsDimension x="124" y="22"/></Size>
-                <Anchors>
-                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab5" relativePoint="RIGHT">
-                        <Offset><AbsDimension x="2" y="0"/></Offset>
-                    </Anchor>
-                </Anchors>
-            </Button>
-            <Button name="AzerothFriendMasterTab8" inherits="UIPanelButtonTemplate" text="Planner &amp; Travel">
-                <Size><AbsDimension x="112" y="22"/></Size>
-                <Anchors>
-                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab6" relativePoint="RIGHT">
-                        <Offset><AbsDimension x="2" y="0"/></Offset>
-                    </Anchor>
-                </Anchors>
-            </Button>
-            <Button name="AzerothFriendMasterTab9" inherits="UIPanelButtonTemplate" text="Events">
-                <Size><AbsDimension x="60" y="22"/></Size>
                 <Anchors>
                     <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab8" relativePoint="RIGHT">
                         <Offset><AbsDimension x="2" y="0"/></Offset>
@@ -592,8 +553,8 @@
                     </Anchor>
                 </Anchors>
             </Button>
-            <Button name="AzerothFriendBtnThinking" inherits="UIPanelButtonTemplate" text="Think: LOW">
-                <Size><AbsDimension x="74" y="22"/></Size>
+            <Button name="AzerothFriendBtnThinking" inherits="UIPanelButtonTemplate" text="Think: MED">
+                <Size><AbsDimension x="84" y="22"/></Size>
                 <Anchors>
                     <Anchor point="RIGHT" relativeTo="AzerothFriendBtnControl" relativePoint="LEFT">
                         <Offset><AbsDimension x="-4" y="0"/></Offset>
@@ -607,14 +568,6 @@
                 <Anchors>
                     <Anchor point="TOPLEFT">
                         <Offset><AbsDimension x="540" y="-98"/></Offset>
-                    </Anchor>
-                </Anchors>
-            </Button>
-            <Button name="AzerothFriendBtnDebug" inherits="UIPanelButtonTemplate" text="Debug">
-                <Size><AbsDimension x="52" y="22"/></Size>
-                <Anchors>
-                    <Anchor point="LEFT" relativeTo="AzerothFriendBtnSync" relativePoint="RIGHT">
-                        <Offset><AbsDimension x="4" y="0"/></Offset>
                     </Anchor>
                 </Anchors>
             </Button>

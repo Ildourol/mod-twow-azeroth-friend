@@ -10,6 +10,7 @@ class Player;
 namespace AzerothFriend
 {
     void RegisterAzerothFriendCommand();
+    bool EnsureNativeCompanion(Player* owner, Player* bot);
 }
 
 class AzerothFriendCommandScript final : public CommandScript

@@ -94,9 +94,19 @@ void DrainOnWorldUpdate()
     for (QueuedBotCommand const& item : local)
     {
         Player* issuer = sObjectAccessor.FindPlayer(item.issuerGuid);
-        Player* bot = sObjectAccessor.FindPlayer(item.botGuid);
-        if (!issuer || !bot)
+        if (!issuer)
             continue;
+
+        Player* bot = sObjectAccessor.FindPlayer(item.botGuid);
+        if (!bot)
+        {
+            if (WorldSession* session = issuer->GetSession())
+            {
+                if (!session->IsHeadless() && session->HasNetworkTransport())
+                    ChatHandler(session).PSendSysMessage("Azeroth Friend [Denied]: Target bot is no longer online for action '%s'.", item.action.c_str());
+            }
+            continue;
+        }
 
         std::string resultMessage;
         bool const ok = AzerothFriendBotAdapter::ExecuteBotAction(issuer, bot, item.action, item.arg, resultMessage);

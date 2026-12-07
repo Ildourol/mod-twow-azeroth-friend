@@ -1,4 +1,5 @@
 #include "AzerothFriendPostureSelector.h"
+#include "AzerothFriendNeeds.h"
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendConfig.h"
@@ -8,11 +9,22 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendPlayerbotActions.h"
+#include "Maps/CellImpl.h"
+#include "Maps/GridNotifiers.h"
+#include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
+#include "Objects/Bag.h"
+#include "Objects/Creature.h"
+#include "Objects/GameObject.h"
+#include "Objects/Item.h"
 #include "Objects/Player.h"
+#include "QuestDef.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <list>
 
 namespace AzerothFriend
 {
@@ -22,13 +34,220 @@ namespace
     constexpr time_t kPlannerPostureTtlSeconds = 45;
     constexpr float kTravelEnterDistance = 25.0f;
     constexpr float kTravelExitDistance = 14.0f;
+    constexpr float kTownTetherRadius = 45.0f;
     constexpr float kCombatDropFollowDistance = 35.0f;
     constexpr uint8 kLowHealthEnterPct = 55;
     constexpr uint8 kLowHealthExitPct = 80;
     constexpr uint8 kLowManaEnterPct = 35;
     constexpr uint8 kLowManaExitPct = 65;
 
+    enum class BotScenario : uint8
+    {
+        Town,
+        Dungeon,
+        Combat,
+        Questing,
+        Travel,
+        Idle
+    };
+
+    struct BotScenarioState
+    {
+        BotScenario scenario = BotScenario::Idle;
+        uint8 lastKnownLevel = 0;
+        time_t recentlyLeveledUntil = 0;
+        time_t lastTownDiscoveryAt = 0;
+        time_t lastTrainerVisitAt = 0;
+    };
+
     std::unordered_map<uint32, time_t> _lastAssistAt;
+    std::unordered_map<uint32, BotScenarioState> _scenarioStates;
+
+    struct PostureRangeCreatureCheck
+    {
+        Player const* bot;
+        float range;
+        bool operator()(Creature* c) const
+        {
+            return c && c->IsInWorld() && bot->IsWithinDistInMap(c, range);
+        }
+    };
+
+    struct PostureRangeGameObjectCheck
+    {
+        Player const* bot;
+        float range;
+        bool operator()(GameObject* go) const
+        {
+            return go && go->IsInWorld() && go->isSpawned() && bot->IsWithinDistInMap(go, range);
+        }
+    };
+
+    struct TownServiceScan
+    {
+        bool hasTownServiceNpc = false;
+        Creature* nearestRepair = nullptr;
+        Creature* nearestVendor = nullptr;
+        Creature* nearestTrainer = nullptr;
+    };
+
+    TownServiceScan ScanTownServices(Player* bot, Player* owner, float radius)
+    {
+        TownServiceScan scan;
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return scan;
+
+        constexpr uint32 kTownFlags =
+            UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_REPAIR | UNIT_NPC_FLAG_TRAINER | UNIT_NPC_FLAG_INNKEEPER;
+        std::list<Creature*> nearby;
+        PostureRangeCreatureCheck check{ bot, radius };
+        MaNGOS::CreatureListSearcher<PostureRangeCreatureCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(bot, searcher, radius);
+
+        float bestRepairDist = radius + 1.0f;
+        float bestVendorDist = radius + 1.0f;
+        float bestTrainerDist = radius + 1.0f;
+        for (Creature* c : nearby)
+        {
+            if (!c || !c->IsAlive() || bot->IsHostileTo(c) || c->GetInstanceId() != bot->GetInstanceId())
+                continue;
+            if (!c->HasFlag(UNIT_NPC_FLAGS, kTownFlags))
+                continue;
+
+            scan.hasTownServiceNpc = true;
+            if (owner && owner->IsInWorld() && owner->GetMap() == c->GetMap() && owner->GetDistance(c) > radius)
+                continue;
+
+            float const d = bot->GetDistance(c);
+            if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_REPAIR) && d < bestRepairDist)
+            {
+                bestRepairDist = d;
+                scan.nearestRepair = c;
+            }
+            if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_VENDOR) && d < bestVendorDist)
+            {
+                bestVendorDist = d;
+                scan.nearestVendor = c;
+            }
+            if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER) && d < bestTrainerDist)
+            {
+                bestTrainerDist = d;
+                scan.nearestTrainer = c;
+            }
+        }
+        return scan;
+    }
+
+    bool HasNearbyGatherNode(Player* bot, float radius)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+            return false;
+
+        std::list<GameObject*> nearby;
+        PostureRangeGameObjectCheck check{ bot, radius };
+        MaNGOS::GameObjectListSearcher<PostureRangeGameObjectCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(bot, searcher, radius);
+        for (GameObject* go : nearby)
+        {
+            if (!go || go->GetInstanceId() != bot->GetInstanceId())
+                continue;
+            if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST)
+                return true;
+        }
+        return false;
+    }
+
+    bool HasActiveQuests(Player const* bot)
+    {
+        if (!bot)
+            return false;
+        for (auto const& pair : const_cast<Player*>(bot)->getQuestStatusMap())
+        {
+            QuestStatusData const& qStatus = pair.second;
+            if (!qStatus.m_rewarded &&
+                (qStatus.m_status == QUEST_STATUS_INCOMPLETE || qStatus.m_status == QUEST_STATUS_COMPLETE))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    uint8 GetLowestDurabilityPct(Player const* bot)
+    {
+        if (!bot)
+            return 100;
+        uint8 lowest = 100;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item const* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!eq)
+                continue;
+            uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+            if (maxDur == 0)
+                continue;
+            uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
+            uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
+            lowest = std::min(lowest, pct);
+        }
+        return lowest;
+    }
+
+    uint32 CountGrayItems(Player const* bot)
+    {
+        if (!bot)
+            return 0;
+        uint32 count = 0;
+        auto checkItem = [&](Item const* item)
+        {
+            if (!item)
+                return;
+            ItemPrototype const* proto = item->GetProto();
+            if (proto && proto->Quality == ITEM_QUALITY_POOR)
+                ++count;
+        };
+        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+            checkItem(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+        {
+            Item const* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+            if (Bag const* bag = bagItem ? bagItem->ToBag() : nullptr)
+            {
+                for (uint32 s = 0; s < bag->GetBagSize(); ++s)
+                    checkItem(bag->GetItemByPos(static_cast<uint8>(s)));
+            }
+        }
+        return count;
+    }
+
+    std::string ExtractSellJunkToken(std::string const& previewMessage)
+    {
+        std::string const marker = "sell_junk ";
+        size_t const pos = previewMessage.rfind(marker);
+        if (pos == std::string::npos)
+            return "";
+        size_t const start = pos + marker.size();
+        size_t end = start;
+        while (end < previewMessage.size() && !std::isspace(static_cast<unsigned char>(previewMessage[end])))
+            ++end;
+        return previewMessage.substr(start, end - start);
+    }
+
+    BotScenario DetectBotScenario(Player* bot, PostureContext const& ctx, bool hasTownServiceNpc)
+    {
+        if (ctx.botInCombat || ctx.ownerInCombat)
+            return BotScenario::Combat;
+        if (bot && bot->GetMap() && bot->GetMap()->IsDungeon())
+            return BotScenario::Dungeon;
+        if (ctx.isResting || hasTownServiceNpc)
+            return BotScenario::Town;
+        if (!ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
+            (bot && (bot->IsTaxiFlying() || bot->IsMounted())))
+            return BotScenario::Travel;
+        if (HasActiveQuests(bot))
+            return BotScenario::Questing;
+        return BotScenario::Idle;
+    }
 
     std::string LowerTrim(std::string value)
     {
@@ -50,8 +269,9 @@ namespace
 
     bool IsSafeForSocial(PostureContext const& ctx)
     {
+        float const maxDist = ctx.isResting ? kTownTetherRadius : kTravelExitDistance;
         return !ctx.botInCombat && !ctx.ownerInCombat && ctx.sameMap &&
-               ctx.ownerDistance <= kTravelExitDistance &&
+               ctx.ownerDistance <= maxDist &&
                ctx.healthPct >= kLowHealthExitPct &&
                (!ctx.usesMana || ctx.powerPct >= kLowManaExitPct);
     }
@@ -185,8 +405,15 @@ PostureDecision PostureSelector::EvaluateContext(PostureContext const& ctx)
     }
     else
     {
-        state.catchingUp = !ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
-            (state.catchingUp && ctx.ownerDistance > kTravelExitDistance);
+        if (ctx.isResting && ctx.sameMap && ctx.ownerDistance <= kTownTetherRadius)
+        {
+            state.catchingUp = false;
+        }
+        else
+        {
+            state.catchingUp = !ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
+                (state.catchingUp && ctx.ownerDistance > kTravelExitDistance);
+        }
 
         if (fallbackEffective == "combat" && ctx.now < state.combatHoldUntil &&
             ctx.sameMap && ctx.ownerDistance < kCombatDropFollowDistance)
@@ -293,9 +520,15 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
         if (ctx.leased)
             ctx.leasedMode = AzerothFriendAiControl::GetMode(bot);
         ctx.botInCombat = bot->IsInCombat();
-        ctx.healthPct = static_cast<uint8>(bot->GetHealthPercent());
+        float const rawHpPct = bot->GetHealthPercent();
+        ctx.healthPct = std::isfinite(rawHpPct)
+            ? static_cast<uint8>(std::clamp(rawHpPct, 0.0f, 100.0f))
+            : 100;
         ctx.usesMana = (bot->GetPowerType() == POWER_MANA);
-        ctx.powerPct = ctx.usesMana ? static_cast<uint8>(bot->GetPowerPercent(POWER_MANA)) : 100;
+        float const rawPowerPct = ctx.usesMana ? bot->GetPowerPercent(POWER_MANA) : 100.0f;
+        ctx.powerPct = std::isfinite(rawPowerPct)
+            ? static_cast<uint8>(std::clamp(rawPowerPct, 0.0f, 100.0f))
+            : 100;
         ctx.isResting = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING);
         ctx.isOutdoors = (bot->GetMap() && bot->GetMap()->GetTerrain())
             ? bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
@@ -306,11 +539,12 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
     {
         ctx.sameMap = bot->GetMap() && bot->GetMap() == owner->GetMap();
         ctx.ownerInCombat = ctx.sameMap && owner->IsInCombat();
-        ctx.ownerDistance = ctx.sameMap ? bot->GetDistance(owner) : kTravelEnterDistance;
+        float const dist = ctx.sameMap ? bot->GetDistance(owner) : kTravelEnterDistance;
+        ctx.ownerDistance = std::isfinite(dist) ? dist : kTravelEnterDistance;
     }
 
     if (ctx.botOnline && AzerothFriendAiControl::HasActiveNpcHold(botGuid))
-        AzerothFriendAiControl::CheckOwnerTether(bot, 35.0f);
+        AzerothFriendAiControl::CheckOwnerTether(bot, ctx.isResting ? kTownTetherRadius : 35.0f);
 
     ctx.actionInProgress = sAFNativeProvider->HasCommittedPlan(botGuid, now) ||
         sAFDispatcher->HasActivePlanStep(botGuid) ||
@@ -321,16 +555,159 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
         AzerothFriendBotController::HasPendingNpcInteraction(botGuid);
 
     auto const previous = GetCurrentDisplayState(botGuid, ctx.configuredMode);
-    PostureDecision const decision = EvaluateContext(ctx);
+    PostureDecision decision = EvaluateContext(ctx);
+    BotNeedArbitration arb;
+    if (IsAutomaticMode(ctx.configuredMode) && ctx.owned && !ctx.claimed && !ctx.leased && ctx.alive &&
+        !ctx.botInCombat && !ctx.ownerInCombat && !ctx.actionInProgress &&
+        decision.modeReason != "owner_distant_travel")
+    {
+        arb = ArbitrateBotNeeds(bot);
+        if (arb.takeControl && !arb.posture.empty() && arb.posture != decision.effectiveMode)
+        {
+            decision.effectiveMode = arb.posture;
+            decision.modeReason = arb.need.reason;
+            decision.shouldApplyToAi = true;
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto& state = _states[botGuid];
+            state.lastEffectiveMode = arb.posture;
+            state.lastModeReason = arb.need.reason;
+            state.lastAppliedMode = arb.posture;
+            state.hasAppliedForRevision = true;
+            state.lastSwitchAt = now;
+        }
+    }
     if (decision.shouldApplyToAi && ctx.owned && !ctx.claimed && !ctx.leased && ctx.alive &&
         !AzerothFriendAiControl::ApplyOwnerMode(bot, decision.effectiveMode))
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        auto& state = _states.at(botGuid);
+        auto& state = _states[botGuid];
         state.hasAppliedForRevision = false;
         state.lastAppliedMode.clear();
         state.lastEffectiveMode = previous.effectiveMode;
         state.lastModeReason = "posture_apply_failed";
+    }
+
+    // Scenario Detection & Free Town Discovery (Full Automation)
+    if (ctx.botOnline)
+    {
+        TownServiceScan const townScan = (!ctx.botInCombat && !ctx.ownerInCombat &&
+                                          !(bot->GetMap() && bot->GetMap()->IsDungeon()))
+            ? ScanTownServices(bot, owner, kTownTetherRadius)
+            : TownServiceScan{};
+        BotScenario const scenario = DetectBotScenario(bot, ctx, townScan.hasTownServiceNpc);
+
+        bool recentlyLeveled = false;
+        bool townCooldownReady = false;
+        bool trainerCooldownReady = false;
+        auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
+        time_t const townCooldown = std::max<uint32>(5, profile.townDiscoveryCooldownSeconds);
+        time_t const trainerCooldown = std::max<time_t>(townCooldown * 4, 120);
+
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            BotScenarioState& sc = _scenarioStates[botGuid];
+            sc.scenario = scenario;
+            uint8 const curLevel = bot->GetLevel();
+            if (sc.lastKnownLevel > 0 && curLevel > sc.lastKnownLevel)
+                sc.recentlyLeveledUntil = now + 300;
+            sc.lastKnownLevel = curLevel;
+            recentlyLeveled = (sc.recentlyLeveledUntil > 0 && now <= sc.recentlyLeveledUntil);
+            townCooldownReady = (sc.lastTownDiscoveryAt == 0 || now - sc.lastTownDiscoveryAt >= townCooldown);
+            trainerCooldownReady = (sc.lastTrainerVisitAt == 0 || now - sc.lastTrainerVisitAt >= trainerCooldown);
+        }
+
+        bool const fullAutomation = sAzerothFriendConfig->autonomyEnable &&
+                                    control.enabled &&
+                                    control.autonomyEnabled &&
+                                    IsAutomaticMode(ctx.configuredMode);
+        if (scenario == BotScenario::Town && fullAutomation && townCooldownReady &&
+            ctx.owned && ctx.ownerOnline && ctx.alive && !ctx.claimed && !ctx.leased &&
+            !AzerothFriendAiControl::HasActiveNpcHold(botGuid) &&
+            !ctx.botInCombat && !ctx.ownerInCombat && !ctx.actionInProgress &&
+            !bot->IsTaxiFlying() && !bot->IsBeingTeleported() &&
+            ctx.sameMap && ctx.ownerDistance <= kTownTetherRadius)
+        {
+            bool dispatched = false;
+            std::string msg;
+
+            // a) Repair gear when GearRepair need or durability < 85% near a repair NPC.
+            if (!dispatched && sAzerothFriendConfig->autoRepairSell && townScan.nearestRepair &&
+                (arb.need.kind == BotNeedKind::GearRepair || GetLowestDurabilityPct(bot) < 85))
+            {
+                if (AzerothFriendProfessions::StartRepairErrand(owner, bot, 0, false, msg))
+                {
+                    dispatched = true;
+                }
+                else if (bot->GetDistance(townScan.nearestRepair) <= INTERACTION_DISTANCE)
+                {
+                    AzerothFriendBotController::AutoRepairAll(bot);
+                    AzerothFriendAiControl::AcquireNpcHold(bot);
+                    dispatched = true;
+                }
+                else
+                {
+                    dispatched = AzerothFriendBotController::MoveToNpcInteractRange(bot, townScan.nearestRepair);
+                }
+            }
+
+            // b) Sell junk when BagFull or gray items >= 3 near a vendor.
+            if (!dispatched && sAzerothFriendConfig->autoRepairSell && townScan.nearestVendor &&
+                (arb.need.kind == BotNeedKind::BagFull || CountGrayItems(bot) >= 3))
+            {
+                std::string previewMsg;
+                if (AzerothFriendProfessions::PreviewSellJunk(owner, bot, previewMsg))
+                {
+                    std::string const token = ExtractSellJunkToken(previewMsg);
+                    if (!token.empty() && AzerothFriendProfessions::StartSellJunk(owner, bot, token, msg))
+                        dispatched = true;
+                }
+                if (!dispatched)
+                {
+                    if (bot->GetDistance(townScan.nearestVendor) <= INTERACTION_DISTANCE)
+                    {
+                        if (AzerothFriendBotController::AutoSellJunk(bot) > 0)
+                        {
+                            AzerothFriendAiControl::AcquireNpcHold(bot);
+                            dispatched = true;
+                        }
+                    }
+                    else
+                    {
+                        dispatched = AzerothFriendBotController::MoveToNpcInteractRange(bot, townScan.nearestVendor);
+                    }
+                }
+            }
+
+            // c) Visit a nearby class or profession trainer when recently leveled or trainable NPC is nearby.
+            if (!dispatched && townScan.nearestTrainer && (recentlyLeveled || trainerCooldownReady))
+            {
+                std::string const trainerQuery = std::to_string(townScan.nearestTrainer->GetObjectGuid().GetCounter());
+                if (AzerothFriendBotController::TalkToNpc(bot, owner, trainerQuery, "trainer", msg))
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    BotScenarioState& sc = _scenarioStates[botGuid];
+                    sc.lastTrainerVisitAt = now;
+                    sc.recentlyLeveledUntil = 0;
+                    dispatched = true;
+                }
+            }
+
+            // d) Nearby questgivers or nearby profession nodes within town tether.
+            if (!dispatched)
+            {
+                if (AzerothFriendBotController::AcceptNearbyEligibleQuests(bot, owner, msg))
+                    dispatched = true;
+                else if (HasNearbyGatherNode(bot, 35.0f) &&
+                         AzerothFriendProfessions::StartGather(owner, bot, "all", 30, 35.0f, msg))
+                    dispatched = true;
+            }
+
+            if (dispatched)
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _scenarioStates[botGuid].lastTownDiscoveryAt = now;
+            }
+        }
     }
 
     // Lightweight owner-defense/assist: when in automatic/combat, idle with no active hold/lease,
@@ -349,7 +726,7 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
                 canAssist = true;
             }
         }
-        if (canAssist && owner)
+        if (canAssist && owner && owner->IsInWorld() && bot->IsInWorld())
         {
             Unit* assistTarget = owner->GetVictim();
             if (!assistTarget && !owner->GetAttackers().empty())
@@ -402,6 +779,7 @@ void PostureSelector::ClearBot(uint32 botGuid)
     std::lock_guard<std::mutex> lock(_mutex);
     _states.erase(botGuid);
     _lastAssistAt.erase(botGuid);
+    _scenarioStates.erase(botGuid);
 }
 
 void PostureSelector::ClearAll()
@@ -409,6 +787,7 @@ void PostureSelector::ClearAll()
     std::lock_guard<std::mutex> lock(_mutex);
     _states.clear();
     _lastAssistAt.clear();
+    _scenarioStates.clear();
 }
 
 PostureDecision PostureSelector::GetCurrentDisplayState(uint32 botGuid, std::string const& configuredMode) const

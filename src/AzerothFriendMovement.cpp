@@ -63,9 +63,14 @@ namespace AzerothFriendMovement
         }
         else
         {
+            bool const inWater = bot->IsInWater() || bot->IsUnderwater() || bot->HasMovementFlag(MOVEFLAG_SWIMMING);
+            uint32 const disallowed = inWater
+                ? (PATHFIND_NOPATH | PATHFIND_SHORTCUT)
+                : (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH);
+
             auto usable = [&](PathFinder& p, bool built)
             {
-                if (!built || (p.getPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH)) ||
+                if (!built || (p.getPathType() & disallowed) ||
                     p.getPath().size() < 2)
                     return false;
                 const float reach = (p.getPath().back() - p.getPath().front()).length();
@@ -137,16 +142,7 @@ namespace AzerothFriendMovement
         (void)ms;
         (void)overCombat;
         if (!bot->IsTaxiFlying())
-        {
-            if (MotionMaster* mm = bot->GetMotionMaster())
-            {
-                if (mm->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
-                    mm->Clear(false);
-            }
-            bool const splineActive = bot->movespline && !bot->movespline->Finalized();
-            if (!bot->IsStopped() || splineActive)
-                bot->StopMoving();
-        }
+            ai->StopMoving();
         SetLastMoveShort(ai, bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
 #else
         (void)ai;
@@ -178,16 +174,7 @@ namespace AzerothFriendMovement
             if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
                 return;
             if (!bot->IsTaxiFlying())
-            {
-                if (MotionMaster* mm = bot->GetMotionMaster())
-                {
-                    if (mm->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
-                        mm->Clear(false);
-                }
-                bool const splineActive = bot->movespline && !bot->movespline->Finalized();
-                if (!bot->IsStopped() || splineActive)
-                    bot->StopMoving();
-            }
+                ai->StopMoving();
         }
 #else
         (void)ai;

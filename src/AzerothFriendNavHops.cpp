@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
@@ -131,32 +132,51 @@ namespace
 #if HAVE_TORTOISEBOTS
     bool ProbeReachablePoint(Player* bot, float destX, float destY, float destZ, float& outX, float& outY, float& outZ, float& outDist)
     {
-        if (!bot || !bot->IsInWorld() || !bot->GetMap())
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->GetTerrain())
+            return false;
+        if (!std::isfinite(destX) || !std::isfinite(destY) || !std::isfinite(destZ))
             return false;
 
-        PathFinder path(bot);
-        AzerothFriendRoute::Filter(bot, path);
-        if (!path.calculate(destX, destY, destZ, false))
-            return false;
+        try
+        {
+            PathFinder path(bot);
+            AzerothFriendRoute::Filter(bot, path);
+            if (!path.calculate(destX, destY, destZ, false))
+                return false;
 
-        PathType const ptype = path.getPathType();
-        if (ptype & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH))
-            return false;
+            bool const inWater = bot->IsInWater() || bot->IsUnderwater() || bot->HasMovementFlag(MOVEFLAG_SWIMMING);
+            uint32 const disallowed = inWater
+                ? (PATHFIND_NOPATH | PATHFIND_SHORTCUT)
+                : (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH);
+            PathType const ptype = path.getPathType();
+            if (ptype & disallowed)
+                return false;
 
-        Movement::PointsArray const& pts = path.getPath();
-        if (pts.size() < 2)
-            return false;
+            Movement::PointsArray const& pts = path.getPath();
+            if (pts.size() < 2)
+                return false;
 
-        G3D::Vector3 const& end = pts.back();
-        float const distFromBot = bot->GetDistance(end.x, end.y, end.z);
-        if (!std::isfinite(distFromBot) || distFromBot < AzerothFriendNavHops::kMinHopProgressYards)
-            return false;
+            G3D::Vector3 const& end = pts.back();
+            if (!std::isfinite(end.x) || !std::isfinite(end.y) || !std::isfinite(end.z))
+                return false;
+            float const distFromBot = bot->GetDistance(end.x, end.y, end.z);
+            if (!std::isfinite(distFromBot) || distFromBot < AzerothFriendNavHops::kMinHopProgressYards)
+                return false;
 
-        outX = end.x;
-        outY = end.y;
-        outZ = end.z;
-        outDist = distFromBot;
-        return true;
+            outX = end.x;
+            outY = end.y;
+            outZ = end.z;
+            outDist = distFromBot;
+            return true;
+        }
+        catch (std::exception const&)
+        {
+            return false;
+        }
+        catch (...)
+        {
+            return false;
+        }
     }
 #endif
 }
@@ -189,7 +209,7 @@ namespace AzerothFriendNavHops
         (void)controlRevision;
         return;
 #else
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() ||
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() || !bot->GetTerrain() ||
             bot->IsTaxiFlying() || bot->IsBeingTeleported())
             return;
 
@@ -213,6 +233,7 @@ namespace AzerothFriendNavHops
 
             bool const haveFresh = !state.history.empty() &&
                                    state.lastRefreshMs != 0 &&
+                                   nowMs >= state.lastRefreshMs &&
                                    (nowMs - state.lastRefreshMs) < kRefreshIntervalMs;
             if (haveFresh || s_probesRemainingThisTick == 0)
                 return;
@@ -228,6 +249,8 @@ namespace AzerothFriendNavHops
         float const botX = bot->GetPositionX();
         float const botY = bot->GetPositionY();
         float const botZ = bot->GetPositionZ();
+        if (!std::isfinite(botX) || !std::isfinite(botY) || !std::isfinite(botZ))
+            return;
 
         NavHopSnapshot snap;
         snap.botGuid = botGuid;
@@ -246,7 +269,17 @@ namespace AzerothFriendNavHops
             float const aimY = botY + std::sin(b.angleRad) * kHopDistanceYards;
 
             AutopilotRoutePoint walkable;
-            if (!AzerothFriendRoute::WalkableNear(bot, aimX, aimY, walkable))
+            bool foundWalkable = false;
+            try
+            {
+                foundWalkable = AzerothFriendRoute::WalkableNear(bot, aimX, aimY, walkable);
+            }
+            catch (...)
+            {
+                foundWalkable = false;
+            }
+            if (!foundWalkable ||
+                !std::isfinite(walkable.x) || !std::isfinite(walkable.y) || !std::isfinite(walkable.z))
                 continue;
             if (std::fabs(walkable.z - botZ) > 15.0f)
                 continue;
@@ -286,6 +319,8 @@ namespace AzerothFriendNavHops
             cand.canMove = cand.reachable && !cand.temporarilyBlocked;
         }
 
+        if (state.nextEpoch == 0)
+            ++state.nextEpoch;
         snap.navEpoch = state.nextEpoch++;
         state.history.push_back(std::move(snap));
         PruneHistoryLocked(state, nowMs);
@@ -327,10 +362,11 @@ namespace AzerothFriendNavHops
             bool const canMove = c.reachable && !blocked;
             if (i > 0)
                 ss << ',';
+            float const safeDist = std::isfinite(c.distance) ? c.distance : 0.0f;
             ss << "{"
                << "\"candidate_id\":\"" << c.candidateId << "\","
                << "\"direction\":\"" << c.direction << "\","
-               << "\"distance\":" << c.distance << ","
+               << "\"distance\":" << safeDist << ","
                << "\"reachable\":" << (c.reachable ? "true" : "false") << ","
                << "\"can_move\":" << (canMove ? "true" : "false") << ","
                << "\"temporarily_blocked\":" << (blocked ? "true" : "false") << ","
@@ -362,7 +398,7 @@ namespace AzerothFriendNavHops
         outMessage = "TortoiseBots support not compiled.";
         return false;
 #else
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() ||
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() || !bot->GetTerrain() ||
             bot->IsTaxiFlying() || bot->IsBeingTeleported())
         {
             outOutcomeCode = "start_failed";
@@ -472,6 +508,13 @@ namespace AzerothFriendNavHops
         }
 
         // World-thread path revalidation right before dispatch.
+        if (!std::isfinite(matched.x) || !std::isfinite(matched.y) || !std::isfinite(matched.z))
+        {
+            PenalizeSector(botGuid, matched.sectorKey, kFailPenaltyMs);
+            outOutcomeCode = "hop_unreachable";
+            outMessage = "move_hop rejected: candidate coordinates are not finite.";
+            return false;
+        }
         float const currentDist = bot->GetDistance(matched.x, matched.y, matched.z);
         if (currentDist > kHopArrivalRangeYards)
         {

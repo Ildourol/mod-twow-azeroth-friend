@@ -270,7 +270,27 @@ if not print then
     end
 end
 
+local HEX_BYTES = {}
+do
+    local digits = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F" }
+    for hi = 0, 15 do
+        local h = digits[hi + 1]
+        for lo = 0, 15 do
+            local pair = h .. digits[lo + 1]
+            local ch = string.char((hi * 16) + lo)
+            HEX_BYTES[pair] = ch
+            HEX_BYTES[string.lower(pair)] = ch
+        end
+    end
+end
+
+local JSON_ESCAPES = {
+    n = "\n", r = "\r", t = "\t", b = "\b", f = "\f",
+    ['"'] = '"', ["\\"] = "\\", ["/"] = "/",
+}
+
 local pending, completed = {}, {}
+local lastPruneAt = 0
 
 function AFDecodePacket(message)
     if type(message) ~= "string" then return nil end
@@ -285,11 +305,14 @@ function AFDecodePacket(message)
         return nil
     end
     local now = GetTime()
-    for key, value in pairs(pending) do
-        if (now - value.time) > 10 or now < value.time then pending[key] = nil end
-    end
-    for key, value in pairs(completed) do
-        if (now - value) > 10 or now < value then completed[key] = nil end
+    if (now - lastPruneAt) >= 3 or now < lastPruneAt then
+        lastPruneAt = now
+        for key, value in pairs(pending) do
+            if (now - value.time) > 10 or now < value.time then pending[key] = nil end
+        end
+        for key, value in pairs(completed) do
+            if (now - value) > 10 or now < value then completed[key] = nil end
+        end
     end
     if completed[id] then return nil end
     local packet = pending[id] or { time = now, count = count, parts = {}, received = 0 }
@@ -306,8 +329,8 @@ function AFDecodePacket(message)
     pending[id] = nil
     completed[id] = now
     local joined = table.concat(packet.parts)
-    local decoded = string.gsub(joined, "(%x%x)", function(pair)
-        return string.char(tonumber(pair, 16))
+    local decoded = string.gsub(joined, "(%x%x)", function(h)
+        return HEX_BYTES[h] or ""
     end)
     return decoded
 end
@@ -318,8 +341,11 @@ function AFDecodeObject(text)
     local result, i = {}, 1
     local textLen = string.len(text)
     local function skip()
-        while i <= textLen and AF_Match(string.sub(text, i, i), "%s") do
-            i = i + 1
+        local nxt = string.find(text, "%S", i)
+        if nxt then
+            i = nxt
+        else
+            i = textLen + 1
         end
     end
     local function quoted()
@@ -327,61 +353,66 @@ function AFDecodeObject(text)
         i = i + 1
         local out = {}
         while i <= textLen do
-            local c = string.sub(text, i, i)
-            i = i + 1
+            local special = string.find(text, '["\\]', i)
+            if not special then
+                error("Unterminated string")
+            end
+            if special > i then
+                table.insert(out, string.sub(text, i, special - 1))
+            end
+            local c = string.sub(text, special, special)
+            i = special + 1
             if c == '"' then
                 return table.concat(out)
             end
-            if c == "\\" then
-                c = string.sub(text, i, i)
-                i = i + 1
-                if c == "u" then
-                    local hex4 = string.sub(text, i, i + 3)
-                    if string.len(hex4) ~= 4 or not string.find(hex4, "^%x%x%x%x$") then
-                        error("Invalid unicode escape")
-                    end
-                    local cp = tonumber(hex4, 16)
-                    i = i + 4
-                    if cp >= 55296 and cp <= 56319 and string.sub(text, i, i + 1) == "\\u" then
-                        local hexLow = string.sub(text, i + 2, i + 5)
-                        if string.len(hexLow) == 4 and string.find(hexLow, "^%x%x%x%x$") then
-                            local low = tonumber(hexLow, 16)
-                            if low >= 56320 and low <= 57343 then
-                                cp = 65536 + ((cp - 55296) * 1024) + (low - 56320)
-                                i = i + 6
-                            end
+            c = string.sub(text, i, i)
+            i = i + 1
+            if c == "u" then
+                local hex4 = string.sub(text, i, i + 3)
+                if string.len(hex4) ~= 4 or not string.find(hex4, "^%x%x%x%x$") then
+                    error("Invalid unicode escape")
+                end
+                local cp = tonumber(hex4, 16)
+                i = i + 4
+                if cp >= 55296 and cp <= 56319 and string.sub(text, i, i + 1) == "\\u" then
+                    local hexLow = string.sub(text, i + 2, i + 5)
+                    if string.len(hexLow) == 4 and string.find(hexLow, "^%x%x%x%x$") then
+                        local low = tonumber(hexLow, 16)
+                        if low >= 56320 and low <= 57343 then
+                            cp = 65536 + ((cp - 55296) * 1024) + (low - 56320)
+                            i = i + 6
                         end
                     end
-                    if cp < 128 then
-                        c = string.char(cp)
-                    elseif cp < 2048 then
-                        c = string.char(
-                            192 + math.floor(cp / 64),
-                            128 + AF_Mod(cp, 64)
-                        )
-                    elseif cp < 65536 then
-                        c = string.char(
-                            224 + math.floor(cp / 4096),
-                            128 + AF_Mod(math.floor(cp / 64), 64),
-                            128 + AF_Mod(cp, 64)
-                        )
-                    elseif cp <= 1114111 then
-                        c = string.char(
-                            240 + math.floor(cp / 262144),
-                            128 + AF_Mod(math.floor(cp / 4096), 64),
-                            128 + AF_Mod(math.floor(cp / 64), 64),
-                            128 + AF_Mod(cp, 64)
-                        )
-                    else
-                        c = "?"
-                    end
-                else
-                    local escapes = { n = "\n", r = "\r", t = "\t", b = "\b", f = "\f", ['"'] = '"', ["\\"] = "\\", ["/"] = "/" }
-                    if not escapes[c] then error("Unsupported escape") end
-                    c = escapes[c]
                 end
+                if cp < 128 then
+                    c = string.char(cp)
+                elseif cp < 2048 then
+                    c = string.char(
+                        192 + math.floor(cp / 64),
+                        128 + AF_Mod(cp, 64)
+                    )
+                elseif cp < 65536 then
+                    c = string.char(
+                        224 + math.floor(cp / 4096),
+                        128 + AF_Mod(math.floor(cp / 64), 64),
+                        128 + AF_Mod(cp, 64)
+                    )
+                elseif cp <= 1114111 then
+                    c = string.char(
+                        240 + math.floor(cp / 262144),
+                        128 + AF_Mod(math.floor(cp / 4096), 64),
+                        128 + AF_Mod(math.floor(cp / 64), 64),
+                        128 + AF_Mod(cp, 64)
+                    )
+                else
+                    c = "?"
+                end
+                table.insert(out, c)
+            else
+                local esc = JSON_ESCAPES[c]
+                if not esc then error("Unsupported escape") end
+                table.insert(out, esc)
             end
-            table.insert(out, c)
         end
         error("Unterminated string")
     end
@@ -409,10 +440,11 @@ function AFDecodeObject(text)
             elseif string.sub(text, i, i + 3) == "null" then
                 result[key] = nil
                 i = i + 4
-            elseif AF_Match(ch, "[%d%-]") then
-                local numStr = AF_Match(string.sub(text, i), "^([%d%.%-]+)")
+            elseif string.find(ch, "^[%d%-]") then
+                local numStart, numEnd = string.find(text, "^[%d%.%-]+", i)
+                local numStr = numStart and string.sub(text, numStart, numEnd) or ""
                 result[key] = tonumber(numStr) or 0
-                i = i + string.len(numStr or "")
+                i = i + string.len(numStr)
             else
                 error("Unexpected value")
             end

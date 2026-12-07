@@ -24,6 +24,57 @@ from friend_constants import (
 
 logger = logging.getLogger("azeroth_friend.thinking")
 
+THINKING_BRACKETS: Dict[str, Dict[str, Any]] = {
+    "low": {
+        "effort": "low",
+        "max_tokens": 320,
+        "max_steps": 2,
+        "max_entities": 8,
+        "max_chat_lines": 3,
+        "max_outcomes": 2,
+        "plan_interval": 45.0,
+        "target_input_tokens": 1200,
+        "max_input_tokens": 2200,
+    },
+    "medium": {
+        "effort": "medium",
+        "max_tokens": 650,
+        "max_steps": 4,
+        "max_entities": 16,
+        "max_chat_lines": 6,
+        "max_outcomes": 3,
+        "plan_interval": 20.0,
+        "target_input_tokens": 2000,
+        "max_input_tokens": 3500,
+    },
+    "high": {
+        "effort": "high",
+        "max_tokens": 1200,
+        "max_steps": 5,
+        "max_entities": 24,
+        "max_chat_lines": 10,
+        "max_outcomes": 5,
+        "plan_interval": 8.0,
+        "target_input_tokens": 3200,
+        "max_input_tokens": 5000,
+    },
+}
+
+
+def normalize_thinking_bracket(raw: Optional[str]) -> str:
+    """Normalize thinking bracket, aliasing 'normal' to 'medium'."""
+    val = str(raw or "").strip().lower()
+    if val == "normal":
+        return "medium"
+    if val in THINKING_BRACKETS:
+        return val
+    return "medium"
+
+
+def get_bracket_profile(raw: Optional[str]) -> Dict[str, Any]:
+    """Return a copy of the bracket profile for low/medium/high."""
+    return dict(THINKING_BRACKETS[normalize_thinking_bracket(raw)])
+
 
 class ModelType(str, Enum):
     STANDARD_CHAT = "StandardChat"
@@ -106,9 +157,18 @@ class ThinkingPolicy:
         else:
             self.model_type_override = None  # Auto
 
-        self.effort = config.get("AzerothFriend.LLM.Thinking.Effort", DEFAULT_THINKING_EFFORT).strip().lower()
+        self.bracket = normalize_thinking_bracket(
+            config.get("AzerothFriend.Autonomy.ThinkingCadence", "medium")
+        )
+        self.bracket_profile = get_bracket_profile(self.bracket)
+
+        raw_effort = config.get("AzerothFriend.LLM.Thinking.Effort")
+        if raw_effort is not None and str(raw_effort).strip():
+            self.effort = str(raw_effort).strip().lower()
+        else:
+            self.effort = str(self.bracket_profile["effort"])
         if self.effort not in ("minimal", "low", "medium", "high"):
-            self.effort = "low"
+            self.effort = str(self.bracket_profile["effort"])
 
         try:
             self.token_reserve = int(config.get("AzerothFriend.LLM.Thinking.TokenReserve", str(DEFAULT_THINKING_TOKEN_RESERVE)))

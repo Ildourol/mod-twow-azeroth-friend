@@ -48,6 +48,22 @@ namespace AzerothFriendInspector
     bool BroadcastBagsTelemetry(Player* bot, Player* targetPlayer,
                                 uint32 requestedPage, uint32 requestedPageSize,
                                 std::string& denyReason);
+
+    // Build human-readable craftable recipes & active craft lines for an owner-verified companion.
+    bool BuildCraftLines(Player* viewer, Player* bot,
+                         std::vector<std::string>& outLines,
+                         std::string& denyReason);
+
+    // Broadcast structured [FRIEND_CRAFT] telemetry via [AF1] to an owner-verified viewer.
+    bool BroadcastCraftTelemetry(Player* bot, Player* targetPlayer, std::string& denyReason);
+
+    // Build human-readable class choices, blessing orders, and totem presets for an owner-verified companion.
+    bool BuildChoicesLines(Player* viewer, Player* bot,
+                           std::vector<std::string>& outLines,
+                           std::string& denyReason);
+
+    // Broadcast structured [FRIEND_CHOICES] telemetry via [AF1] to an owner-verified viewer.
+    bool BroadcastChoicesTelemetry(Player* bot, Player* targetPlayer, std::string& denyReason);
 }
 
 #endif // MOD_AZEROTH_FRIEND_INSPECTOR_H

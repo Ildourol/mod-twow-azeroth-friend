@@ -29,7 +29,7 @@ namespace AzerothFriendAiControl
             if (!bot)
                 return nullptr;
             PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
-            if (!ai)
+            if (!ai || !ai->GetAiObjectContext())
                 return nullptr;
             Player* master = ai->GetLiveMaster();
             if (!master)
@@ -73,13 +73,20 @@ namespace AzerothFriendAiControl
 
         void SetStayPosition(PlayerbotAI* ai, Player* bot)
         {
+            if (!ai || !bot || !bot->IsInWorld())
+                return;
+            float const x = bot->GetPositionX();
+            float const y = bot->GetPositionY();
+            float const z = bot->GetPositionZ();
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                return;
             if (ai::AiObjectContext* ctx = ai->GetAiObjectContext())
             {
                 if (auto* posVal = ctx->GetValue<ai::PositionMap&>("position"))
                 {
                     ai::PositionMap& posMap = posVal->Get();
-                    posMap["stay"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
-                    posMap["return"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+                    posMap["stay"].Set(x, y, z, bot->GetMapId());
+                    posMap["return"].Set(x, y, z, bot->GetMapId());
                     posMap["random"].Reset();
                 }
             }
@@ -241,7 +248,7 @@ namespace AzerothFriendAiControl
         if (sAzerothFriendConfig->debug)
         {
             AF_LOG_DEBUG("[AzerothFriend] Lease acquired for {} ({}s, mode: {}, snapshot: {} NC / {} CBT strategies)",
-                         bot->GetName(), durationSeconds, sAzerothFriendConfig->leaseStrategyMode,
+                         bot->GetName() ? bot->GetName() : "", durationSeconds, sAzerothFriendConfig->leaseStrategyMode,
                          lease.nonCombat.size(), lease.combat.size());
         }
         return true;
@@ -389,7 +396,7 @@ namespace AzerothFriendAiControl
             if (sAzerothFriendConfig->debug)
             {
                 AF_LOG_DEBUG("[AzerothFriend] Lease released for {} ({}) - strategies {}",
-                             bot->GetName(), reason.empty() ? "plan finished" : reason,
+                             bot->GetName() ? bot->GetName() : "", reason.empty() ? "plan finished" : reason,
                              isModeHandoff ? "retained" : "restored");
             }
         }
@@ -672,7 +679,8 @@ namespace AzerothFriendAiControl
 #endif
         if (sAzerothFriendConfig->debug)
         {
-            AF_LOG_DEBUG("[AzerothFriend] NPC dwell hold acquired for {} ({}s)", bot->GetName(), effectiveDuration);
+            AF_LOG_DEBUG("[AzerothFriend] NPC dwell hold acquired for {} ({}s)",
+                         bot->GetName() ? bot->GetName() : "", effectiveDuration);
         }
         return true;
     }
@@ -721,7 +729,7 @@ namespace AzerothFriendAiControl
         if (sAzerothFriendConfig->debug)
         {
             AF_LOG_DEBUG("[AzerothFriend] NPC dwell hold cleared for {} ({})",
-                         bot->GetName(), reason.empty() ? "cleared" : reason);
+                         bot->GetName() ? bot->GetName() : "", reason.empty() ? "cleared" : reason);
         }
     }
 

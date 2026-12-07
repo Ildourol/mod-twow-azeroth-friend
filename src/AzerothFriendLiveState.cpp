@@ -161,6 +161,7 @@ void LiveStateService::Start()
         _status.sessionId.clear();
         _status.bridgeConnected = false;
         _status.bridgeAuthorized = false;
+        _refreshTimerMs = 0;
         _stopWorker.store(false, std::memory_order_release);
     }
     RefreshBotControlAsync();
@@ -188,6 +189,8 @@ void LiveStateService::Stop()
 
 void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
 {
+    try
+    {
     ACE_INET_Addr listenAddr;
     ACE_SOCK_Acceptor acceptor;
     if (listenAddr.set(cfg.port, cfg.host.c_str()) == -1 || acceptor.open(listenAddr, 1) == -1)
@@ -365,6 +368,15 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
     }
 
     acceptor.close();
+    }
+    catch (std::exception const& ex)
+    {
+        AF_LOG_ERROR("[AzerothFriend] LiveState worker exception: {}", ex.what());
+    }
+    catch (...)
+    {
+        AF_LOG_ERROR("[AzerothFriend] Unknown LiveState worker exception.");
+    }
 }
 
 void LiveStateService::Update(uint32 diffMs)
@@ -409,8 +421,22 @@ void LiveStateService::RequestFullRefresh(uint32 botGuid)
 
 void LiveStateService::RefreshBotControlAsync()
 {
-    if (_controlRefreshPending || !sAzerothFriendConfig->enable)
+    if (!sAzerothFriendConfig->enable)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _botControl.clear();
+        _ramBotEpochs.clear();
+        _initialControlLoaded = true;
         return;
+    }
+
+    if (_controlRefreshPending)
+        return;
+
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _refreshStartEpoch = _ramMutationEpoch;
+    }
 
     _controlRefreshPending = CharacterDatabase.AsyncQueryUnsafe(this, &LiveStateService::OnBotControlLoaded,
         "SELECT b.bot_guid, b.bot_name, b.mode, b.action_mode, b.personality, b.affinity, b.current_goal, b.long_term_goal, "
@@ -421,51 +447,83 @@ void LiveStateService::RefreshBotControlAsync()
         "ON s.bot_guid = b.bot_guid AND s.owner_guid = b.master_guid AND s.control_revision = b.control_revision");
 }
 
+bool LiveStateService::HasInitialControlLoaded() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _initialControlLoaded;
+}
+
 void LiveStateService::OnBotControlLoaded(QueryResult* result)
 {
     _controlRefreshPending = false;
     std::unique_ptr<QueryResult> res(result);
-    if (!res || !sAzerothFriendConfig->enable)
+    if (!sAzerothFriendConfig->enable)
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _botControl.clear();
+        _ramBotEpochs.clear();
+        _initialControlLoaded = true;
         return;
     }
 
     std::unordered_map<uint32, BotControlRecord> loaded;
     time_t const now = std::time(nullptr);
-    do
+    if (res)
     {
-        Field* f = res->Fetch();
-        BotControlRecord rec;
-        rec.botGuid = f[0].GetUInt32();
-        rec.botName = f[1].GetCppString();
-        rec.mode = f[2].GetCppString();
-        rec.actionMode = f[3].GetCppString();
-        rec.personality = f[4].GetCppString();
-        rec.affinity = f[5].GetInt32();
-        rec.currentGoal = f[6].GetCppString();
-        rec.longTermGoal = f[7].GetCppString();
-        rec.autonomyEnabled = f[8].GetBool();
-        rec.goalStatus = f[9].GetCppString();
-        rec.goalProgress = f[10].GetCppString();
-        rec.goalResult = f[11].GetCppString();
-        rec.controlRevision = f[12].GetUInt32();
-        rec.masterGuid = f[13].GetUInt32();
-        rec.enabled = f[14].GetBool();
-        rec.bridgeEnabled = f[15].GetBool();
-        rec.suggestedActions = f[16].GetCppString();
-        rec.actionSummary = f[17].GetCppString();
-        rec.refreshedAt = now;
-        loaded[rec.botGuid] = std::move(rec);
-    } while (res->NextRow());
+        do
+        {
+            Field* f = res->Fetch();
+            BotControlRecord rec;
+            rec.botGuid = f[0].GetUInt32();
+            rec.botName = f[1].GetCppString();
+            rec.mode = f[2].GetCppString();
+            rec.actionMode = f[3].GetCppString();
+            rec.personality = f[4].GetCppString();
+            rec.affinity = f[5].GetInt32();
+            rec.currentGoal = f[6].GetCppString();
+            rec.longTermGoal = f[7].GetCppString();
+            rec.autonomyEnabled = f[8].GetBool();
+            rec.goalStatus = f[9].GetCppString();
+            rec.goalProgress = f[10].GetCppString();
+            rec.goalResult = f[11].GetCppString();
+            rec.controlRevision = f[12].GetUInt32();
+            rec.masterGuid = f[13].GetUInt32();
+            rec.enabled = f[14].GetBool();
+            rec.bridgeEnabled = f[15].GetBool();
+            rec.suggestedActions = f[16].GetCppString();
+            rec.actionSummary = f[17].GetCppString();
+            rec.refreshedAt = now;
+            loaded[rec.botGuid] = std::move(rec);
+        } while (res->NextRow());
+    }
 
     std::lock_guard<std::mutex> lock(_mutex);
+    _initialControlLoaded = true;
     for (auto& entry : loaded)
     {
         auto const current = _botControl.find(entry.first);
-        if (current != _botControl.end() && current->second.controlRevision > entry.second.controlRevision)
+        if (current == _botControl.end())
+            continue;
+        auto const epochIt = _ramBotEpochs.find(entry.first);
+        bool const newerRamWrite = (epochIt != _ramBotEpochs.end() && epochIt->second > _refreshStartEpoch);
+        bool const sameOwner = (current->second.masterGuid == entry.second.masterGuid);
+        if (newerRamWrite || (sameOwner && current->second.controlRevision > entry.second.controlRevision))
             entry.second = current->second;
+    }
+    for (auto const& kv : _botControl)
+    {
+        if (loaded.find(kv.first) != loaded.end())
+            continue;
+        auto const epochIt = _ramBotEpochs.find(kv.first);
+        if (epochIt != _ramBotEpochs.end() && epochIt->second > _refreshStartEpoch)
+            loaded[kv.first] = kv.second;
+    }
+    for (auto it = _ramBotEpochs.begin(); it != _ramBotEpochs.end();)
+    {
+        if (loaded.find(it->first) == loaded.end())
+            it = _ramBotEpochs.erase(it);
+        else
+            ++it;
     }
     _botControl.swap(loaded);
 }
@@ -484,6 +542,7 @@ void LiveStateService::UpsertBotControl(BotControlRecord const& rec)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     _botControl[rec.botGuid] = rec;
+    _ramBotEpochs[rec.botGuid] = ++_ramMutationEpoch;
 }
 
 std::vector<BotControlRecord> LiveStateService::GetControlledBots() const

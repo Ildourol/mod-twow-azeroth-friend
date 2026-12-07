@@ -1,5 +1,6 @@
 """Cognitive planner coordinating prompts, token reuse, debouncing, and plan generation."""
 
+import inspect
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,6 +16,7 @@ from friend_action_catalog import (
 from friend_co_processor import ChatterCoProcessor
 from friend_context import ContextBuilder, ContextBudget, PlanningContext
 from friend_llm import LLMClient
+from friend_thinking import get_bracket_profile, normalize_thinking_bracket
 from friend_memory import WorkingMemory
 from friend_mindset import MindsetManager
 from friend_tactics import TacticsStore
@@ -154,14 +156,18 @@ class CognitivePlanner:
             return plan, thought, None, {"downtime": routine}
 
         # Autonomy Throttling on routine idle_tick
+        cadence = normalize_thinking_bracket(
+            state.get("mindset", {}).get("thinking_cadence") or state.get("thinking_cadence") or "medium"
+        )
+        bracket_profile = get_bracket_profile(cadence)
+
         if event_type == "idle_tick":
             if not bot_info.get("autonomy_enabled"):
                 logger.debug("Bot %d autonomy disabled; skipping routine idle_tick LLM call (0 tokens).", bot_guid)
                 return None, "", None, {}
 
             last_time = self._last_plan_time.get(bot_guid, 0.0)
-            cadence = str(state.get("mindset", {}).get("thinking_cadence") or state.get("thinking_cadence") or "normal").lower()
-            idle_interval = 4.0 if cadence == "high" else (120.0 if cadence == "low" else 60.0)
+            idle_interval = max(60.0, float(bracket_profile["plan_interval"])) if cadence != "high" else float(bracket_profile["plan_interval"])
             if now - last_time < idle_interval:
                 return None, "", None, {}
 
@@ -285,6 +291,7 @@ class CognitivePlanner:
                 encounter=encounter,
                 companion_speech=self.companion_speech_allowed,
                 tactics_context=tactics_context,
+                thinking_bracket=cadence,
             )
             self._last_context = context
             if context.overflow:
@@ -325,7 +332,15 @@ class CognitivePlanner:
             messages.append({"role": "user", "content": user_prompt})
 
         logger.info("Sending planning request to LLM for bot %s (%d)...", bot_info.get("bot_name"), bot_guid)
-        response_json = self.llm_client.generate_json_plan(messages, event_type=event_type)
+        gen_sig = inspect.signature(self.llm_client.generate_json_plan).parameters
+        if "thinking_bracket" in gen_sig or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_sig.values()):
+            response_json = self.llm_client.generate_json_plan(
+                messages, event_type=event_type, thinking_bracket=cadence
+            )
+        else:
+            response_json = self.llm_client.generate_json_plan(
+                messages, event_type=event_type
+            )
 
         if not response_json:
             logger.warning("No valid response received from LLM")
@@ -394,10 +409,13 @@ class CognitivePlanner:
         # Validate the plan against the shared catalogue. The server executor only
         # accepts these names, so anything else is dropped here (with a reason)
         # instead of being queued as an action that can never run.
+        effective_max_steps = min(self.max_plan_steps, int(bracket_profile["max_steps"]))
+        if self.action_queue_enabled:
+            effective_max_steps = min(5, effective_max_steps)
         resolved_plan = self._resolve_entity_references(plan, state, bot_guid=bot_guid)
         validated_plan, rejects = normalize_plan(
             resolved_plan,
-            max_steps=min(5, self.max_plan_steps) if self.action_queue_enabled else self.max_plan_steps,
+            max_steps=effective_max_steps,
             authority=granted_authority,
             allow_raw_passthrough=effective_passthrough,
             action_queue_enabled=self.action_queue_enabled)

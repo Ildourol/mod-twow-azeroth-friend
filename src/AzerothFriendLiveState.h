@@ -144,6 +144,7 @@ namespace AzerothFriend
         void PublishSection(uint32 botGuid, uint32 controlRevision, LiveSection section, std::string const& payloadJson);
         void RequestFullRefresh(uint32 botGuid);
         void RefreshBotControlAsync();
+        bool HasInitialControlLoaded() const;
 
         bool GetBotControl(uint32 botGuid, BotControlRecord& out) const;
         void UpsertBotControl(BotControlRecord const& rec);
@@ -169,6 +170,7 @@ namespace AzerothFriend
         void OnBotControlLoaded(QueryResult* result);
         mutable std::mutex _mutex;
         std::unordered_map<uint32, BotControlRecord> _botControl;
+        std::unordered_map<uint32, uint64> _ramBotEpochs;
         std::unordered_map<uint32, BotActionSummary> _lastActions;
         std::unordered_map<uint32, std::deque<CompanionMemoryEntry>> _memoryLogs;
         std::unordered_map<uint32, std::string> _memorySummaries;
@@ -177,6 +179,9 @@ namespace AzerothFriend
         BridgeDiagnostics _diagnostics;
         LiveStateStatus _status;
         uint32 _refreshTimerMs = 0;
+        uint64 _ramMutationEpoch = 0;
+        uint64 _refreshStartEpoch = 0;
+        bool _initialControlLoaded = false;
         bool _controlRefreshPending = false;
         std::atomic<bool> _stopWorker{false};
         std::thread _workerThread;

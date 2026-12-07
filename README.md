@@ -36,7 +36,7 @@
 - `.af mode <bot> <automatic|combat|travel|idle|social>` — Set companion posture/mode.
 - `.af memory <bot> [clear|<note>]` — View, clear, or add a note to the companion's unified memory & log summary.
 - `.af debug [errors|clear|on|off|status]` — Inspect recent errors/plan failures or toggle debug logging live.
-- `.af run <bot|@role> <action> [args]` — Dispatch validated owner-authorized actions (`follow`, `stay`, `attack`, `talk_to`, `accept_quest`, `turn_in_quest`, `repair_errand`, `sell_junk_preview`, `sell_junk`, `fish_start`, `grind`, `cc_mark`, `spread`, etc.).
+- `.af run <bot|@role> <action> [args]` — Dispatch validated owner-authorized actions (`follow`, `stay`, `attack`, `talk_to`, `accept_quest`, `turn_in_quest`, `repair_errand`, `sell_junk_preview`, `sell_junk`, `fish_start`, `fish_status`, `fish_cancel`, `gather_start`, `gather_status`, `gather_cancel`, `loot_sweep`, `grind`, `engage`, `cc_mark`, `spread`, `spread_reset`, `class_choice`, `blessing_assign`, `totem_preset`, `dungeon_step`, `raid_tactic`, etc.).
 - `.af hunt <bot> [start|status|cancel]` — Manage bounded hunting sessions.
 - `.af party_ready [@all|@tank|@heal|@dps|@melee|@ranged]` — Check party readiness and block reasons.
 - `.af cancel <bot|@role> [all|queue|plan|fishing|errands|hunt]` — Cancel active module work.

@@ -1,6 +1,7 @@
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendAutopilot.h"
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendCommand.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendEnvironment.h"
@@ -13,7 +14,11 @@
 #include "Objects/Player.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <ctime>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -37,7 +42,42 @@ namespace
 
     std::mutex                          g_watchMutex;
     std::unordered_map<uint64_t, Watch> g_watches;
+    std::atomic<bool>                   g_hasWatches{ false };
     uint32_t                            g_watchTimer = 0;
+    std::mutex                          g_overviewTelemetryMutex;
+    std::unordered_map<uint64_t, std::pair<uint64_t, std::chrono::steady_clock::time_point>> g_lastOverviewTelemetry;
+
+    bool ParseStrictUInt64(std::string const& s, uint64_t& out)
+    {
+        if (s.empty())
+            return false;
+        uint64_t value = 0;
+        for (unsigned char c : s)
+        {
+            if (c < '0' || c > '9')
+                return false;
+            uint64_t const digit = static_cast<uint64_t>(c - '0');
+            if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10)
+                return false;
+            value = value * 10 + digit;
+        }
+        out = value;
+        return true;
+    }
+
+    bool ParseStrictUInt32(std::string const& s, uint32_t& out)
+    {
+        uint64_t value = 0;
+        if (!ParseStrictUInt64(s, value) || value > std::numeric_limits<uint32_t>::max())
+            return false;
+        out = static_cast<uint32_t>(value);
+        return true;
+    }
+
+    bool ParseBotLowGuid(std::string const& s, uint32_t& outGuid)
+    {
+        return ParseStrictUInt32(s, outGuid) && outGuid != 0;
+    }
 
     void Send(Player* to, std::string const& prefix, std::string const& body)
     {
@@ -96,9 +136,34 @@ namespace
     void SendPage(Player* to, std::string const& prefix, uint64_t guid, std::string const& page, std::vector<std::string> const& lines)
     {
         Send(to, prefix, SafeFormat("B\t{}\t{}", guid, page));
+        std::string batch;
+        batch.reserve(kPieceBytes);
+        bool hasLineInBatch = false;
+        auto flushBatch = [&]() {
+            if (hasLineInBatch)
+            {
+                Send(to, prefix, std::string("P\te\t") + batch);
+                batch.clear();
+                hasLineInBatch = false;
+            }
+        };
+
         for (std::string const& raw : lines)
         {
             std::string const line = Clean(raw);
+            if (line.size() <= kPieceBytes)
+            {
+                size_t const needed = (hasLineInBatch ? 1 : 0) + line.size();
+                if (hasLineInBatch && batch.size() + needed > kPieceBytes)
+                    flushBatch();
+                if (hasLineInBatch)
+                    batch.push_back('\n');
+                batch += line;
+                hasLineInBatch = true;
+                continue;
+            }
+
+            flushBatch();
             size_t pos = 0;
             do
             {
@@ -113,6 +178,7 @@ namespace
                 pos += len;
             } while (pos < line.size());
         }
+        flushBatch();
         Send(to, prefix, SafeFormat("Z\t{}\t{}", guid, page));
     }
 
@@ -152,23 +218,27 @@ namespace
                 std::string const zone = AzerothFriendProgress::ZoneName(bot->GetZoneId());
                 std::string const doing = isEnrolled ? it->second.doing : "";
 
+                std::string const botName = SanitizeUTF8(bot->GetName() ? bot->GetName() : "");
+                std::string const safeZone = SanitizeUTF8(zone.empty() ? "In World" : zone);
+                std::string const safeDoing = SanitizeUTF8(doing);
                 Send(player, prefix, SafeFormat("L\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                                               lowGuid, Clean(bot->GetName()), uint32_t(bot->GetLevel()),
+                                               lowGuid, Clean(botName), uint32_t(bot->GetLevel()),
                                                uint32_t(bot->GetClass()),
-                                               Utf8Truncate(Clean(zone.empty() ? "In World" : zone), 48),
+                                               Utf8Truncate(Clean(safeZone), 48),
                                                tier, state,
-                                               Utf8Truncate(Clean(doing), 80)));
+                                               Utf8Truncate(Clean(safeDoing), 80)));
                 ++count;
             }
             Send(player, prefix, SafeFormat("LZ\t{}", count));
         }
         else if (cmd == "PAGE" && parts.size() >= 3)
         {
-            uint64_t guid = 0;
-            try { guid = std::stoull(parts[1]); } catch (...) { return; }
+            uint32_t guid = 0;
+            if (!ParseBotLowGuid(parts[1], guid))
+                return;
             std::string const& pageName = parts[2];
 
-            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(guid)));
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid));
             if (!bot || !bot->IsInWorld())
             {
                 Send(player, prefix, SafeFormat("G\t{}", guid));
@@ -208,10 +278,10 @@ namespace
             {
                 uint32 reqPage = 1;
                 uint32 reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
-                if (parts.size() >= 4)
-                    try { reqPage = static_cast<uint32>(std::stoul(parts[3])); } catch (...) { reqPage = 1; }
-                if (parts.size() >= 5)
-                    try { reqPageSize = static_cast<uint32>(std::stoul(parts[4])); } catch (...) { reqPageSize = AzerothFriendInspector::kDefaultBagPageSize; }
+                if (parts.size() >= 4 && !ParseStrictUInt32(parts[3], reqPage))
+                    reqPage = 1;
+                if (parts.size() >= 5 && !ParseStrictUInt32(parts[4], reqPageSize))
+                    reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
                 if (!AzerothFriendInspector::BuildBagPageLines(player, bot, reqPage, reqPageSize, lines, denyReason))
                 {
                     Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
@@ -221,18 +291,59 @@ namespace
                 AzerothFriendInspector::BroadcastBagsTelemetry(bot, player, reqPage, reqPageSize, denyReason);
                 return;
             }
+            if (pageName == "craft")
+            {
+                if (!AzerothFriendInspector::BuildCraftLines(player, bot, lines, denyReason))
+                {
+                    Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
+                    return;
+                }
+                SendPage(player, prefix, guid, pageName, lines);
+                AzerothFriendInspector::BroadcastCraftTelemetry(bot, player, denyReason);
+                return;
+            }
+            if (pageName == "choices")
+            {
+                if (!AzerothFriendInspector::BuildChoicesLines(player, bot, lines, denyReason))
+                {
+                    Send(player, prefix, SafeFormat("M\t{}", Clean(denyReason.empty() ? "Companion unavailable or not owned by you." : denyReason)));
+                    return;
+                }
+                SendPage(player, prefix, guid, pageName, lines);
+                AzerothFriendInspector::BroadcastChoicesTelemetry(bot, player, denyReason);
+                return;
+            }
 
             if (Autopilot_MonitorPage(bot, pageName, lines))
                 SendPage(player, prefix, guid, pageName, lines);
             if (pageName == "overview")
-                AzerothFriendEnvironment::instance()->BroadcastTelemetry(bot, player);
+            {
+                AzerothFriend::EnsureNativeCompanion(player, bot);
+                uint64_t const viewerGuid = player->GetObjectGuid().GetCounter();
+                auto const now = std::chrono::steady_clock::now();
+                bool shouldBroadcast = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_overviewTelemetryMutex);
+                    auto it = g_lastOverviewTelemetry.find(viewerGuid);
+                    if (it == g_lastOverviewTelemetry.end() ||
+                        it->second.first != guid ||
+                        (now - it->second.second) >= std::chrono::seconds(6))
+                    {
+                        g_lastOverviewTelemetry[viewerGuid] = { guid, now };
+                        shouldBroadcast = true;
+                    }
+                }
+                if (shouldBroadcast && sAFEnvironment)
+                    sAFEnvironment->BroadcastTelemetry(bot, player);
+            }
         }
-        else if ((cmd == "DIAG" || cmd == "GEAR" || cmd == "BAGS") && parts.size() >= 2)
+        else if ((cmd == "DIAG" || cmd == "GEAR" || cmd == "BAGS" || cmd == "CRAFT" || cmd == "CHOICES") && parts.size() >= 2)
         {
-            uint64_t guid = 0;
-            try { guid = std::stoull(parts[1]); } catch (...) { return; }
+            uint32_t guid = 0;
+            if (!ParseBotLowGuid(parts[1], guid))
+                return;
 
-            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(guid)));
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid));
             if (!bot || !bot->IsInWorld())
             {
                 Send(player, prefix, SafeFormat("G\t{}", guid));
@@ -250,14 +361,18 @@ namespace
                 ok = AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, player, denyReason);
             else if (cmd == "GEAR")
                 ok = AzerothFriendInspector::BroadcastGearTelemetry(bot, player, denyReason);
+            else if (cmd == "CRAFT")
+                ok = AzerothFriendInspector::BroadcastCraftTelemetry(bot, player, denyReason);
+            else if (cmd == "CHOICES")
+                ok = AzerothFriendInspector::BroadcastChoicesTelemetry(bot, player, denyReason);
             else
             {
                 uint32 reqPage = 1;
                 uint32 reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
-                if (parts.size() >= 3)
-                    try { reqPage = static_cast<uint32>(std::stoul(parts[2])); } catch (...) { reqPage = 1; }
-                if (parts.size() >= 4)
-                    try { reqPageSize = static_cast<uint32>(std::stoul(parts[3])); } catch (...) { reqPageSize = AzerothFriendInspector::kDefaultBagPageSize; }
+                if (parts.size() >= 3 && !ParseStrictUInt32(parts[2], reqPage))
+                    reqPage = 1;
+                if (parts.size() >= 4 && !ParseStrictUInt32(parts[3], reqPageSize))
+                    reqPageSize = AzerothFriendInspector::kDefaultBagPageSize;
                 ok = AzerothFriendInspector::BroadcastBagsTelemetry(bot, player, reqPage, reqPageSize, denyReason);
             }
             if (!ok)
@@ -265,16 +380,23 @@ namespace
         }
         else if (cmd == "WATCH" && parts.size() >= 2)
         {
-            uint64_t guid = 0;
-            try { guid = std::stoull(parts[1]); } catch (...) { return; }
+            uint32_t guid = 0;
+            if (!ParseBotLowGuid(parts[1], guid))
+                return;
 
-            if (player->GetSession()->GetSecurity() < SEC_DEVELOPER)
+            if (!player->GetSession() || player->GetSession()->GetSecurity() < SEC_DEVELOPER)
             {
                 Send(player, prefix, "W\toff\t0\t-\tDeveloper permissions required for camera watch");
                 return;
             }
 
-            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(guid)));
+            if (!player->IsInWorld() || !player->GetMap())
+            {
+                Send(player, prefix, "W\toff\t0\t-\tPlayer is not in world");
+                return;
+            }
+
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid));
             if (!bot || !bot->IsInWorld())
             {
                 Send(player, prefix, "W\toff\t0\t-\tBot not found");
@@ -299,8 +421,10 @@ namespace
                 Watch w;
                 w.bot = guid;
                 g_watches[player->GetObjectGuid().GetCounter()] = w;
+                g_hasWatches.store(true, std::memory_order_release);
             }
-            Send(player, prefix, SafeFormat("W\ton\t{}\t{}\tWatching", guid, bot->GetName()));
+            std::string const botName = Clean(SanitizeUTF8(bot->GetName() ? bot->GetName() : ""));
+            Send(player, prefix, SafeFormat("W\ton\t{}\t{}\tWatching", guid, botName));
         }
         else if (cmd == "UNWATCH")
         {
@@ -308,36 +432,51 @@ namespace
             {
                 std::lock_guard<std::mutex> lock(g_watchMutex);
                 g_watches.erase(player->GetObjectGuid().GetCounter());
+                g_hasWatches.store(!g_watches.empty(), std::memory_order_release);
             }
             Send(player, prefix, "W\toff\t0\t-\tCamera returned");
         }
         else if (cmd == "GOTO" && parts.size() >= 2)
         {
-            uint64_t guid = 0;
-            try { guid = std::stoull(parts[1]); } catch (...) { return; }
+            uint32_t guid = 0;
+            if (!ParseBotLowGuid(parts[1], guid))
+                return;
 
-            if (player->GetSession()->GetSecurity() < SEC_DEVELOPER)
+            if (!player->GetSession() || player->GetSession()->GetSecurity() < SEC_DEVELOPER)
             {
                 Send(player, prefix, "M\tDeveloper permissions required for GOTO");
                 return;
             }
 
-            if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, static_cast<uint32>(guid))))
+            if (!player->IsInWorld())
+                return;
+
+            if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid)))
             {
-                if (!CanInspect(player, bot))
+                if (!CanInspect(player, bot) || !bot->GetMap())
                 {
                     Send(player, prefix, "M\tCompanion not owned by you.");
                     return;
                 }
-                player->TeleportTo(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation());
-                Send(player, prefix, SafeFormat("M\tTeleported to {}", bot->GetName()));
+                float const x = bot->GetPositionX();
+                float const y = bot->GetPositionY();
+                float const z = bot->GetPositionZ();
+                float const o = bot->GetOrientation();
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(o))
+                {
+                    Send(player, prefix, "M\tBot coordinates are invalid.");
+                    return;
+                }
+                player->TeleportTo(bot->GetMapId(), x, y, z, o);
+                std::string const botName = Clean(SanitizeUTF8(bot->GetName() ? bot->GetName() : ""));
+                Send(player, prefix, SafeFormat("M\tTeleported to {}", botName));
             }
         }
         else if (cmd == "CMD" && parts.size() >= 3)
         {
             std::string const& sub = parts[1];
             std::string const& name = parts[2];
-            if ((sub == "on" || sub == "off" || sub == "replan") && !Autopilot_IsActive())
+            if ((sub == "on" || sub == "off") && !Autopilot_IsActive())
             {
                 Send(player, prefix, "M\tAutopilot is disabled on the server.");
                 return;
@@ -364,6 +503,12 @@ void Monitor_LoadConfig()
 
 void Monitor_Update(uint32_t diff)
 {
+    if (!g_hasWatches.load(std::memory_order_acquire))
+    {
+        g_watchTimer = 0;
+        return;
+    }
+
     g_watchTimer += diff;
     if (g_watchTimer < 1000)
         return;
@@ -373,7 +518,10 @@ void Monitor_Update(uint32_t diff)
     {
         std::lock_guard<std::mutex> lock(g_watchMutex);
         if (g_watches.empty())
+        {
+            g_hasWatches.store(false, std::memory_order_release);
             return;
+        }
         watches.assign(g_watches.begin(), g_watches.end());
     }
 
@@ -386,12 +534,13 @@ void Monitor_Update(uint32_t diff)
         std::lock_guard<std::mutex> lock(g_watchMutex);
         for (uint64_t w : finished)
             g_watches.erase(w);
+        g_hasWatches.store(!g_watches.empty(), std::memory_order_release);
     }
 }
 
 void Monitor_HandleCommand(Player* player, std::string const& payload)
 {
-    if (!player || !player->GetSession() || !sAzerothFriendConfig->enable)
+    if (!player || !player->GetSession() || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
         return;
 
     if (!g_mc.enable || player->GetSession()->GetSecurity() < g_mc.minSecurity)
@@ -420,7 +569,7 @@ AzerothFriendMonitorScript::AzerothFriendMonitorScript()
 
 bool AzerothFriendMonitorScript::OnAddonMessage(Player* player, std::string const& msg)
 {
-    if (!player || !player->GetSession() || !sAzerothFriendConfig->enable)
+    if (!player || !player->GetSession() || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
         return false;
 
     std::string prefix;
@@ -453,6 +602,7 @@ void AzerothFriendMonitorScript::OnBeforeTeleport(Player* player, uint32 /*mapId
     {
         ReleaseView(player);
         g_watches.erase(guid);
+        g_hasWatches.store(!g_watches.empty(), std::memory_order_release);
     }
 }
 
@@ -462,6 +612,11 @@ void AzerothFriendMonitorScript::OnLogout(Player* player)
         return;
 
     uint64_t const guid = player->GetObjectGuid().GetCounter();
+    {
+        std::lock_guard<std::mutex> lock(g_overviewTelemetryMutex);
+        g_lastOverviewTelemetry.erase(guid);
+    }
     std::lock_guard<std::mutex> lock(g_watchMutex);
     g_watches.erase(guid);
+    g_hasWatches.store(!g_watches.empty(), std::memory_order_release);
 }

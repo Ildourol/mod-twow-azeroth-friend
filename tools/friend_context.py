@@ -20,6 +20,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from friend_thinking import get_bracket_profile, normalize_thinking_bracket
+
 DEFAULT_TARGET_INPUT_TOKENS = 2000
 DEFAULT_MAX_INPUT_TOKENS = 5000
 MAX_ENTITIES = 6
@@ -148,11 +150,26 @@ class ContextBuilder:
     """Assemble a bounded, self-contained planning context."""
 
     def __init__(self, budget: Optional[ContextBudget] = None, max_entities: int = MAX_ENTITIES,
-                 max_chat_lines: int = MAX_CHAT_LINES, max_outcomes: int = MAX_OUTCOMES) -> None:
+                 max_chat_lines: int = MAX_CHAT_LINES, max_outcomes: int = MAX_OUTCOMES,
+                 thinking_bracket: Optional[str] = None) -> None:
+        self.thinking_bracket = normalize_thinking_bracket(thinking_bracket) if thinking_bracket else None
+        if self.thinking_bracket and budget is None:
+            prof = get_bracket_profile(self.thinking_bracket)
+            budget = ContextBudget(
+                target_input_tokens=int(prof["target_input_tokens"]),
+                max_input_tokens=int(prof["max_input_tokens"]),
+            )
+            max_entities = int(prof["max_entities"])
+            max_chat_lines = int(prof["max_chat_lines"])
+            max_outcomes = int(prof["max_outcomes"])
         self.budget = (budget or ContextBudget()).clamp()
         self.max_entities = max(1, int(max_entities))
         self.max_chat_lines = max(0, int(max_chat_lines))
         self.max_outcomes = max(0, int(max_outcomes))
+
+    @classmethod
+    def for_bracket(cls, bracket: Optional[str] = None, budget: Optional[ContextBudget] = None) -> "ContextBuilder":
+        return cls(budget=budget, thinking_bracket=bracket)
 
     # ---------------------------------------------------------------- building
     def build(
@@ -170,7 +187,18 @@ class ContextBuilder:
         encounter: Optional[Dict[str, Any]] = None,
         companion_speech: bool = False,
         tactics_context: str = "",
+        thinking_bracket: Optional[str] = None,
     ) -> PlanningContext:
+        active_bracket = normalize_thinking_bracket(thinking_bracket or self.thinking_bracket or "medium")
+        if thinking_bracket:
+            prof = get_bracket_profile(active_bracket)
+            entities_limit = int(prof["max_entities"])
+            chat_limit = int(prof["max_chat_lines"])
+            outcomes_limit = int(prof["max_outcomes"])
+        else:
+            entities_limit = self.max_entities
+            chat_limit = self.max_chat_lines
+            outcomes_limit = self.max_outcomes
         bot_guid = int(bot_info.get("bot_guid") or 0)
         env = environment_of(state)
         control = _as_dict(state.get("control"))
@@ -187,11 +215,12 @@ class ContextBuilder:
         revision = state.get("control_revision", bot_info.get("control_revision"))
         action_mode = str(state.get("action_mode") or control.get("action_mode") or bot_info.get("action_mode") or "travel").lower()
         mandatory.append(
-            "Control revision: %s | Action mode: %s | Autonomy: %s"
+            "Control revision: %s | Action mode: %s | Autonomy: %s | Thinking bracket: %s"
             % (
                 _fmt_num(revision, "n/a"),
                 action_mode.upper(),
                 "ON" if (state.get("autonomy_enabled", bot_info.get("autonomy_enabled")) in (1, True, "1", "true")) else "OFF",
+                active_bracket,
             )
         )
         memory_summary = str(state.get("memory_summary") or control.get("memory_summary") or bot_info.get("memory_summary") or "").strip()
@@ -210,7 +239,7 @@ class ContextBuilder:
         mandatory.extend(self._render_vitals(bot_info, state))
         if owner:
             mandatory.extend(self._render_owner(owner))
-        entities, dropped_entities = relevant_entities(env, self.max_entities)
+        entities, dropped_entities = relevant_entities(env, entities_limit)
         mandatory.extend(self._render_environment(env, entities))
         if dropped_entities:
             dropped.append("peripheral_entities:%d" % dropped_entities)
@@ -237,12 +266,12 @@ class ContextBuilder:
             mandatory.append("Blocker on active goal: " + str(blocker))
 
         if memory is not None and hasattr(memory, "get_correlated_outcomes"):
-            correlated = list(memory.get_correlated_outcomes(bot_guid))[-self.max_outcomes:]
+            correlated = list(memory.get_correlated_outcomes(bot_guid))[-outcomes_limit:]
             if correlated:
                 from friend_summaries import format_correlated_outcomes
-                optional_outcomes.extend(format_correlated_outcomes(correlated, limit=self.max_outcomes))
+                optional_outcomes.extend(format_correlated_outcomes(correlated, limit=outcomes_limit))
         if memory is not None and hasattr(memory, "get_outcomes"):
-            for outcome in list(memory.get_outcomes(bot_guid))[-self.max_outcomes:]:
+            for outcome in list(memory.get_outcomes(bot_guid))[-outcomes_limit:]:
                 line = str(outcome)
                 if line not in optional_outcomes:
                     optional_outcomes.append(line)
@@ -250,8 +279,8 @@ class ContextBuilder:
         # --- 4. Chat and historical summary (optional) ------------------------
         lines = list(chat_lines or [])
         if memory is not None and hasattr(memory, "get_dialogue"):
-            lines = list(memory.get_dialogue(bot_guid, limit=self.max_chat_lines)) or lines
-        for line in lines[-self.max_chat_lines:] if self.max_chat_lines else []:
+            lines = list(memory.get_dialogue(bot_guid, limit=chat_limit)) or lines
+        for line in lines[-chat_limit:] if chat_limit else []:
             optional_chat.append(str(line))
 
         if memory is not None and hasattr(memory, "get_summaries"):

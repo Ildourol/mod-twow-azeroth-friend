@@ -11,7 +11,12 @@ enum class BotNeedKind : uint8
     None,
     Health,
     Mana,
-    Survival
+    Survival,
+    PartyResurrect,
+    PartyHeal,
+    PetCare,
+    BagFull,
+    GearRepair
 };
 
 struct BotNeedAssessment
@@ -24,8 +29,16 @@ struct BotNeedAssessment
     std::string KindName() const;
 };
 
+struct BotNeedArbitration
+{
+    bool takeControl = false;
+    std::string posture;
+    BotNeedAssessment need;
+};
+
 // Deterministic arbitration input. This does not issue commands; it decides when
-// recovery/survival should own the control slot instead of the LLM or errands.
+// recovery/survival/upkeep should own the control slot instead of the LLM or errands.
 BotNeedAssessment AssessBotNeeds(Player const* bot);
+BotNeedArbitration ArbitrateBotNeeds(Player const* bot);
 
 #endif // MOD_AZEROTH_FRIEND_NEEDS_H

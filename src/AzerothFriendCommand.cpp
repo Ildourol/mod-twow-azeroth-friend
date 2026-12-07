@@ -181,10 +181,31 @@ namespace
             return "auto_cc";
         if (lower == "focusfire")
             return "focus_fire";
-        if (lower == "stopcombat")
+        if (lower == "stopcombat" || lower == "stop_attacking" || lower == "stopattacking" ||
+            lower == "cease_fire" || lower == "stand_down")
             return "stop_combat";
-        if (lower == "eatdrink")
+        if (lower == "attackmytarget" || lower == "attack_target")
+            return "attack_my_target";
+        if (lower == "run_away" || lower == "retreat")
+            return "flee";
+        if (lower == "hold" || lower == "hold_position")
+            return "stay";
+        if (lower == "eatdrink" || lower == "rest")
             return "eat_drink";
+        if (lower == "eat")
+            return "food";
+        if (lower == "buff")
+            return "rebuff";
+        if (lower == "readycheck" || lower == "ready_check")
+            return "ready";
+        if (lower == "release_spirit")
+            return "release";
+        if (lower == "corpse_run" || lower == "corpserun" || lower == "res" || lower == "rez" || lower == "resurrect")
+            return "revive";
+        if (lower == "campfire" || lower == "cook")
+            return "campfire_cook";
+        if (lower == "fish")
+            return "fish_start";
         if (lower == "grindnearby")
             return "grind_nearby";
         if (lower == "hunt")
@@ -193,6 +214,76 @@ namespace
             return "hunt_status";
         if (lower == "huntcancel")
             return "hunt_cancel";
+        if (lower == "lootall")
+            return "loot_all";
+        if (lower == "lootsweep")
+            return "loot_sweep";
+        if (lower == "lootfilter" || lower == "ll")
+            return "loot_filter";
+        if (lower == "openitems" || lower == "open_boxes")
+            return "open_items";
+        if (lower == "equipupgrades" || lower == "autogear")
+            return "equip_upgrades";
+        if (lower == "selljunk")
+            return "sell_junk";
+        if (lower == "selljunk_preview")
+            return "sell_junk_preview";
+        if (lower == "repairerrand")
+            return "repair_errand";
+        if (lower == "acceptall" || lower == "acceptallquests" || lower == "accept_quests")
+            return "accept_all_quests";
+        if (lower == "acceptquest")
+            return "accept_quest";
+        if (lower == "turnin" || lower == "turnin_quest" || lower == "turninquest" || lower == "complete_quest")
+            return "turn_in_quest";
+        if (lower == "talk" || lower == "talkto")
+            return "talk_to";
+        if (lower == "quests")
+            return "quest_summary";
+        if (lower == "learn" || lower == "train")
+            return "trainer_learn";
+        if (lower == "hearth" || lower == "use_hearthstone")
+            return "hearthstone";
+        if (lower == "leave")
+            return "leave_group";
+        if (lower == "giveleader")
+            return "give_leader";
+        if (lower == "share" || lower == "sharequest" || lower == "share_quest")
+            return "group_share";
+        if (lower == "heal_potion" || lower == "healingpotion")
+            return "healing_potion";
+        if (lower == "manapotion" || lower == "mana_pot")
+            return "mana_potion";
+        if (lower == "health_stone")
+            return "healthstone";
+        if (lower == "classchoice")
+            return "class_choice";
+        if (lower == "blessing" || lower == "blessingassign")
+            return "blessing_assign";
+        if (lower == "totem" || lower == "totempreset")
+            return "totem_preset";
+        if (lower == "dungeonstep")
+            return "dungeon_step";
+        if (lower == "raidtactic")
+            return "raid_tactic";
+        if (lower == "savemana" || lower == "conserve_mana")
+            return "save_mana";
+        if (lower == "setguard")
+            return "set_guard";
+        if (lower == "bindhome" || lower == "set_home" || lower == "sethome" || lower == "bind")
+            return "bind_home";
+        if (lower == "attackrti")
+            return "attack_rti";
+        if (lower == "pullrti")
+            return "pull_rti";
+        if (lower == "attackers")
+            return "tell_attackers";
+        if (lower == "buyback")
+            return "buy_back";
+        if (lower == "clean_quest_log")
+            return "clean_quests";
+        if (lower == "dispel" || lower == "cleanse" || lower == "decurse")
+            return "cure";
         return lower;
     }
 
@@ -212,8 +303,11 @@ namespace
             return (action == "pull")
                 ? "pull [guid] [seconds 0..60] [ranged|body]"
                 : "pull_back [guid] [seconds 0..60] [ranged|body]";
-        if (action == "aoe" || action == "auto_cc" || action == "focus_fire" || action == "kite")
-            return "aoe|auto_cc|focus_fire|kite [on|off|toggle]";
+        if (action == "aoe" || action == "auto_cc" || action == "focus_fire" || action == "kite" ||
+            action == "focus" || action == "threat" || action == "boost" || action == "cc" || action == "maintenance")
+            return "aoe|auto_cc|focus_fire|kite|focus|threat|boost|cc|maintenance [on|off|toggle]";
+        if (action == "assist")
+            return "assist [dps|tank|aoe]";
         if (action == "engage")
             return "engage";
         if (action == "spread")
@@ -224,6 +318,8 @@ namespace
             return "cc_mark [star|circle|diamond|triangle|moon|square|cross|skull]";
         if (action == "cast")
             return "cast <spellId|spellName> [targetGuid]";
+        if (action == "cast_on")
+            return "cast_on <spell> <target>";
         if (action == "strategy")
             return "strategy <spec>";
         if (action == "wait")
@@ -234,12 +330,16 @@ namespace
             return "say <text>";
         if (action == "open" || action == "interact" || action == "duel_start")
             return "open|interact|duel_start <guid>";
+        if (action == "talk_to")
+            return "talk_to [guid|name]";
         if (action == "nearby_quests")
             return "nearby_quests [radius 5..60]";
         if (action == "accept_all_quests")
             return "accept_all_quests";
-        if (action == "accept_quest" || action == "turn_in_quest")
-            return "accept_quest|turn_in_quest <questId>";
+        if (action == "accept_quest" || action == "turn_in_quest" || action == "drop_quest")
+            return "accept_quest|turn_in_quest|drop_quest <questId>";
+        if (action == "quest_summary")
+            return "quest_summary [all]";
         if (action == "quest_do")
             return "quest_do <questId>";
         if (action == "set_action_mode")
@@ -250,6 +350,12 @@ namespace
             return "goto_npc|goto_player <name>";
         if (action == "goto_zone")
             return "goto_zone <zone>";
+        if (action == "travel_to" || action == "taxi")
+            return (action == "taxi") ? "taxi <destination>" : "travel_to <destination>";
+        if (action == "roam_nearby")
+            return "roam_nearby [radius]";
+        if (action == "disperse")
+            return "disperse [distance 2..25]";
         if (action == "trade_set_item")
             return "trade_set_item <item> [count]";
         if (action == "trade_clear_item" || action == "disenchant")
@@ -268,6 +374,24 @@ namespace
             return "ah_buy <item> [price]";
         if (action == "fish_start")
             return "fish_start [duration_seconds 15..300]";
+        if (action == "gather_start")
+            return "gather_start [all|herbalism|mining|skinning|lockpicking|loot] [duration_seconds 15..300] [radius 10..80]";
+        if (action == "gather_status" || action == "gather_cancel")
+            return (action == "gather_status") ? "gather_status" : "gather_cancel";
+        if (action == "loot_sweep")
+            return "loot_sweep [radius 5..60]";
+        if (action == "loot_filter")
+            return "loot_filter <filter|all|base|normal|gray|quest|skill|trade|trash|use|vendor|equip|disenchant|?> [item]";
+        if (action == "class_choice")
+            return "class_choice <aura|aspect|curse|poison_mh|poison_oh|sting|pet> <value|auto>";
+        if (action == "blessing_assign")
+            return "blessing_assign <class|player> <might|wisdom|kings|salvation|sanctuary|light|auto>";
+        if (action == "totem_preset")
+            return "totem_preset <earth|fire|water|air|mode|preset|drop> [value]";
+        if (action == "dungeon_step")
+            return "dungeon_step <strategy>";
+        if (action == "raid_tactic")
+            return "raid_tactic <tactic>";
         if (action == "grind")
             return "grind [duration_seconds 15..600]";
         if (action == "grind_nearby")
@@ -280,8 +404,42 @@ namespace
             return "hunt_cancel";
         if (action == "repair_errand")
             return "repair_errand [budget_copper]";
+        if (action == "sell")
+            return "sell [item|all_junk]";
+        if (action == "buy")
+            return "buy <item> [count]";
         if (action == "sell_junk")
             return "sell_junk <preview_token>";
+        if (action == "craft")
+            return "craft <item|spell> [count]";
+        if (action == "craft_status" || action == "craft_cancel")
+            return (action == "craft_status") ? "craft_status" : "craft_cancel";
+        if (action == "bank")
+            return "bank [deposit|withdraw] [item] [count]";
+        if (action == "bank_deposit" || action == "bank_withdraw")
+            return (action == "bank_deposit") ? "bank_deposit <item> [count]" : "bank_withdraw <item> [count]";
+        if (action == "guild_bank")
+            return "guild_bank <deposit|withdraw> <item> [count] [tab]";
+        if (action == "mail" || action == "mail_check")
+            return (action == "mail") ? "mail [take]" : "mail_check [take]";
+        if (action == "mail_send" || action == "send_mail")
+            return (action == "mail_send") ? "mail_send <recipient> <item|money> [count]" : "send_mail <item|money> [count]";
+        if (action == "auction_sell")
+            return "auction_sell <item> <price> [count]";
+        if (action == "open_items")
+            return "open_items [item]";
+        if (action == "use_item" || action == "equip_item" || action == "equip" || action == "disenchant_item")
+            return "<action> <item | bag slot>";
+        if (action == "unequip")
+            return "unequip <item|slot>";
+        if (action == "destroy_item" || action == "trade_item")
+            return "<action> <item [count] | bag slot [count]>";
+        if (action == "save_mana")
+            return "save_mana <1..5|*|?>";
+        if (action == "rti")
+            return "rti <star|circle|diamond|triangle|moon|square|cross|skull|none|?>";
+        if (action == "potions")
+            return "potions [on|off|toggle]";
         return nullptr;
     }
 
@@ -416,13 +574,23 @@ namespace
     bool TryBuildTypedActionPayload(std::string& actionName, std::string const& rawArg,
                                     std::string& outQueueArg, std::string& outError)
     {
+        std::string const trimmed = TrimCopy(rawArg);
+        std::string const rawLower = ToLowerAscii(actionName);
+        if (rawLower == "mine" || rawLower == "herb" || rawLower == "skin")
+        {
+            std::string const defaultKind = (rawLower == "mine") ? "mining"
+                                          : (rawLower == "herb") ? "herbalism" : "skinning";
+            actionName = "gather_start";
+            std::string const combinedArg = trimmed.empty() ? defaultKind : (defaultKind + " " + trimmed);
+            return TryBuildTypedActionPayload(actionName, combinedArg, outQueueArg, outError);
+        }
+
         actionName = CanonicalRunAction(actionName);
         if (actionName.empty())
         {
             outError = "Action name is required.";
             return false;
         }
-
         if ((actionName == "playerbot_action" || actionName == "playerbot_command") &&
             !sAzerothFriendConfig->rawPassthroughEnable)
         {
@@ -443,7 +611,6 @@ namespace
             return false;
         }
 
-        std::string const trimmed = TrimCopy(rawArg);
         if (!trimmed.empty() && trimmed.front() == '{')
         {
             if (trimmed.back() != '}')
@@ -481,7 +648,14 @@ namespace
                         }
                     }
                 }
-                outError = "Usage: .azerothfriend run <botName> attack [guid|master]";
+                if (compact.find("\"target\"") != std::string::npos ||
+                    compact.find("\"name\"") != std::string::npos ||
+                    compact.find("\"creature\"") != std::string::npos)
+                {
+                    outQueueArg = trimmed;
+                    return true;
+                }
+                outError = "Usage: .azerothfriend run <botName> attack [guid|master|<targetName>]";
                 return false;
             }
             if (actionName == "strategy")
@@ -495,18 +669,28 @@ namespace
 
         if (actionName == "follow" || actionName == "stay" || actionName == "stop" ||
             actionName == "come" || actionName == "guard" || actionName == "free" ||
-            actionName == "flee" || actionName == "mount" || actionName == "dismount" ||
+            actionName == "flee" || actionName == "runaway" || actionName == "mount" || actionName == "dismount" ||
+            actionName == "summon" || actionName == "wander" ||
             actionName == "attack_my_target" || actionName == "stop_combat" || actionName == "end_pull" ||
-            actionName == "engage" || actionName == "spread_reset" ||
+            actionName == "engage" || actionName == "spread_reset" || actionName == "disperse_disable" ||
+            actionName == "behind" || actionName == "tank_face" || actionName == "mark_rti" ||
+            actionName == "pet_attack" || actionName == "use_trinket" ||
             actionName == "eat_drink" || actionName == "food" || actionName == "drink" ||
             actionName == "rebuff" || actionName == "ready" || actionName == "release" ||
             actionName == "revive" || actionName == "campfire_cook" || actionName == "racial" ||
+            actionName == "tavern_rest" || actionName == "healing_potion" || actionName == "mana_potion" ||
+            actionName == "healthstone" || actionName == "hearthstone" ||
+            actionName == "loot" || actionName == "loot_all" || actionName == "open_loot" || actionName == "gather" ||
+            actionName == "equip_upgrades" || actionName == "trainer_learn" || actionName == "talents" ||
+            actionName == "leave_group" || actionName == "give_leader" || actionName == "greet" || actionName == "pvp" ||
             actionName == "goto_hunt" || actionName == "goto_mailbox" ||
             actionName == "duel_accept" || actionName == "duel_decline" ||
             actionName == "trade" || actionName == "trade_start" ||
             actionName == "trade_accept" || actionName == "trade_cancel" ||
             actionName == "group_accept" || actionName == "group_decline" ||
             actionName == "fish_status" || actionName == "fish_cancel" ||
+            actionName == "gather_status" || actionName == "gather_cancel" ||
+            actionName == "craft_status" || actionName == "craft_cancel" ||
             actionName == "hunt_status" || actionName == "hunt_cancel" ||
             actionName == "sell_junk_preview" || actionName == "accept_all_quests")
         {
@@ -658,8 +842,24 @@ namespace
             uint32 guid = 0;
             if (!TryParseStrictUint32(trimmed, guid) || guid == 0)
             {
-                outError = "Usage: .azerothfriend run <botName> attack [guid|master]";
-                return false;
+                std::string targetName = trimmed;
+                std::string lowerTarget = ToLowerAscii(targetName);
+                for (char const* art : { "the ", "a ", "an ", "some " })
+                {
+                    size_t const artLen = std::strlen(art);
+                    if (lowerTarget.size() > artLen && lowerTarget.compare(0, artLen, art) == 0)
+                    {
+                        targetName = TrimCopy(targetName.substr(artLen));
+                        break;
+                    }
+                }
+                if (targetName.empty())
+                {
+                    outError = "Usage: .azerothfriend run <botName> attack [guid|master|<targetName>]";
+                    return false;
+                }
+                outQueueArg = "{\"target\":\"" + EscapeJsonString(targetName) + "\"}";
+                return true;
             }
             outQueueArg = trimmed;
             return true;
@@ -704,7 +904,9 @@ namespace
 
         if (actionName == "formation")
         {
-            std::string const form = ToLowerAscii(trimmed);
+            std::string form = ToLowerAscii(trimmed);
+            if (form == "ranged")
+                form = "far";
             if (form != "near" && form != "queue" && form != "chaos" && form != "circle" &&
                 form != "line" && form != "shield" && form != "arrow" && form != "melee" &&
                 form != "far" && form != "default" && form != "reset")
@@ -826,7 +1028,9 @@ namespace
         }
 
         if (actionName == "aoe" || actionName == "auto_cc" ||
-            actionName == "focus_fire" || actionName == "kite")
+            actionName == "focus_fire" || actionName == "kite" ||
+            actionName == "focus" || actionName == "threat" ||
+            actionName == "boost" || actionName == "cc" || actionName == "maintenance")
         {
             if (trimmed.empty())
             {
@@ -840,6 +1044,41 @@ namespace
                 return false;
             }
             outQueueArg = "{\"mode\":\"" + mode + "\"}";
+            return true;
+        }
+
+        if (actionName == "assist")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            std::string const role = ToLowerAscii(trimmed);
+            if (role != "dps" && role != "tank" && role != "aoe")
+            {
+                outError = "Usage: .azerothfriend run <botName> assist [dps|tank|aoe]";
+                return false;
+            }
+            outQueueArg = "{\"role\":\"" + role + "\"}";
+            return true;
+        }
+
+        if (actionName == "cast_on")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() < 2)
+            {
+                outError = "Usage: .azerothfriend run <botName> cast_on <spell> <target>";
+                return false;
+            }
+            std::string spell;
+            for (size_t i = 0; i + 1 < tokens.size(); ++i)
+            {
+                if (i > 0) spell += ' ';
+                spell += tokens[i];
+            }
+            outQueueArg = "{\"spell\":\"" + EscapeJsonString(spell) + "\",\"target\":\"" + EscapeJsonString(tokens.back()) + "\"}";
             return true;
         }
 
@@ -1095,7 +1334,614 @@ namespace
             return true;
         }
 
-        // Preserve default handling for remaining curated actions (emote, say, disenchant, trade_clear_item, etc.).
+        if (actionName == "craft")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> craft <item|spell> [count]";
+                return false;
+            }
+            uint32 count = 1;
+            size_t itemTokens = tokens.size();
+            if (tokens.size() >= 2 && TryParseStrictUint32(tokens.back(), count) && count > 0)
+                --itemTokens;
+            std::string item;
+            for (size_t i = 0; i < itemTokens; ++i)
+            {
+                if (i > 0) item += ' ';
+                item += tokens[i];
+            }
+            outQueueArg = "{\"item\":\"" + EscapeJsonString(item) + "\",\"count\":" + std::to_string(count) + "}";
+            return true;
+        }
+
+        if (actionName == "bank" || actionName == "bank_deposit" || actionName == "bank_withdraw")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (actionName == "bank" && tokens.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            if (tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + actionName + " <item> [count]";
+                return false;
+            }
+            size_t startIdx = 0;
+            std::string bankAction = (actionName == "bank_deposit") ? "deposit"
+                                   : (actionName == "bank_withdraw") ? "withdraw" : "deposit";
+            if (actionName == "bank")
+            {
+                std::string const first = ToLowerAscii(tokens[0]);
+                if (first == "deposit" || first == "withdraw")
+                {
+                    bankAction = first;
+                    startIdx = 1;
+                }
+            }
+            uint32 count = 1;
+            size_t endIdx = tokens.size();
+            if (endIdx > startIdx + 1 && TryParseStrictUint32(tokens.back(), count) && count > 0)
+                --endIdx;
+            std::string item;
+            for (size_t i = startIdx; i < endIdx; ++i)
+            {
+                if (!item.empty()) item += ' ';
+                item += tokens[i];
+            }
+            if (item.empty() && actionName != "bank")
+            {
+                outError = "Usage: .azerothfriend run <botName> " + actionName + " <item> [count]";
+                return false;
+            }
+            std::ostringstream json;
+            json << "{\"action\":\"" << bankAction << "\"";
+            if (!item.empty())
+                json << ",\"item\":\"" << EscapeJsonString(item) << "\"";
+            json << ",\"count\":" << count << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "guild_bank")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() < 2)
+            {
+                outError = "Usage: .azerothfriend run <botName> guild_bank <deposit|withdraw> <item> [count] [tab]";
+                return false;
+            }
+            std::string const gbAction = ToLowerAscii(tokens[0]);
+            size_t endIdx = tokens.size();
+            uint32 count = 1;
+            uint32 tab = 0;
+            bool hasTab = false;
+            uint32 tailA = 0, tailB = 0;
+            if (endIdx >= 4 && TryParseStrictUint32(tokens[endIdx - 2], tailA) && tailA > 0 &&
+                TryParseStrictUint32(tokens[endIdx - 1], tailB))
+            {
+                count = tailA;
+                tab = tailB;
+                hasTab = true;
+                endIdx -= 2;
+            }
+            else if (endIdx >= 3 && TryParseStrictUint32(tokens[endIdx - 1], tailA) && tailA > 0)
+            {
+                count = tailA;
+                --endIdx;
+            }
+            std::string item;
+            for (size_t i = 1; i < endIdx; ++i)
+            {
+                if (!item.empty()) item += ' ';
+                item += tokens[i];
+            }
+            std::ostringstream json;
+            json << "{\"action\":\"" << EscapeJsonString(gbAction)
+                 << "\",\"item\":\"" << EscapeJsonString(item)
+                 << "\",\"count\":" << count;
+            if (hasTab)
+                json << ",\"tab\":" << tab;
+            json << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "mail" || actionName == "mail_check")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            std::string const lower = ToLowerAscii(trimmed);
+            bool const take = (lower == "take" || lower == "true" || lower == "1" || lower == "yes");
+            outQueueArg = std::string("{\"take\":") + (take ? "true}" : "false}");
+            return true;
+        }
+
+        if (actionName == "mail_send" || actionName == "send_mail")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if ((actionName == "mail_send" && tokens.size() < 2) || tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            size_t itemStart = (actionName == "mail_send") ? 1u : 0u;
+            std::string const recipient = (actionName == "mail_send") ? tokens[0] : "";
+            uint32 count = 1;
+            size_t endIdx = tokens.size();
+            if (endIdx > itemStart + 1 && TryParseStrictUint32(tokens.back(), count) && count > 0)
+                --endIdx;
+            std::string item;
+            for (size_t i = itemStart; i < endIdx; ++i)
+            {
+                if (!item.empty()) item += ' ';
+                item += tokens[i];
+            }
+            std::ostringstream json;
+            json << "{";
+            if (!recipient.empty())
+                json << "\"recipient\":\"" << EscapeJsonString(recipient) << "\",";
+            json << "\"item\":\"" << EscapeJsonString(item) << "\",\"count\":" << count << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "auction_sell")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() < 2)
+            {
+                outError = "Usage: .azerothfriend run <botName> auction_sell <item> <price> [count]";
+                return false;
+            }
+            size_t endIdx = tokens.size();
+            uint32 count = 1;
+            uint32 maybeCount = 0;
+            if (endIdx >= 3 && TryParseStrictUint32(tokens.back(), maybeCount) && maybeCount > 0)
+            {
+                count = maybeCount;
+                --endIdx;
+            }
+            std::string const& price = tokens[endIdx - 1];
+            std::string item;
+            for (size_t i = 0; i + 1 < endIdx; ++i)
+            {
+                if (i > 0) item += ' ';
+                item += tokens[i];
+            }
+            outQueueArg = "{\"item\":\"" + EscapeJsonString(item) + "\",\"price\":\"" +
+                          EscapeJsonString(price) + "\",\"count\":" + std::to_string(count) + "}";
+            return true;
+        }
+
+        if (actionName == "use_item" || actionName == "equip_item" || actionName == "equip" ||
+            actionName == "disenchant_item" || actionName == "destroy_item" || actionName == "trade_item")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            bool const supportsCount = (actionName == "destroy_item" || actionName == "trade_item");
+            uint32 bag = 0, slot = 0, count = 1;
+            bool hasCount = false;
+            if (tokens.size() >= 2 && TryParseStrictUint32(tokens[0], bag) && TryParseStrictUint32(tokens[1], slot))
+            {
+                if (supportsCount && tokens.size() >= 3 && TryParseStrictUint32(tokens[2], count) && count > 0)
+                    hasCount = true;
+                std::ostringstream json;
+                json << "{\"bag\":" << bag << ",\"slot\":" << slot;
+                if (hasCount)
+                    json << ",\"count\":" << count;
+                json << "}";
+                outQueueArg = json.str();
+                return true;
+            }
+            size_t endIdx = tokens.size();
+            if (supportsCount && tokens.size() >= 2 && TryParseStrictUint32(tokens.back(), count) && count > 0)
+            {
+                hasCount = true;
+                --endIdx;
+            }
+            std::string item;
+            for (size_t i = 0; i < endIdx; ++i)
+            {
+                if (i > 0) item += ' ';
+                item += tokens[i];
+            }
+            std::ostringstream json;
+            json << "{\"item\":\"" << EscapeJsonString(item) << "\"";
+            if (hasCount)
+                json << ",\"count\":" << count;
+            json << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "unequip")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> unequip <item|slot>";
+                return false;
+            }
+            uint32 slotNum = 0;
+            if (TryParseStrictUint32(trimmed, slotNum))
+                outQueueArg = "{\"slot\":" + std::to_string(slotNum) + "}";
+            else
+                outQueueArg = "{\"item\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "open_items")
+        {
+            outQueueArg = trimmed.empty() ? "{}" : ("{\"item\":\"" + EscapeJsonString(trimmed) + "\"}");
+            return true;
+        }
+
+        if (actionName == "gather_start")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() > 3)
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            std::string kind;
+            bool hasDuration = false;
+            uint32 duration = 0;
+            bool hasRadius = false;
+            float radius = 0.0f;
+            for (std::string const& tok : tokens)
+            {
+                std::string low = ToLowerAscii(tok);
+                if (low == "herb" || low == "herbs") low = "herbalism";
+                else if (low == "mine" || low == "ore" || low == "vein" || low == "veins") low = "mining";
+                else if (low == "skin") low = "skinning";
+                else if (low == "lock" || low == "lockpick") low = "lockpicking";
+
+                if (low == "all" || low == "herbalism" || low == "mining" ||
+                    low == "skinning" || low == "lockpicking" || low == "loot")
+                {
+                    if (!kind.empty())
+                    {
+                        outError = "Duplicate kind in gather_start.";
+                        return false;
+                    }
+                    kind = low;
+                }
+                else if (!hasDuration && TryParseStrictUint32(tok, duration) && duration >= 15 && duration <= 300)
+                {
+                    hasDuration = true;
+                }
+                else if (!hasRadius && TryParseFiniteFloat(tok, radius) && radius >= 10.0f && radius <= 80.0f)
+                {
+                    hasRadius = true;
+                }
+                else
+                {
+                    outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                    return false;
+                }
+            }
+            std::ostringstream json;
+            json << "{";
+            bool first = true;
+            if (!kind.empty())
+            {
+                json << "\"kind\":\"" << kind << "\"";
+                first = false;
+            }
+            if (hasDuration)
+            {
+                if (!first) json << ",";
+                json << "\"duration_seconds\":" << duration;
+                first = false;
+            }
+            if (hasRadius)
+            {
+                if (!first) json << ",";
+                json << "\"radius\":" << radius;
+            }
+            json << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "loot_sweep")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            float radius = 0.0f;
+            if (!TryParseFiniteFloat(trimmed, radius) || radius < 5.0f || radius > 60.0f)
+            {
+                outError = "Usage: .azerothfriend run <botName> loot_sweep [radius 5..60]";
+                return false;
+            }
+            std::ostringstream json;
+            json << "{\"radius\":" << radius << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "loot_filter")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{\"filter\":\"?\"}";
+                return true;
+            }
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            std::string filter = ToLowerAscii(tokens[0]);
+            if (filter == "grey") filter = "gray";
+            else if (filter == "~grey") filter = "~gray";
+            else if (filter == "+grey") filter = "+gray";
+            else if (filter == "-grey") filter = "-gray";
+            std::string item;
+            for (size_t i = 1; i < tokens.size(); ++i)
+            {
+                if (i > 1) item += ' ';
+                item += tokens[i];
+            }
+            std::ostringstream json;
+            json << "{\"filter\":\"" << EscapeJsonString(filter) << "\"";
+            if (!item.empty())
+                json << ",\"item\":\"" << EscapeJsonString(item) << "\"";
+            json << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "class_choice")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() < 2)
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            std::string val;
+            for (size_t i = 1; i < tokens.size(); ++i)
+            {
+                if (i > 1) val += ' ';
+                val += tokens[i];
+            }
+            outQueueArg = "{\"kind\":\"" + EscapeJsonString(ToLowerAscii(tokens[0])) +
+                          "\",\"value\":\"" + EscapeJsonString(val) + "\"}";
+            return true;
+        }
+
+        if (actionName == "blessing_assign")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.size() != 2)
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            outQueueArg = "{\"target\":\"" + EscapeJsonString(tokens[0]) +
+                          "\",\"blessing\":\"" + EscapeJsonString(ToLowerAscii(tokens[1])) + "\"}";
+            return true;
+        }
+
+        if (actionName == "totem_preset")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            std::string const slot = ToLowerAscii(tokens[0]);
+            std::string val;
+            for (size_t i = 1; i < tokens.size(); ++i)
+            {
+                if (i > 1) val += ' ';
+                val += tokens[i];
+            }
+            if (slot != "drop" && val.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            outQueueArg = "{\"slot\":\"" + EscapeJsonString(slot) + "\",\"value\":\"" + EscapeJsonString(val) + "\"}";
+            return true;
+        }
+
+        if (actionName == "dungeon_step")
+        {
+            std::string const strat = trimmed.empty() ? "dungeon" : trimmed;
+            outQueueArg = "{\"strategy\":\"" + EscapeJsonString(strat) + "\"}";
+            return true;
+        }
+
+        if (actionName == "raid_tactic")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> raid_tactic <tactic>";
+                return false;
+            }
+            outQueueArg = "{\"tactic\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "drop_quest")
+        {
+            uint32 questId = 0;
+            if (!TryParseStrictUint32(trimmed, questId) || questId == 0)
+            {
+                outError = "Usage: .azerothfriend run <botName> drop_quest <questId>";
+                return false;
+            }
+            outQueueArg = "{\"id\":" + std::to_string(questId) + "}";
+            return true;
+        }
+
+        if (actionName == "quest_summary")
+        {
+            if (trimmed.empty())
+                outQueueArg = "{}";
+            else
+                outQueueArg = "{\"all\":true}";
+            return true;
+        }
+
+        if (actionName == "sell")
+        {
+            outQueueArg = trimmed.empty() ? "{}" : ("{\"item\":\"" + EscapeJsonString(trimmed) + "\"}");
+            return true;
+        }
+
+        if (actionName == "buy")
+        {
+            std::vector<std::string> const tokens = SplitWords(trimmed);
+            if (tokens.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> buy <item> [count]";
+                return false;
+            }
+            uint32 count = 1;
+            size_t endIdx = tokens.size();
+            if (tokens.size() >= 2 && TryParseStrictUint32(tokens.back(), count) && count > 0)
+                --endIdx;
+            std::string item;
+            for (size_t i = 0; i < endIdx; ++i)
+            {
+                if (i > 0) item += ' ';
+                item += tokens[i];
+            }
+            outQueueArg = "{\"item\":\"" + EscapeJsonString(item) + "\",\"count\":" + std::to_string(count) + "}";
+            return true;
+        }
+
+        if (actionName == "talk_to")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            uint32 guid = 0;
+            if (TryParseStrictUint32(trimmed, guid) && guid > 0)
+                outQueueArg = "{\"guid\":" + std::to_string(guid) + "}";
+            else
+                outQueueArg = "{\"target\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "taxi" || actionName == "travel_to")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                return false;
+            }
+            outQueueArg = "{\"destination\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "disperse")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            float dist = 0.0f;
+            if (!TryParseFiniteFloat(trimmed, dist) || dist < 2.0f || dist > 25.0f)
+            {
+                outError = "Usage: .azerothfriend run <botName> disperse [distance 2..25]";
+                return false;
+            }
+            std::ostringstream json;
+            json << "{\"distance\":" << dist << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "roam_nearby")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            float radius = 0.0f;
+            if (!TryParseFiniteFloat(trimmed, radius) || radius <= 0.0f)
+            {
+                outError = "Usage: .azerothfriend run <botName> roam_nearby [radius]";
+                return false;
+            }
+            std::ostringstream json;
+            json << "{\"radius\":" << radius << "}";
+            outQueueArg = json.str();
+            return true;
+        }
+
+        if (actionName == "disenchant")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> disenchant <item>";
+                return false;
+            }
+            outQueueArg = "{\"item\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "trade_clear_item")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            uint32 slot = 0;
+            if (TryParseStrictUint32(trimmed, slot))
+                outQueueArg = "{\"slot\":" + std::to_string(slot) + "}";
+            else
+                outQueueArg = "{\"item\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "say")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> say <text>";
+                return false;
+            }
+            outQueueArg = "{\"text\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        if (actionName == "emote")
+        {
+            if (trimmed.empty())
+            {
+                outError = "Usage: .azerothfriend run <botName> emote <emote>";
+                return false;
+            }
+            outQueueArg = "{\"emote\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
+        }
+
+        // Preserve default handling for remaining curated actions.
         outQueueArg = trimmed;
         return true;
     }
@@ -1362,55 +2208,7 @@ namespace
 
     bool EnsureNativeCompanion(Player* owner, Player* bot)
     {
-        if (!owner || !bot)
-            return false;
-
-        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
-        uint32 const ownerGuid = owner->GetObjectGuid().GetCounter();
-        AzerothFriend::BotControlRecord control;
-        if (sAFLiveState && sAFLiveState->GetBotControl(botGuid, control) && control.masterGuid == ownerGuid)
-            return true;
-
-        std::string const botName = AzerothFriendShared::EscapeSqlString(bot->GetName());
-        std::string const ownerName = AzerothFriendShared::EscapeSqlString(owner->GetName());
-        if (!CharacterDatabase.DirectPExecute(
-            "INSERT INTO azeroth_friend_bots (bot_guid,bot_name,master_guid,master_name,action_mode,autonomy_enabled) "
-            "VALUES (%u,'%s',%u,'%s','automatic',1) ON DUPLICATE KEY UPDATE "
-            "master_name=IF(COALESCE(master_guid,0)=0,VALUES(master_name),master_name), "
-            "control_revision=control_revision+IF(COALESCE(master_guid,0)=0,1,0), "
-            "master_guid=IF(COALESCE(master_guid,0)=0,VALUES(master_guid),master_guid)",
-            botGuid, botName.c_str(), ownerGuid, ownerName.c_str()))
-            return false;
-
-        std::unique_ptr<QueryResult> result(CharacterDatabase.PQuery(
-            "SELECT master_guid, COALESCE(action_mode,'automatic'), autonomy_enabled, control_revision, "
-            "COALESCE(current_goal,''), COALESCE(long_term_goal,''), COALESCE(goal_status,'paused'), "
-            "enabled, bridge_enabled "
-            "FROM azeroth_friend_bots WHERE bot_guid=%u", botGuid));
-        if (!result)
-            return false;
-        Field* f = result->Fetch();
-        if (f[0].GetUInt32() != ownerGuid)
-            return false;
-
-        if (sAFLiveState)
-        {
-            control.botGuid = botGuid;
-            control.botName = bot->GetName();
-            control.masterGuid = ownerGuid;
-            std::string const dbMode = f[1].GetCppString();
-            control.actionMode = dbMode.empty() ? "automatic" : dbMode;
-            control.autonomyEnabled = f[2].GetBool();
-            control.controlRevision = f[3].GetUInt32();
-            control.currentGoal = f[4].GetCppString();
-            control.longTermGoal = f[5].GetCppString();
-            control.goalStatus = f[6].GetCppString();
-            control.enabled = f[7].GetBool();
-            control.bridgeEnabled = f[8].GetBool();
-            sAFLiveState->UpsertBotControl(control);
-            sAFLiveState->RefreshBotControlAsync();
-        }
-        return true;
+        return AzerothFriend::EnsureNativeCompanion(owner, bot);
     }
 
     bool HandleMode(ChatHandler* handler, char* args)
@@ -1792,15 +2590,43 @@ namespace
         }
 
         uint8 const modeVal = (modeArg == "on") ? 1 : (modeArg == "off" ? 2 : 0);
+        if (modeArg == "on" || modeArg == "auto")
+            EnsureNativeCompanion(player, bot);
+
         std::ostringstream sql;
         sql << "INSERT INTO azeroth_friend_autopilot (bot_guid, mode) VALUES (" << botGuid << ", " << uint32(modeVal)
             << ") ON DUPLICATE KEY UPDATE mode = VALUES(mode)";
         CharacterDatabase.Execute(sql.str().c_str());
 
-        if ((modeArg == "on" || modeArg == "off") && Autopilot_IsActive())
+        if (modeArg == "on" || modeArg == "off")
         {
-            Autopilot_MonitorCommand(player, modeArg, bot->GetName());
-            Monitor_SendRoster(player);
+            bool const enableAuto = (modeArg == "on");
+            uint32 const autoFlag = enableAuto ? 1u : 0u;
+            uint32 const ownerGuid = player->GetObjectGuid().GetCounter();
+            CharacterDatabase.DirectPExecute(
+                "UPDATE azeroth_friend_bots SET autonomy_enabled=%u, bridge_enabled=%u, "
+                "action_mode=IF(%u=1,'automatic',action_mode), control_revision=control_revision+1 "
+                "WHERE bot_guid=%u AND master_guid=%u",
+                autoFlag, autoFlag, autoFlag, botGuid, ownerGuid);
+            if (sAFLiveState)
+            {
+                AzerothFriend::BotControlRecord control;
+                if (sAFLiveState->GetBotControl(botGuid, control))
+                {
+                    control.autonomyEnabled = enableAuto;
+                    control.bridgeEnabled = enableAuto;
+                    if (enableAuto)
+                        control.actionMode = "automatic";
+                    ++control.controlRevision;
+                    sAFLiveState->UpsertBotControl(control);
+                }
+                sAFLiveState->RefreshBotControlAsync();
+            }
+            if (Autopilot_IsActive())
+            {
+                Autopilot_MonitorCommand(player, modeArg, bot->GetName());
+                Monitor_SendRoster(player);
+            }
         }
 
         handler->PSendSysMessage("Azeroth Friend [Autopilot]: %s -> %s", bot->GetName(), ToLowerAscii(modeArg).c_str());
@@ -1952,21 +2778,23 @@ namespace
 
         uint32 const guid = bot->GetObjectGuid().GetCounter();
         uint32 const ownerGuid = owner->GetObjectGuid().GetCounter();
+        uint32 const autoFlag = automatic ? 1u : 0u;
         bool const autopilot = Autopilot_IsActive();
-        if ((autopilot && !CharacterDatabase.DirectPExecute(
-                "INSERT IGNORE INTO azeroth_friend_autopilot (bot_guid,mode) VALUES (%u,0)", guid)) ||
-            !(autopilot ? CharacterDatabase.DirectPExecute(
-                "UPDATE azeroth_friend_bots b JOIN azeroth_friend_autopilot a ON a.bot_guid=b.bot_guid "
-                "SET b.autonomy_enabled=%u,b.bridge_enabled=%u,b.action_mode=IF(%u,'automatic',b.action_mode),"
-                "b.control_revision=b.control_revision+1,a.mode=%u WHERE b.bot_guid=%u AND b.master_guid=%u",
-                automatic, automatic, automatic, automatic ? 1u : 2u, guid, ownerGuid)
-            : CharacterDatabase.DirectPExecute(
+        if (!CharacterDatabase.DirectPExecute(
                 "UPDATE azeroth_friend_bots SET autonomy_enabled=%u,bridge_enabled=%u,"
-                "action_mode=IF(%u,'automatic',action_mode),control_revision=control_revision+1 "
-                "WHERE bot_guid=%u AND master_guid=%u", automatic, automatic, automatic, guid, ownerGuid)))
+                "action_mode=IF(%u=1,'automatic',action_mode),control_revision=control_revision+1 "
+                "WHERE bot_guid=%u AND master_guid=%u",
+                autoFlag, autoFlag, autoFlag, guid, ownerGuid))
         {
             handler->SendSysMessage("Azeroth Friend [Denied]: Could not save the control mode.");
             return true;
+        }
+        if (autopilot)
+        {
+            CharacterDatabase.PExecute(
+                "INSERT INTO azeroth_friend_autopilot (bot_guid,mode) VALUES (%u,%u) "
+                "ON DUPLICATE KEY UPDATE mode=VALUES(mode)",
+                guid, automatic ? 1u : 2u);
         }
 
         sAFDispatcher->InterruptBotPlan(guid, "Owner changed control mode", false);
@@ -1989,6 +2817,7 @@ namespace
             control.bridgeEnabled = automatic;
             if (automatic)
                 control.actionMode = "automatic";
+            ++control.controlRevision;
             sAFLiveState->UpsertBotControl(control);
         }
         sAFLiveState->RequestFullRefresh(guid);
@@ -2034,17 +2863,29 @@ namespace
         }
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        EnsureNativeCompanion(player, bot);
         sAFDispatcher->InterruptBotPlan(botGuid, "Owner claimed bot", false);
         if (!AzerothFriendBotController::ClaimBot(bot))
         {
             handler->SendSysMessage("Azeroth Friend could not claim the companion.");
             return true;
         }
-        CharacterDatabase.PExecute("UPDATE azeroth_friend_bots SET bridge_enabled=0, autonomy_enabled=0, "
+        CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=0, autonomy_enabled=0, "
             "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid);
-        sAFLiveState->RequestFullRefresh(botGuid);
-        sAFLiveState->RefreshBotControlAsync();
-        handler->PSendSysMessage("Azeroth Friend [Claimed]: %s (bridge disconnected, autonomy paused).", bot->GetName());
+        if (sAFLiveState)
+        {
+            AzerothFriend::BotControlRecord control;
+            if (sAFLiveState->GetBotControl(botGuid, control))
+            {
+                control.bridgeEnabled = false;
+                control.autonomyEnabled = false;
+                ++control.controlRevision;
+                sAFLiveState->UpsertBotControl(control);
+            }
+            sAFLiveState->RequestFullRefresh(botGuid);
+            sAFLiveState->RefreshBotControlAsync();
+        }
+        handler->PSendSysMessage("Azeroth Friend [Claimed]: %s (manual control active, autonomy paused).", bot->GetName());
         return true;
     }
 
@@ -2078,12 +2919,24 @@ namespace
         }
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        EnsureNativeCompanion(player, bot);
         AzerothFriendBotController::ReleaseBot(bot);
-        CharacterDatabase.PExecute("UPDATE azeroth_friend_bots SET bridge_enabled=1, autonomy_enabled=0, "
+        CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=1, autonomy_enabled=0, "
             "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid);
-        sAFLiveState->RequestFullRefresh(botGuid);
-        sAFLiveState->RefreshBotControlAsync();
-        handler->PSendSysMessage("Azeroth Friend [Released]: %s (bridge connected).", bot->GetName());
+        if (sAFLiveState)
+        {
+            AzerothFriend::BotControlRecord control;
+            if (sAFLiveState->GetBotControl(botGuid, control))
+            {
+                control.bridgeEnabled = true;
+                control.autonomyEnabled = false;
+                ++control.controlRevision;
+                sAFLiveState->UpsertBotControl(control);
+            }
+            sAFLiveState->RequestFullRefresh(botGuid);
+            sAFLiveState->RefreshBotControlAsync();
+        }
+        handler->PSendSysMessage("Azeroth Friend [Released]: %s (autonomous control resumed).", bot->GetName());
         return true;
     }
 
@@ -2121,36 +2974,8 @@ namespace
             return true;
         }
 
-        if (sAzerothFriendConfig->nativeModeEnable ||
-            (!sAzerothFriendConfig->sqlCompatibilityMode && !sAFLiveState->GetStatus().bridgeAuthorized))
-        {
-            EnsureNativeCompanion(player, bot);
-            sAFEnvironment->BroadcastNativeSuggestions(bot, player, scope);
-            return true;
-        }
-
-        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
-        uint32 const ownerGuid = player->GetObjectGuid().GetCounter();
-        AzerothFriend::BotControlRecord control;
-        if (!sAFLiveState->GetBotControl(botGuid, control) || !control.enabled || !control.bridgeEnabled ||
-            control.masterGuid != ownerGuid ||
-            (!sAzerothFriendConfig->sqlCompatibilityMode && !sAFLiveState->GetStatus().bridgeAuthorized))
-        {
-            EnsureNativeCompanion(player, bot);
-            sAFEnvironment->BroadcastNativeSuggestions(bot, player, scope);
-            return true;
-        }
-
-        std::string ownerName = player->GetName();
-        CharacterDatabase.escape_string(ownerName);
-        bool const submitted = CharacterDatabase.PExecute(
-            "INSERT INTO azeroth_friend_events (bot_guid,event_type,priority,source_guid,source_name,payload_json,status) "
-            "SELECT bot_guid,'player_command',1,master_guid,'%s',"
-            "CONCAT('{\"text\":\"suggest %s\",\"channel\":\"whisper\",\"request_revision\":',control_revision,'}'),'pending' "
-            "FROM azeroth_friend_bots WHERE bot_guid=%u AND master_guid=%u AND enabled=1 AND bridge_enabled=1 "
-            "AND control_revision=%u", ownerName.c_str(), scope.c_str(), botGuid, ownerGuid, control.controlRevision);
-        handler->SendSysMessage(submitted ? "Azeroth Friend submitted the suggestion request."
-                                          : "Azeroth Friend could not submit the suggestion request.");
+        EnsureNativeCompanion(player, bot);
+        sAFEnvironment->BroadcastNativeSuggestions(bot, player, scope);
         return true;
     }
 
@@ -2189,11 +3014,11 @@ namespace
         return true;
     }
 
-    bool HandleThinking(ChatHandler* handler, char* args)
+    bool HandleCadence(ChatHandler* handler, char* args)
     {
         WorldSession* session = nullptr;
         Player* player = nullptr;
-        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend thinking", session, player))
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend cadence", session, player))
             return handler != nullptr;
 
         if (!IsModuleEnabled())
@@ -2203,34 +3028,227 @@ namespace
         }
 
         std::string input = args ? args : "";
-        std::string const cadence = ToLowerAscii(TakeWord(input));
-        if (!cadence.empty() && cadence != "status")
+        std::string c = ToLowerAscii(TakeWord(input));
+        if (!c.empty() && c != "status")
         {
-            if (cadence != "low" && cadence != "normal" && cadence != "high")
+            if (c == "normal")
+                c = "medium";
+            if (c != "low" && c != "medium" && c != "high")
             {
-                handler->SendSysMessage("Syntax: .azerothfriend thinking [low|normal|high|status]");
+                handler->SendSysMessage("Syntax: .azerothfriend cadence [low|medium|high|status]");
                 return true;
             }
-            sAzerothFriendConfig->SetThinkingCadence(cadence);
+            sAzerothFriendConfig->SetThinkingCadence(c);
         }
 
-        handler->PSendSysMessage("Azeroth Friend Thinking Cadence: %s (%us)",
-            sAzerothFriendConfig->thinkingCadence.c_str(),
-            sAzerothFriendConfig->GetThinkingCadenceSeconds());
+        auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
+        handler->PSendSysMessage("Azeroth Friend Thinking: %s (%us cadence, %us plan interval, %u max tokens, %u max steps)",
+            profile.bracket.c_str(),
+            profile.cadenceSeconds,
+            profile.planIntervalSeconds,
+            profile.maxTokens,
+            profile.maxPlanSteps);
         return true;
     }
 
     void PrintRunUsageSummary(ChatHandler* handler)
     {
-        handler->SendSysMessage("Syntax: .azerothfriend run <botName> <action> [args]");
-        handler->SendSysMessage("Movement: follow, stay, stop, come, guard, free, flee, mount, dismount, move_to <x> <y> <z> [range], formation <near|queue|chaos|circle|line|shield|arrow|melee|far|default|reset>, stance <near|tank|turnback|behind>");
-        handler->SendSysMessage("Tactics: attack [guid|master], attack_my_target, stop_combat, interrupt [guid], focus_skull [guid], cast <spellId|name> [guid], racial | [owner] pull/pull_back [guid] [0..60] [ranged|body], end_pull, engage, spread [2..25] [step|on|off|stop|reset], spread_reset, cc_mark [mark], aoe/auto_cc/focus_fire/kite [on|off|toggle], strategy <spec>");
-        handler->SendSysMessage("Recovery: eat_drink, food, drink, rebuff, campfire_cook | [owner] ready, release, revive");
-        handler->SendSysMessage("Professions & Errands [owner]: fish_start [15..300], fish_status, fish_cancel, repair_errand [budget_copper], sell_junk_preview, sell_junk <token>");
-        handler->SendSysMessage("Quests [owner]: nearby_quests [5..60], accept_quest <id>, accept_all_quests, turn_in_quest <id> | .azerothfriend quests <botName> [nearby [5..60] | accept <id> | accept_all]");
-        handler->SendSysMessage("Bounded Hunt: grind [15..600], grind_nearby [10..100] | .azerothfriend hunt <botName> [start [15..600] [10..100] [1..50] | status | cancel]");
-        handler->SendSysMessage("Party & Role Orders: .azerothfriend party_ready [@role] | .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args] | .azerothfriend cancel <bot|@role> [all|queue|plan|fishing|errands|hunt]");
-        handler->SendSysMessage("Discover more: .azerothfriend catalog <movement|tactics|recovery|queued|owner|actionName>");
+        handler->SendSysMessage("Syntax: .azerothfriend run <botName|@role> <action> [args]");
+        handler->SendSysMessage("Movement: follow, stay, stop, come, guard, set_guard, free, wander, roam_nearby [r], flee, runaway, mount, dismount, summon, move_to <x> <y> <z> [range], formation <near|queue|chaos|circle|line|shield|arrow|melee|far|default|reset>, stance <near|tank|turnback|behind>");
+        handler->SendSysMessage("Tactics: attack [guid|master], attack_my_target, stop_combat, interrupt [guid], focus_skull [guid], rti <mark|none|?>, attack_rti, pull_rti, taunt, cast <spellId|name> [guid], cast_on <spell> <target>, racial | [owner] pull/pull_back [guid] [0..60] [ranged|body], end_pull, engage, spread [2..25] [step|on|off|stop|reset], spread_reset, cc_mark [mark], aoe/auto_cc/focus_fire/kite/threat/boost/cc [on|off|toggle], strategy <spec>, dungeon_step, raid_tactic");
+        handler->SendSysMessage("Recovery: eat_drink, food, drink, rebuff, cure [target], healing_potion, mana_potion, healthstone, potions [on|off|toggle], save_mana <1..5|*|?>, campfire_cook | [owner] ready, release, revive");
+        handler->SendSysMessage("Inventory & Quests [owner]: repair, sell [item], buy <item> [n], buy_back, loot, loot_all, loot_sweep [r], loot_filter <filter> [item], open_items, equip <item>, equip_upgrades, bags, mail [take], gather_start [kind] [s] [r], fish_start [s], craft <item> [n], nearby_quests, accept_quest <id>, accept_all_quests, turn_in_quest <id>, talk_to [name], quest_summary, clean_quests, trainer_learn, talents, bind_home, hearthstone");
+        handler->SendSysMessage("Party & Status: invite [player], leave_group, give_leader, group_share [id], stats, who, tell_attackers, tell_target | .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args] | .azerothfriend cancel <bot|@role> [scope]");
+        handler->SendSysMessage("Discover more: .azerothfriend catalog <movement|tactics|recovery|quest|loot|economy|social|strategy|autopilot|queued|owner|actionName>");
+    }
+
+    bool IsRetinueDirectCommand(std::string const& canonicalAction)
+    {
+        return canonicalAction == "save_mana" || canonicalAction == "set_guard" ||
+               canonicalAction == "bind_home" || canonicalAction == "rti" ||
+               canonicalAction == "attack_rti" || canonicalAction == "pull_rti" ||
+               canonicalAction == "stats" || canonicalAction == "who" ||
+               canonicalAction == "tell_attackers" || canonicalAction == "tell_target" ||
+               canonicalAction == "buy_back" || canonicalAction == "clean_quests" ||
+               canonicalAction == "cure" || canonicalAction == "taunt" ||
+               canonicalAction == "potions";
+    }
+
+    bool TryExecuteRetinueDirectCommand(Player* issuer, Player* bot, std::string const& canonicalAction,
+                                        std::string const& rawArg, std::string& outMessage)
+    {
+        if (!issuer || !bot)
+        {
+            outMessage = "Invalid issuer or bot.";
+            return false;
+        }
+        std::string const trimmed = TrimCopy(rawArg);
+        std::string const lowerArg = ToLowerAscii(trimmed);
+
+        if (canonicalAction == "save_mana")
+        {
+            std::string level = lowerArg.empty() ? "?" : lowerArg;
+            if (level != "1" && level != "2" && level != "3" && level != "4" && level != "5" &&
+                level != "*" && level != "?")
+            {
+                outMessage = "Usage: save_mana <1..5|*|?>";
+                return false;
+            }
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "save mana " + level, issuer);
+            outMessage = ok ? ("save mana " + level + " dispatched.") : "save mana failed.";
+            return ok;
+        }
+        if (canonicalAction == "set_guard")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "position guard set", issuer);
+            outMessage = ok ? "guard position set." : "failed to set guard position.";
+            return ok;
+        }
+        if (canonicalAction == "bind_home")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "home", issuer);
+            outMessage = ok ? "bind home dispatched." : "bind home failed.";
+            return ok;
+        }
+        if (canonicalAction == "rti")
+        {
+            std::string mark = lowerArg.empty() ? "?" : lowerArg;
+            if (mark == "clear")
+                mark = "none";
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "rti " + mark, issuer);
+            outMessage = ok ? ("rti " + mark + " dispatched.") : "rti failed.";
+            return ok;
+        }
+        if (canonicalAction == "attack_rti")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "attack rti", issuer);
+            outMessage = ok ? "attack rti dispatched." : "attack rti failed.";
+            return ok;
+        }
+        if (canonicalAction == "pull_rti")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "pull rti", issuer);
+            outMessage = ok ? "pull rti dispatched." : "pull rti failed.";
+            return ok;
+        }
+        if (canonicalAction == "stats")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "stats", issuer);
+            outMessage = ok ? "stats requested." : "stats failed.";
+            return ok;
+        }
+        if (canonicalAction == "who")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "who", issuer);
+            outMessage = ok ? "who requested." : "who failed.";
+            return ok;
+        }
+        if (canonicalAction == "tell_attackers")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "attackers", issuer);
+            outMessage = ok ? "attackers report requested." : "attackers report failed.";
+            return ok;
+        }
+        if (canonicalAction == "tell_target")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "tell target", issuer);
+            outMessage = ok ? "target report requested." : "target report failed.";
+            return ok;
+        }
+        if (canonicalAction == "buy_back")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "bb", issuer);
+            outMessage = ok ? "buy back dispatched." : "buy back failed.";
+            return ok;
+        }
+        if (canonicalAction == "clean_quests")
+        {
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "clean quest log", issuer);
+            outMessage = ok ? "clean quest log dispatched." : "clean quest log failed.";
+            return ok;
+        }
+        if (canonicalAction == "potions")
+        {
+            std::string spec = "+potions";
+            if (lowerArg == "off" || lowerArg == "false" || lowerArg == "0")
+                spec = "-potions";
+            else if (lowerArg == "toggle")
+                spec = "~potions";
+            else if (!lowerArg.empty() && lowerArg != "on" && lowerArg != "true" && lowerArg != "1")
+            {
+                outMessage = "Usage: potions [on|off|toggle]";
+                return false;
+            }
+            bool const ok = AzerothFriendBotController::ExecutePlayerbotCommand(bot, "react " + spec, issuer);
+            outMessage = ok ? ("potions strategy (" + spec + ") updated.") : "potions update failed.";
+            return ok;
+        }
+        if (canonicalAction == "taunt")
+        {
+            Unit* target = issuer->GetSelectedUnit();
+            if (!target || !target->IsAlive() || bot->IsFriendlyTo(target))
+                target = bot->GetSelectedUnit();
+            if (!target || !target->IsAlive() || bot->IsFriendlyTo(target))
+                target = bot->GetVictim();
+            if (!target || !target->IsAlive() || bot->IsFriendlyTo(target))
+            {
+                outMessage = "taunt: no live hostile target.";
+                return false;
+            }
+            static char const* const kTaunts[] = {
+                "Taunt", "Growl", "Mocking Blow", "Hand of Reckoning", "Challenging Shout", "Challenging Roar"
+            };
+            for (char const* spell : kTaunts)
+            {
+                if (uint32 const spellId = AzerothFriendBotController::ResolveSpellId(bot, spell))
+                {
+                    if (AzerothFriendBotController::CastSpell(bot, spellId, 0, target))
+                    {
+                        outMessage = std::string("taunt dispatched (") + spell + ").";
+                        return true;
+                    }
+                }
+            }
+            outMessage = "taunt: no ready taunt spell.";
+            return false;
+        }
+        if (canonicalAction == "cure")
+        {
+            Unit* target = nullptr;
+            if (lowerArg.empty() || lowerArg == "me" || lowerArg == "us" || lowerArg == "master")
+                target = issuer;
+            else if (lowerArg == "self" || lowerArg == "yourself")
+                target = bot;
+            else if (Player* p = sObjectAccessor.FindPlayerByName(trimmed.c_str()))
+            {
+                if (p->IsInWorld() && p->GetMap() == bot->GetMap())
+                    target = p;
+            }
+            if (!target || !target->IsAlive())
+            {
+                outMessage = "cure: target unavailable.";
+                return false;
+            }
+            static char const* const kCures[] = {
+                "Cleanse", "Purify", "Dispel Magic", "Cleanse Spirit", "Abolish Disease",
+                "Cure Disease", "Abolish Poison", "Cure Poison", "Remove Lesser Curse",
+                "Remove Curse", "Cure Toxins"
+            };
+            for (char const* spell : kCures)
+            {
+                if (uint32 const spellId = AzerothFriendBotController::ResolveSpellId(bot, spell))
+                {
+                    if (AzerothFriendBotController::CastSpell(bot, spellId, 0, target))
+                    {
+                        outMessage = std::string("cure dispatched (") + spell + " on " + target->GetName() + ").";
+                        return true;
+                    }
+                }
+            }
+            outMessage = "cure: no ready dispel/cleanse spell.";
+            return false;
+        }
+        return false;
     }
 
     bool ExecuteRoleOrderHelper(ChatHandler* handler, Player* player,
@@ -2413,6 +3431,38 @@ namespace
                 handler->PSendSysMessage("Azeroth Friend [Denied]: Unknown role selector '%s'. Use @all, @tank, @heal, @dps, @melee, or @ranged.", botName.c_str());
                 return true;
             }
+            std::string const canonical = CanonicalRunAction(action);
+            if (IsRetinueDirectCommand(canonical))
+            {
+                AzerothFriendPartyOrders::PartyReadinessReport const report =
+                    AzerothFriendPartyOrders::EvaluatePartyReadiness(player, selector);
+                if (!report.authorized)
+                {
+                    handler->PSendSysMessage("Azeroth Friend [Denied]: %s", report.denyReason.c_str());
+                    return true;
+                }
+                if (report.entries.empty())
+                {
+                    handler->PSendSysMessage("Azeroth Friend [Role Order %s]: no verified owned bots matched.",
+                        AzerothFriendPartyOrders::TargetSelectorName(selector));
+                    return true;
+                }
+                std::size_t dispatched = 0;
+                for (AzerothFriendPartyOrders::BotReadinessEntry const& entry : report.entries)
+                {
+                    if (dispatched >= AzerothFriendPartyOrders::kMaxRoleOrderTargets)
+                        break;
+                    Player* targetBot = sObjectAccessor.FindPlayer(entry.guid);
+                    if (!targetBot || !targetBot->IsInWorld())
+                        continue;
+                    ++dispatched;
+                    std::string msg;
+                    bool const ok = TryExecuteRetinueDirectCommand(player, targetBot, canonical, actionArg, msg);
+                    handler->PSendSysMessage("Azeroth Friend [%s -> %s]: %s",
+                        targetBot->GetName(), ok ? "OK" : "Denied", msg.c_str());
+                }
+                return true;
+            }
             return ExecuteRoleOrderHelper(handler, player, selector, action, actionArg);
         }
 
@@ -2421,6 +3471,15 @@ namespace
         if (!bot)
         {
             handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+            return true;
+        }
+
+        std::string const directAction = CanonicalRunAction(action);
+        if (IsRetinueDirectCommand(directAction))
+        {
+            std::string msg;
+            bool const ok = TryExecuteRetinueDirectCommand(player, bot, directAction, actionArg, msg);
+            handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", msg.c_str());
             return true;
         }
 
@@ -2862,12 +3921,8 @@ namespace
         if (!ValidateDeveloperSession(handler, "azerothfriend diag", false, session, player))
             return handler != nullptr;
 
-        AzerothFriend::LiveStateStatus const st = sAFLiveState->GetStatus();
         AzerothFriend::BridgeDiagnostics const dg = sAFLiveState->GetDiagnostics();
-        handler->PSendSysMessage("LiveState: running=%s connected=%s auth=%s frames=%llu rejected=%llu",
-            st.running ? "Yes" : "No", st.bridgeConnected ? "Yes" : "No", st.bridgeAuthorized ? "Yes" : "No",
-            static_cast<unsigned long long>(st.framesSent), static_cast<unsigned long long>(st.framesRejected));
-        handler->PSendSysMessage("BridgeDiag: tokens=%u ramBytes=%llu ramBots=%u diag=%s",
+        handler->PSendSysMessage("NativeDiag: tokens=%u ramBytes=%llu ramBots=%u diag=%s",
             dg.contextTokens, static_cast<unsigned long long>(dg.cacheBytes), dg.cacheBots,
             dg.lastDiagnostic.empty() ? "none" : dg.lastDiagnostic.c_str());
         return true;
@@ -3039,6 +4094,95 @@ namespace
         return true;
     }
 
+    bool HandleCraftList(ChatHandler* handler, char* args)
+    {
+        WorldSession* session = nullptr;
+        Player* player = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend craftlist", session, player))
+            return handler != nullptr;
+
+        if (!IsModuleEnabled())
+        {
+            handler->SendSysMessage("Azeroth Friend is disabled (AzerothFriend.Enable = 0).");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string const botName = TakeWord(input);
+        if (botName.empty() || !TrimCopy(input).empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend craftlist <botName>");
+            return true;
+        }
+
+        std::string denyReason;
+        Player* bot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+        if (!bot)
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+            return true;
+        }
+
+        std::vector<std::string> lines;
+        if (!AzerothFriendInspector::BuildCraftLines(player, bot, lines, denyReason))
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Access denied." : denyReason.c_str());
+            return true;
+        }
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line.c_str());
+
+        AzerothFriendInspector::BroadcastCraftTelemetry(bot, player, denyReason);
+        return true;
+    }
+
+    bool HandleChoices(ChatHandler* handler, char* args)
+    {
+        WorldSession* session = nullptr;
+        Player* player = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend choices", session, player))
+            return handler != nullptr;
+
+        if (!IsModuleEnabled())
+        {
+            handler->SendSysMessage("Azeroth Friend is disabled (AzerothFriend.Enable = 0).");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string const botName = TakeWord(input);
+        if (botName.empty() || !TrimCopy(input).empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend choices <botName>");
+            return true;
+        }
+
+        std::string denyReason;
+        Player* bot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+        if (!bot)
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+            return true;
+        }
+
+        std::vector<std::string> lines;
+        if (!AzerothFriendInspector::BuildChoicesLines(player, bot, lines, denyReason))
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Access denied." : denyReason.c_str());
+            return true;
+        }
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line.c_str());
+
+        AzerothFriendInspector::BroadcastChoicesTelemetry(bot, player, denyReason);
+        return true;
+    }
+
+    bool HandleNoop(ChatHandler* /*handler*/, char* /*args*/)
+    {
+        return true;
+    }
+
     bool HandleActions(ChatHandler* handler, char* /*args*/)
     {
         WorldSession* session = nullptr;
@@ -3090,7 +4234,10 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "results",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend results <botName>", nullptr, 0, "", 0, &HandleResults },
         { "gear",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend gear <botName>", nullptr, 0, "", 0, &HandleGear },
         { "bags",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend bags <botName> [page]", nullptr, 0, "", 0, &HandleBags },
-        { "thinking",  SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend thinking [low|normal|high|status]", nullptr, 0, "", 0, &HandleThinking },
+        { "craftlist", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend craftlist <botName>", nullptr, 0, "", 0, &HandleCraftList },
+        { "choices",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend choices <botName>", nullptr, 0, "", 0, &HandleChoices },
+        { "cadence",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend cadence [low|medium|high|status]", nullptr, 0, "", 0, &HandleCadence },
+        { "thinking",  SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend thinking [low|medium|high|status]", nullptr, 0, "", 0, &HandleCadence },
         { "catalog",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend catalog [category|actionName]", nullptr, 0, "", 0, &HandleCatalog },
         { "run",         SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend run <botName|@role|help> <action> [args]", nullptr, 0, "", 0, &HandleRun },
         { "party_ready", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend party_ready [@all|@tank|@heal|@dps|@melee|@ranged]", nullptr, 0, "", 0, &HandlePartyReady },
@@ -3100,6 +4247,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "hunt",        SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", nullptr, 0, "", 0, &HandleHunt },
         { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all]", nullptr, 0, "", 0, &HandleQuests },
         { "reset",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend reset", nullptr, 0, "", 0, &HandleReset },
+        { "noop",        SEC_PLAYER,    false, nullptr, "", nullptr, 0, "", 0, &HandleNoop },
         { "status",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend status", nullptr, 0, "", 0, &HandleStatus },
         { "context",   SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend context", nullptr, 0, "", 0, &HandleContext },
         { "debug",     SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend debug [errors|clear|on|off|status]", nullptr, 0, "", 0, &HandleDebug },
@@ -3110,14 +4258,33 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { nullptr,     0,             false, nullptr, "", nullptr, 0, "", 0, nullptr }
     };
 
+    static std::vector<ChatCommand> afSubCommandTable;
+    if (afSubCommandTable.empty())
+    {
+        for (ChatCommand const& entry : azerothFriendSubCommandTable)
+            afSubCommandTable.push_back(entry);
+    }
+
     static ChatCommand azerothFriendCommandTable[] = {
         {
             "azerothfriend",
             SEC_PLAYER,
             false,
             nullptr,
-            "Syntax: .azerothfriend <guide|bots|bot|mode|memory|personality|autonomy|autopilot|claim|release|suggest|inspect|sync|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
+            "Syntax: .azerothfriend <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
             azerothFriendSubCommandTable,
+            0,
+            "",
+            0,
+            nullptr
+        },
+        {
+            "af",
+            SEC_PLAYER,
+            false,
+            nullptr,
+            "Syntax: .af <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
+            afSubCommandTable.data(),
             0,
             "",
             0,
@@ -3126,11 +4293,75 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { nullptr, 0, false, nullptr, "", nullptr, 0, "", 0, nullptr }
     };
 
-    return { azerothFriendCommandTable[0] };
+    return { azerothFriendCommandTable[0], azerothFriendCommandTable[1] };
 }
 
 namespace AzerothFriend
 {
+    bool EnsureNativeCompanion(Player* owner, Player* bot)
+    {
+        if (!owner || !bot)
+            return false;
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        uint32 const ownerGuid = owner->GetObjectGuid().GetCounter();
+        AzerothFriend::BotControlRecord control;
+        if (sAFLiveState && sAFLiveState->GetBotControl(botGuid, control) && control.masterGuid == ownerGuid)
+            return true;
+
+        std::string const botName = AzerothFriendShared::EscapeSqlString(bot->GetName());
+        std::string const ownerName = AzerothFriendShared::EscapeSqlString(owner->GetName());
+        if (!CharacterDatabase.DirectPExecute(
+            "INSERT INTO azeroth_friend_bots (bot_guid,bot_name,master_guid,master_name,action_mode,autonomy_enabled,bridge_enabled) "
+            "VALUES (%u,'%s',%u,'%s','automatic',1,1) ON DUPLICATE KEY UPDATE "
+            "master_name=IF(COALESCE(master_guid,0)=0,VALUES(master_name),master_name), "
+            "action_mode=IF(COALESCE(master_guid,0)=0,'automatic',action_mode), "
+            "autonomy_enabled=IF(COALESCE(master_guid,0)=0,1,autonomy_enabled), "
+            "bridge_enabled=IF(COALESCE(master_guid,0)=0,1,bridge_enabled), "
+            "control_revision=control_revision+IF(COALESCE(master_guid,0)=0,1,0), "
+            "master_guid=IF(COALESCE(master_guid,0)=0,VALUES(master_guid),master_guid)",
+            botGuid, botName.c_str(), ownerGuid, ownerName.c_str()))
+            return false;
+
+        std::unique_ptr<QueryResult> result(CharacterDatabase.PQuery(
+            "SELECT master_guid, COALESCE(action_mode,'automatic'), autonomy_enabled, control_revision, "
+            "COALESCE(current_goal,''), COALESCE(long_term_goal,''), COALESCE(goal_status,'paused'), "
+            "enabled, bridge_enabled, COALESCE(mode,'companion'), COALESCE(personality,'friendly'), "
+            "affinity, COALESCE(goal_progress,''), COALESCE(goal_result,'') "
+            "FROM azeroth_friend_bots WHERE bot_guid=%u", botGuid));
+        if (!result)
+            return false;
+        Field* f = result->Fetch();
+        if (f[0].GetUInt32() != ownerGuid)
+            return false;
+
+        if (sAFLiveState)
+        {
+            control.botGuid = botGuid;
+            control.botName = bot->GetName();
+            control.masterGuid = ownerGuid;
+            std::string const dbMode = f[1].GetCppString();
+            control.actionMode = dbMode.empty() ? "automatic" : dbMode;
+            control.autonomyEnabled = f[2].GetBool();
+            control.controlRevision = f[3].GetUInt32();
+            control.currentGoal = f[4].GetCppString();
+            control.longTermGoal = f[5].GetCppString();
+            control.goalStatus = f[6].GetCppString();
+            control.enabled = f[7].GetBool();
+            control.bridgeEnabled = f[8].GetBool();
+            std::string const modeStr = f[9].GetCppString();
+            if (!modeStr.empty())
+                control.mode = modeStr;
+            control.personality = f[10].GetCppString();
+            control.affinity = f[11].GetInt32();
+            control.goalProgress = f[12].GetCppString();
+            control.goalResult = f[13].GetCppString();
+            sAFLiveState->UpsertBotControl(control);
+            sAFLiveState->RefreshBotControlAsync();
+        }
+        return true;
+    }
+
     void RegisterAzerothFriendCommand()
     {
         if (!gCommandRegistered)

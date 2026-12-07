@@ -1,6 +1,7 @@
 #include "AzerothFriendPlanSteps.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendLiveState.h"
 #include "AzerothFriendMovement.h"
@@ -42,6 +43,10 @@ namespace
         uint32 hopControlRevision = 0;
         std::string hopSectorKey;
         std::chrono::steady_clock::time_point waitUntil{};
+        float lastCheckX = 0.0f;
+        float lastCheckY = 0.0f;
+        std::chrono::steady_clock::time_point lastProgressAt{};
+        uint8 stuckTicks = 0;
     };
 
     std::mutex s_stepMetaMutex;
@@ -662,6 +667,49 @@ AFQueuedStepResult ObserveAzerothFriendPlanStepImpl(Player* bot, BotActiveAction
             outMessage = isHop ? "move_hop stopped before reaching arrival range."
                                : "move_to stopped before reaching arrival range.";
             return AFQueuedStepResult::Failed;
+        }
+
+        auto const nowSteady = std::chrono::steady_clock::now();
+        if (!hasMeta || meta.lastProgressAt.time_since_epoch().count() == 0)
+        {
+            if (!hasMeta)
+            {
+                meta.mapId = bot->GetMapId();
+                meta.instanceId = bot->GetMap()->GetInstanceId();
+            }
+            bool const hasStepCheck = (step.lastCheckX != 0.0f || step.lastCheckY != 0.0f);
+            meta.lastCheckX = hasStepCheck ? step.lastCheckX : bot->GetPositionX();
+            meta.lastCheckY = hasStepCheck ? step.lastCheckY : bot->GetPositionY();
+            meta.lastProgressAt = nowSteady;
+            SaveStepMeta(bot, step, meta);
+        }
+        else if (std::chrono::duration_cast<std::chrono::milliseconds>(nowSteady - meta.lastProgressAt).count() >= 3000)
+        {
+            float const movedDist = std::hypot(bot->GetPositionX() - meta.lastCheckX,
+                                               bot->GetPositionY() - meta.lastCheckY);
+            meta.lastProgressAt = nowSteady;
+            if (movedDist < 1.0f)
+            {
+                ++meta.stuckTicks;
+                if (meta.stuckTicks >= 3)
+                {
+                    if (isHop && !meta.hopSectorKey.empty())
+                        AzerothFriendNavHops::PenalizeSector(bot->GetObjectGuid().GetCounter(), meta.hopSectorKey);
+                    EraseStepMeta(bot, step);
+                    AzerothFriendMovement::Stop(ai);
+                    outMessage = isHop ? "move_hop stuck without progress." : "move_to stuck without progress.";
+                    return AFQueuedStepResult::Failed;
+                }
+                SaveStepMeta(bot, step, meta);
+                AzerothFriendBotController::TriggerStuckRecovery(bot, step.targetX, step.targetY, step.targetZ);
+            }
+            else
+            {
+                meta.lastCheckX = bot->GetPositionX();
+                meta.lastCheckY = bot->GetPositionY();
+                meta.stuckTicks = 0;
+                SaveStepMeta(bot, step, meta);
+            }
         }
 
         outMessage = isHop ? "move_hop in progress." : "move_to in progress.";

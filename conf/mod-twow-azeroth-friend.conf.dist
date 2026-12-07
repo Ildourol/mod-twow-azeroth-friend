@@ -3,7 +3,7 @@
 # AzerothFriend Module Configuration
 #
 # Next-generation autonomous AI companion module for Turtle WoW (vMaNGOS)
-# Native C++ LLM planning by default; optional Python bridge supported
+# Native C++ LLM planning (standalone in-process, like mod-azeroth-voices)
 #
 
 ###############################################################################
@@ -697,11 +697,58 @@ AzerothFriend.Autonomy.TickSeconds = 5
 
 #
 #   AzerothFriend.Autonomy.ThinkingCadence
-#       Idle thought generation cadence tier: "low" (20s), "normal" (10s), "high" (4s).
-#       Controls how often idle background thoughts are updated when no nearby event drags it.
-#       Default: "low"
+#       Thinking bracket tier: "low", "medium" (default; "normal" aliases to "medium"), or "high".
+#       Controls token budget, planning interval, autonomy/telemetry cadence, context entity/quest/memory
+#       limits, proactive/town discovery cooldowns, and reasoning effort via the Thinking.* barrier keys below.
+#       Default: "medium"
 #
-AzerothFriend.Autonomy.ThinkingCadence = "low"
+AzerothFriend.Autonomy.ThinkingCadence = "medium"
+
+#
+#   AzerothFriend.Thinking.<Low|Medium|High>.*
+#       Per-bracket barrier settings selected by AzerothFriend.Autonomy.ThinkingCadence (or .af think <low|medium|high>).
+#       Low    = economical background thinking (24s cadence, 45s plan interval, 320 max tokens, 2 steps)
+#       Medium = balanced default (10s cadence, 20s plan interval, 650 max tokens, 4 steps)
+#       High   = rapid, detailed thinking (4s cadence, 8s plan interval, 1200 max tokens, 5 steps)
+#
+AzerothFriend.Thinking.Low.CadenceSeconds = 24
+AzerothFriend.Thinking.Low.PlanIntervalSeconds = 45
+AzerothFriend.Thinking.Low.AutonomyTickSeconds = 12
+AzerothFriend.Thinking.Low.TelemetryIntervalSeconds = 6
+AzerothFriend.Thinking.Low.MaxTokens = 320
+AzerothFriend.Thinking.Low.MaxPlanSteps = 2
+AzerothFriend.Thinking.Low.MaxVisibleEntities = 8
+AzerothFriend.Thinking.Low.MaxQuests = 3
+AzerothFriend.Thinking.Low.MaxMemoryEntries = 6
+AzerothFriend.Thinking.Low.ProactiveCooldownSeconds = 180
+AzerothFriend.Thinking.Low.TownDiscoveryCooldownSeconds = 60
+AzerothFriend.Thinking.Low.ReasoningEffort = "low"
+
+AzerothFriend.Thinking.Medium.CadenceSeconds = 10
+AzerothFriend.Thinking.Medium.PlanIntervalSeconds = 20
+AzerothFriend.Thinking.Medium.AutonomyTickSeconds = 6
+AzerothFriend.Thinking.Medium.TelemetryIntervalSeconds = 3
+AzerothFriend.Thinking.Medium.MaxTokens = 650
+AzerothFriend.Thinking.Medium.MaxPlanSteps = 4
+AzerothFriend.Thinking.Medium.MaxVisibleEntities = 16
+AzerothFriend.Thinking.Medium.MaxQuests = 6
+AzerothFriend.Thinking.Medium.MaxMemoryEntries = 12
+AzerothFriend.Thinking.Medium.ProactiveCooldownSeconds = 90
+AzerothFriend.Thinking.Medium.TownDiscoveryCooldownSeconds = 25
+AzerothFriend.Thinking.Medium.ReasoningEffort = "medium"
+
+AzerothFriend.Thinking.High.CadenceSeconds = 4
+AzerothFriend.Thinking.High.PlanIntervalSeconds = 8
+AzerothFriend.Thinking.High.AutonomyTickSeconds = 3
+AzerothFriend.Thinking.High.TelemetryIntervalSeconds = 2
+AzerothFriend.Thinking.High.MaxTokens = 1200
+AzerothFriend.Thinking.High.MaxPlanSteps = 5
+AzerothFriend.Thinking.High.MaxVisibleEntities = 24
+AzerothFriend.Thinking.High.MaxQuests = 8
+AzerothFriend.Thinking.High.MaxMemoryEntries = 16
+AzerothFriend.Thinking.High.ProactiveCooldownSeconds = 45
+AzerothFriend.Thinking.High.TownDiscoveryCooldownSeconds = 12
+AzerothFriend.Thinking.High.ReasoningEffort = "high"
 
 #
 #   AzerothFriend.Autonomy.Modes
@@ -779,83 +826,6 @@ AzerothFriend.Goal.AutoGenerate.Categories = "mixed"
 ###############################################################################
 
 #
-#   AzerothFriend.LiveState.Enable (Optional Python bridge)
-#       Publish live world state over a loopback TCP socket to the optional Python
-#       bridge on a dedicated background worker thread. Not required for Native
-#       Standalone Mode.
-#       Default: 0 (disabled)
-#
-AzerothFriend.LiveState.Enable = 0
-
-#
-#   AzerothFriend.LiveState.Host / Port
-#       Loopback endpoint for the live-state listener. Bind to 127.0.0.1 only.
-#       Default: "127.0.0.1" / 8377
-#
-AzerothFriend.LiveState.Host = "127.0.0.1"
-AzerothFriend.LiveState.Port = 8377
-
-#
-#   AzerothFriend.LiveState.Secret
-#       Shared secret authenticating the single bridge connection. Generate a
-#       random value once and keep it out of version control. The secret is never
-#       written to any log. When empty the listener refuses to start.
-#       Default: "" (empty; listener disabled until configured)
-#
-AzerothFriend.LiveState.Secret = ""
-
-#
-#   AzerothFriend.LiveState.HeartbeatSeconds
-#       Heartbeat cadence. The bridge treats live state as stale after five
-#       seconds without a valid heartbeat and suspends new LLM planning until
-#       fresh state arrives (direct commands and native playerbot behaviour
-#       continue).
-#       Default: 2
-#
-AzerothFriend.LiveState.HeartbeatSeconds = 2
-
-#
-#   AzerothFriend.LiveState.PublishIntervalMs
-#       How often the worker drains coalesced state sections to the socket.
-#       Replaceable state is coalesced to the latest value per section.
-#       Default: 250
-#
-AzerothFriend.LiveState.PublishIntervalMs = 250
-
-#
-#   AzerothFriend.LiveState.FrameCapBytes
-#       Maximum accepted protocol frame size. Larger or malformed frames are
-#       rejected and the connection is dropped for a clean reconnect.
-#       Default: 262144 (256 KiB)
-#
-AzerothFriend.LiveState.FrameCapBytes = 262144
-
-#
-#   AzerothFriend.LiveState.QueueLimit
-#       Bounded outbound frame queue. When the socket stalls the oldest
-#       replaceable state frame is dropped; the bridge detects the sequence gap
-#       and requests a complete refresh.
-#       Default: 1024
-#
-AzerothFriend.LiveState.QueueLimit = 1024
-
-#
-#   AzerothFriend.LiveState.RequireFresh
-#       Suspend new LLM planning when the live state is not fresh. Native
-#       playerbot behaviour and direct owner commands keep working.
-#       Default: 1
-#
-AzerothFriend.LiveState.RequireFresh = 1
-
-#
-#   AzerothFriend.LiveState.ShadowMode
-#       Stage 2 rollout: keep publishing live state for comparison while live
-#       reads still come from SQL. Used for validation before switching over.
-#       Default: 0
-#
-AzerothFriend.LiveState.ShadowMode = 0
-
-#
 #   AzerothFriend.Context.Compact.Enable
 #       Build one self-contained planning context instead of replaying the whole
 #       conversation plus every subsystem section.
@@ -882,15 +852,6 @@ AzerothFriend.Context.MaxInputTokens = 3500
 #       Default: 0 (excluded from automatic prompts)
 #
 AzerothFriend.Context.IncludeLegacyMemory = 0
-
-#
-#   AzerothFriend.Context.SqlCompatibilityMode (Python bridge)
-#       Explicit rollback switch. When 1 the bridge reads durable SQL state and
-#       the module keeps its synchronous read paths, instead of refusing to plan
-#       without fresh RAM state. Never switched silently.
-#       Default: 0
-#
-AzerothFriend.Context.SqlCompatibilityMode = 0
 
 #
 #   AzerothFriend.Cache.BotRefreshSeconds
@@ -950,30 +911,8 @@ AzerothFriend.Chatter.FreshnessSeconds = 90
 AzerothFriend.Rollout.Stage = 3
 
 ###############################################################################
-# JSON-RPC 2.0 GATEWAY & MODULAR PLUGINS (Decoupled Python Bridge)
+# MODULAR PLUGINS
 ###############################################################################
-
-#
-#   AzerothFriend.Rpc.Enable
-#       Enable the loopback JSON-RPC 2.0 server in the Python bridge for external CLI tools,
-#       health checks, inspection, and remote control.
-#       Default: 0 (disabled)
-#
-AzerothFriend.Rpc.Enable = 0
-
-#
-#   AzerothFriend.Rpc.Host
-#       Loopback IP address for the JSON-RPC HTTP server.
-#       Default: "127.0.0.1"
-#
-AzerothFriend.Rpc.Host = "127.0.0.1"
-
-#
-#   AzerothFriend.Rpc.Port
-#       TCP port for the bridge JSON-RPC server (e.g. for tools/af_ctl.py).
-#       Default: 8378
-#
-AzerothFriend.Rpc.Port = 8378
 
 #
 #   AzerothFriend.Plugins.Enable
@@ -1289,18 +1228,13 @@ AzerothFriend.NpcInteract.HoldSeconds = 12
 AzerothFriend.NpcInteract.ApproachTimeoutSeconds = 20
 
 ###############################################################################
-# NATIVE STANDALONE PROVIDER MODE (DEFAULT ON; PYTHON BRIDGE OPTIONAL)
+# NATIVE STANDALONE PROVIDER MODE (IN-PROCESS C++ LLM PLANNER)
 ###############################################################################
 #
-#   AzerothFriend.NativeMode.Enable
-#       Use the in-process C++ LLM provider by default without requiring the
-#       Python bridge. Set to 0 to use the optional Python bridge alone.
-#       Reuses AiPlayerbot.LLMApiEndpoint, AiPlayerbot.LLMApiKey,
-#       AzerothVoices.Model, and AiPlayerbot.LLMGenerationTimeout directly.
-#       Default: 1 (enabled)
+#   AzerothFriend.NativeMode.Enable / PlanIntervalSeconds / MaxPlanSteps / MaxResponseBytes
+#       In-process C++ LLM planner configuration (always active when AzerothFriend.Enable = 1).
 #
 AzerothFriend.NativeMode.Enable = 1
-# Minimum cadence between accepted native plans. Active steps can extend it.
 AzerothFriend.NativeMode.PlanIntervalSeconds = 30
 AzerothFriend.NativeMode.MaxPlanSteps = 3
 AzerothFriend.NativeMode.MaxResponseBytes = 65536

@@ -25,8 +25,10 @@
 #include "ai/playerbot/PlayerbotAI.h"
 #include "ai/playerbot/RandomBotFacade.h"
 #include "ai/playerbot/strategy/values/PositionValue.h"
+#include "runtime/AltBotService.h"
 #include "runtime/BotActivityLease.h"
 #include "runtime/BotManager.h"
+#include "runtime/ClaimLifecycle.h"
 #include "runtime/HireLifecycle.h"
 #include "runtime/PlayerbotAIStorage.h"
 #endif
@@ -190,30 +192,61 @@ bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason)
         return false;
     }
 
-    bool const isInIssuerGroup = bot->IsInSameGroupWith(issuer) &&
+    auto const activity = TortoiseBots::BotActivityLeaseManager::Instance().GetActivity(botGuid.GetCounter());
+    if (!isHiredByIssuer && activity == TortoiseBots::BotActivity::Dungeon)
+    {
+        denyReason = "Target bot is leased to an autonomous dungeon crew.";
+        return false;
+    }
+
+    if (TortoiseBots::AltBotService::Instance().IsAutonomous(botGuid))
+    {
+        uint32 const altOwnerAccount = TortoiseBots::AltBotService::Instance().GetOwnerAccount(botGuid.GetCounter());
+        uint32 const botOwnerAccount = altOwnerAccount ? altOwnerAccount
+            : (rec->ownerAccountId ? rec->ownerAccountId : rec->accountId);
+        if (issuerAccountId == 0 || botOwnerAccount != issuerAccountId)
+        {
+            denyReason = "Target bot is an autonomous alt owned by another account.";
+            return false;
+        }
+    }
+
+    Group* botGroup = bot->GetGroup();
+    Group* issuerGroup = issuer->GetGroup();
+    bool const sameNonBgRaid = botGroup && !botGroup->isBGGroup() && bot->IsInSameRaidWith(issuer);
+    bool const sameOriginalGroup = botGroup && botGroup->isBGGroup() && issuerGroup && issuerGroup->isBGGroup() &&
+        bot->GetOriginalGroup() && bot->GetOriginalGroup() == issuer->GetOriginalGroup();
+    bool const inIssuerPartyOrRaid = sameNonBgRaid || sameOriginalGroup;
+    bool const isInIssuerGroup = inIssuerPartyOrRaid &&
         (ai->GetLiveMaster() == issuer || ai->GetGroupMaster() == issuer);
     bool const isOwnedAccountBot = !rec->random && ai->IsOwnedBot() &&
         (rec->masterGuid == issuerGuid ||
          (issuerAccountId != 0 && (rec->ownerAccountId == issuerAccountId || rec->accountId == issuerAccountId)));
+    bool const isClaimedByIssuer = TortoiseBots::ClaimLifecycle::Instance().MayControl(botGuid.GetCounter(), issuer);
+    bool const isClaimedWithIssuer = isClaimedByIssuer &&
+        (inIssuerPartyOrRaid ||
+         (activity == TortoiseBots::BotActivity::PlayerMaster &&
+          rec->masterGuid == issuerGuid &&
+          ai->GetLiveMaster() == issuer &&
+          ai->HasActivePlayerMaster()));
 
-    if (!isHiredByIssuer && !isOwnedAccountBot && !isInIssuerGroup)
+    if (!isHiredByIssuer && !isOwnedAccountBot && !isInIssuerGroup && !isClaimedWithIssuer)
     {
         if (rec->random)
-            denyReason = "Target is a free random-pool bot not hired or grouped with you.";
+            denyReason = "Target is a free random-pool bot not hired, claimed, or grouped with you.";
         else
             denyReason = "Target bot is not owned by or grouped with issuer.";
         return false;
     }
 
-    if (!isHiredByIssuer && !isInIssuerGroup && sRandomBotFacade.IsFreeBot(bot))
+    if (!isHiredByIssuer && !isInIssuerGroup && !isClaimedWithIssuer && sRandomBotFacade.IsFreeBot(bot))
     {
-        denyReason = "Free/random bots cannot be controlled unless hired or in your group.";
+        denyReason = "Free/random bots cannot be controlled unless hired, claimed, or in your group.";
         return false;
     }
 
-    if (!isInIssuerGroup)
+    if (!isInIssuerGroup && !(isClaimedByIssuer && inIssuerPartyOrRaid))
     {
-        auto const activity = TortoiseBots::BotActivityLeaseManager::Instance().GetActivity(botGuid.GetCounter());
         if (activity != TortoiseBots::BotActivity::PlayerMaster)
         {
             denyReason = "Target bot is not leased to PlayerMaster.";
@@ -270,10 +303,14 @@ std::vector<OwnedBotSummary> ListOwnedBots(Player* issuer)
         results.push_back(std::move(summary));
     };
 
-    if (Group const* group = issuer->GetGroup())
+    if (Group* group = issuer->GetGroup())
     {
-        for (Group::MemberSlot const& slot : group->GetMemberSlots())
-            tryAppend(sObjectAccessor.FindPlayer(slot.guid));
+        Group* effectiveGroup = group->isBGGroup() ? issuer->GetOriginalGroup() : group;
+        if (effectiveGroup)
+        {
+            for (Group::MemberSlot const& slot : effectiveGroup->GetMemberSlots())
+                tryAppend(sObjectAccessor.FindPlayer(slot.guid));
+        }
     }
 
     for (Player* managedBot : TortoiseBots::BotManager::Instance().GetBotsForMaster(issuer->GetObjectGuid()))
@@ -348,12 +385,16 @@ Player* FindOwnedBotByName(Player* issuer, std::string const& name, std::string&
             return match;
     }
 
-    if (Group const* group = issuer->GetGroup())
+    if (Group* group = issuer->GetGroup())
     {
-        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        Group* effectiveGroup = group->isBGGroup() ? issuer->GetOriginalGroup() : group;
+        if (effectiveGroup)
         {
-            if (Player* match = checkCandidate(sObjectAccessor.FindPlayer(slot.guid)))
-                return match;
+            for (Group::MemberSlot const& slot : effectiveGroup->GetMemberSlots())
+            {
+                if (Player* match = checkCandidate(sObjectAccessor.FindPlayer(slot.guid)))
+                    return match;
+            }
         }
     }
 
@@ -366,6 +407,7 @@ Player* FindOwnedBotByName(Player* issuer, std::string const& name, std::string&
         bool const associated =
             (rec && rec->masterGuid == issuerGuid) ||
             (hireLifecycle.IsHired(botGuid) && hireLifecycle.GetMaster(botGuid) == issuerGuid) ||
+            TortoiseBots::ClaimLifecycle::Instance().MayControl(botGuid.GetCounter(), issuer) ||
             (rec && issuerAccountId != 0 &&
                 (rec->ownerAccountId == issuerAccountId || (!rec->random && rec->accountId == issuerAccountId)));
         if (!associated)
@@ -428,11 +470,27 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
         return false;
     }
 
+    auto syncManualOrderLease = [&](char const* orderReason)
+    {
+        if (sAFDispatcher)
+            sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), orderReason, false);
+        if (AzerothFriendBotController::IsBotClaimed(bot))
+        {
+            if (AzerothFriendAiControl::IsLeased(bot))
+                AzerothFriendAiControl::Acquire(bot, 300);
+        }
+        else if (AzerothFriendAiControl::IsLeased(bot))
+        {
+            AzerothFriendAiControl::Release(bot, orderReason, true);
+        }
+    };
+
     if (cmd == "follow")
     {
         AzerothFriendBotController::CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "follow");
         AzerothFriendHunt::CancelHuntForOrder(bot, "follow order", false);
+        syncManualOrderLease("follow order");
         ai->SetMovementStrategy("follow");
         resultMessage = std::string(bot->GetName()) + ": strategy set to follow.";
         return true;
@@ -455,7 +513,9 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
 
     if (cmd == "stay")
     {
+        AzerothFriendBotController::CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendHunt::CancelHuntForOrder(bot, "stay order", false);
+        syncManualOrderLease("stay order");
         applyStayMode();
         resultMessage = std::string(bot->GetName()) + ": strategy set to stay.";
         return true;
@@ -465,6 +525,8 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
     {
         if (!arg.empty())
         {
+            if (arg.front() == '{')
+                return sAFDispatcher->ExecuteManualAction(bot, "attack", arg, resultMessage);
             if (!IsStrictUnsignedInt(arg))
             {
                 resultMessage = "Invalid target GUID.";
@@ -484,6 +546,7 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
         AzerothFriendBotController::CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "stop");
         AzerothFriendHunt::CancelHuntForOrder(bot, "stop order", false);
+        syncManualOrderLease("stop order");
         ai->DropQueuedMovementOrders();
         applyStayMode();
         ai->StopMoving();
@@ -499,6 +562,7 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
             resultMessage = "Invalid strategy argument.";
             return false;
         }
+        syncManualOrderLease("strategy order");
         ai->ChangeStrategy(arg, BotState::BOT_STATE_ALL);
         resultMessage = std::string(bot->GetName()) + ": strategy updated (" + arg + ").";
         return true;
@@ -552,6 +616,38 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
         return AzerothFriendBotController::GotoHunt(bot, resultMessage);
     if (cmd == "goto_mailbox")
         return AzerothFriendBotController::GotoMailbox(bot, resultMessage);
+    if (cmd == "stance")
+        return AzerothFriendBotController::SetStance(bot, extractParamStr("stance"), resultMessage);
+    if (cmd == "follow_target")
+        return AzerothFriendBotController::FollowTarget(bot, issuer, extractParamStr("target"), resultMessage);
+    if (cmd == "disperse")
+    {
+        std::string const distStr = extractParamStr("distance");
+        float dist = 0.0f;
+        bool hasDist = false;
+        if (!distStr.empty())
+        {
+            char* endPtr = nullptr;
+            dist = std::strtof(distStr.c_str(), &endPtr);
+            hasDist = (endPtr && endPtr != distStr.c_str() && *endPtr == '\0');
+        }
+        return AzerothFriendBotController::Disperse(bot, issuer, dist, hasDist, resultMessage);
+    }
+    if (cmd == "disperse_disable")
+        return AzerothFriendBotController::DisperseDisable(bot, issuer, resultMessage);
+    if (cmd == "roam_nearby")
+    {
+        std::string const radStr = extractParamStr("radius");
+        float rad = 0.0f;
+        bool hasRad = false;
+        if (!radStr.empty())
+        {
+            char* endPtr = nullptr;
+            rad = std::strtof(radStr.c_str(), &endPtr);
+            hasRad = (endPtr && endPtr != radStr.c_str() && *endPtr == '\0');
+        }
+        return AzerothFriendBotController::RoamNearby(bot, rad, hasRad, resultMessage);
+    }
     if (cmd == "quest_do")
     {
         uint32 qid = 0;

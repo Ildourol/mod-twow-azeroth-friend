@@ -3,6 +3,7 @@
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendUtilities.h"
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
@@ -36,13 +37,14 @@ namespace
 
     void AppendDiagnosticToRing(std::string const& level, std::string const& category, uint32 botGuid, std::string const& message)
     {
+        std::string const safeMessage = Utf8Truncate(SanitizeUTF8(message), 16384);
         std::lock_guard<std::mutex> lock(g_diagMutex);
         AzerothFriendShared::DiagnosticEntry entry;
         entry.timestamp = static_cast<uint64>(std::time(nullptr));
         entry.level = level;
         entry.category = category;
         entry.botGuid = botGuid;
-        entry.message = message;
+        entry.message = safeMessage;
         g_diagRing.push_back(std::move(entry));
         while (g_diagRing.size() > kMaxDiagnostics)
             g_diagRing.pop_front();
@@ -50,13 +52,27 @@ namespace
         if (sAzerothFriendConfig && sAzerothFriendConfig->debug)
         {
             std::ofstream out("logs/azeroth_friend_debug.log", std::ios::app);
+            if (!out.is_open())
+                out.open("../logs/azeroth_friend_debug.log", std::ios::app);
             if (out.is_open())
             {
                 out << "[" << g_diagRing.back().timestamp << "] [" << level << "] [" << category << "]"
                     << (botGuid ? " [bot:" + std::to_string(botGuid) + "]" : "")
-                    << " " << message << "\n";
+                    << " " << safeMessage << "\n";
             }
         }
+    }
+
+    std::string SanitizeLogMessage(std::string const& message)
+    {
+        // Cap well below tortoise-wow vutf8printf's 32KB stack buffer and strip invalid UTF-8 / NULs.
+        std::string cleaned = SanitizeUTF8(message);
+        for (char& c : cleaned)
+        {
+            if (c == '\0')
+                c = ' ';
+        }
+        return Utf8Truncate(std::move(cleaned), 16384);
     }
 }
 
@@ -64,22 +80,25 @@ namespace AzerothFriendCompat
 {
     void EmitWarnLog(std::string const& message)
     {
-        sLog.outBasic("%s", message.c_str());
-        AppendDiagnosticToRing("WARN", "log", 0, message);
+        std::string const safe = SanitizeLogMessage(message);
+        sLog.outBasic("%s", safe.c_str());
+        AppendDiagnosticToRing("WARN", "log", 0, safe);
     }
 
     void EmitErrorLog(std::string const& message)
     {
-        sLog.outError("%s", message.c_str());
-        AppendDiagnosticToRing("ERROR", "log", 0, message);
+        std::string const safe = SanitizeLogMessage(message);
+        sLog.outError("%s", safe.c_str());
+        AppendDiagnosticToRing("ERROR", "log", 0, safe);
     }
 
     void EmitDebugLog(std::string const& message)
     {
         if (sAzerothFriendConfig && sAzerothFriendConfig->debug)
         {
-            sLog.outBasic("[AF-DBG] %s", message.c_str());
-            AppendDiagnosticToRing("DEBUG", "log", 0, message);
+            std::string const safe = SanitizeLogMessage(message);
+            sLog.outBasic("[AF-DBG] %s", safe.c_str());
+            AppendDiagnosticToRing("DEBUG", "log", 0, safe);
         }
     }
 }
@@ -88,7 +107,7 @@ namespace AzerothFriendShared
 {
     bool CanControl(Player* issuer, Player* bot)
     {
-        if (!bot || !sAzerothFriendConfig->enable)
+        if (!bot || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
             return false;
 
         if (issuer && issuer == bot)
@@ -181,7 +200,9 @@ namespace AzerothFriendShared
         std::ostringstream ss;
         for (char c : input)
         {
-            if (c == '\'')
+            if (c == '\0')
+                ss << "\\0";
+            else if (c == '\'')
                 ss << "\\'";
             else if (c == '\\')
                 ss << "\\\\";
@@ -200,7 +221,7 @@ namespace AzerothFriendShared
 
     Creature* FindCreatureByCounter(WorldObject const* origin, uint32 lowGuid, float range)
     {
-        if (!origin || !origin->GetMap() || !lowGuid)
+        if (!origin || !origin->IsInWorld() || !origin->GetMap() || !lowGuid)
             return nullptr;
 
         if (Creature* direct = origin->GetMap()->GetCreature(ObjectGuid(HIGHGUID_UNIT, lowGuid)))
@@ -227,7 +248,7 @@ namespace AzerothFriendShared
 
     GameObject* FindGameObjectByCounter(WorldObject const* origin, uint32 lowGuid, float range)
     {
-        if (!origin || !origin->GetMap() || !lowGuid)
+        if (!origin || !origin->IsInWorld() || !origin->GetMap() || !lowGuid)
             return nullptr;
 
         if (GameObject* direct = origin->GetMap()->GetGameObject(ObjectGuid(HIGHGUID_GAMEOBJECT, lowGuid)))
@@ -292,7 +313,7 @@ namespace AzerothFriendShared
     void QueueEvent(uint32 botGuid, std::string const& eventType, uint8 priority,
                     uint32 sourceGuid, std::string const& sourceName, std::string const& payloadJson)
     {
-        if (!botGuid ||
+        if (!botGuid || !sAzerothFriendConfig ||
             (sAzerothFriendConfig->nativeModeEnable && !sAzerothFriendConfig->liveStateEnable) ||
             (sAFLiveState && !sAFLiveState->IsBotBridgeEnabled(botGuid)))
             return;
@@ -312,14 +333,18 @@ namespace AzerothFriendShared
 
     void SendTelemetry(Player* bot, std::string const& tag, std::string const& payload, Player* targetPlayer)
     {
-        if (!bot || !bot->IsInWorld() || !sAzerothFriendConfig->enable)
+        if (!bot || !bot->IsInWorld() || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
             return;
 
         uint32 const botLowGuid = bot->GetObjectGuid().GetCounter();
+        char const* botNamePtr = bot->GetName();
         std::string msg = "[AFBOT " + std::to_string(botLowGuid) + " " +
-                          bot->GetName() + "] [" + tag + "] " + payload;
+                          (botNamePtr ? botNamePtr : "") + "] [" + tag + "] " + payload;
+        if (msg.size() > 512 * 90)
+            return;
         std::string serial = std::to_string(NextTelemetrySequence());
         std::string encoded;
+        encoded.reserve(msg.size() * 2);
         static char const hex[] = "0123456789abcdef";
         for (unsigned char c : msg)
         {
@@ -330,7 +355,7 @@ namespace AzerothFriendShared
         std::set<uint32> delivered;
         auto deliver = [&](Player* recipient)
         {
-            if (!recipient || !recipient->GetSession() ||
+            if (!recipient || !recipient->IsInWorld() || !recipient->GetSession() ||
                 recipient->GetSession()->IsHeadless() || !recipient->GetSession()->HasNetworkTransport())
                 return;
             if (!CanControl(recipient, bot))
@@ -359,7 +384,7 @@ namespace AzerothFriendShared
             for (GroupReference* itr = grp->GetFirstMember(); itr != nullptr; itr = itr->next())
             {
                 Player* member = itr->getSource();
-                if (member && member->GetSession() && member != bot)
+                if (member && member->IsInWorld() && member->GetSession() && member != bot)
                     deliver(member);
             }
         }
@@ -367,17 +392,20 @@ namespace AzerothFriendShared
 
     void SendAddonError(Player* recipient, std::string const& errorMsg, std::string const& botName)
     {
-        if (!recipient || !recipient->GetSession() ||
+        if (!recipient || !recipient->IsInWorld() || !recipient->GetSession() ||
             recipient->GetSession()->IsHeadless() || !recipient->GetSession()->HasNetworkTransport() ||
-            !sAzerothFriendConfig->enable)
+            !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
             return;
 
         std::string msg = "[FRIEND_ERROR] error:" + errorMsg;
         if (!botName.empty())
             msg += "|bot:" + botName;
+        if (msg.size() > 512 * 90)
+            return;
 
         std::string serial = std::to_string(NextTelemetrySequence());
         std::string encoded;
+        encoded.reserve(msg.size() * 2);
         static char const hex[] = "0123456789abcdef";
         for (unsigned char c : msg)
         {

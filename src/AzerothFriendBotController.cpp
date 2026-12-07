@@ -10,6 +10,7 @@
 #include "AzerothFriendPlayerbotActions.h"
 #include "AzerothFriendRoute.h"
 #include "AzerothFriendShared.h"
+#include "AzerothFriendTravel.h"
 #include "AzerothFriendWorldIndex.h"
 #include "Chat/Chat.h"
 #include "Group/Group.h"
@@ -28,6 +29,7 @@
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "SharedDefines.h"
+#include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "World.h"
 
@@ -35,6 +37,10 @@
 #include "ai/playerbot/LootObjectStack.h"
 #include "ai/playerbot/PlayerbotAIConfig.h"
 #include "ai/playerbot/strategy/actions/AttackAction.h"
+#include "ai/playerbot/strategy/actions/MovementActions.h"
+#include "ai/playerbot/strategy/values/LastMovementValue.h"
+#include "ai/playerbot/strategy/values/TargetValue.h"
+#include "runtime/RunGivenItemRegistry.h"
 #include <list>
 #include <map>
 #include "ai/playerbot/strategy/generic/PullStrategy.h"
@@ -62,6 +68,82 @@ namespace AzerothFriendBotController
     {
         std::mutex s_spreadMutex;
         std::unordered_set<uint32> s_spreadActiveBots;
+
+        std::mutex s_travelMutex;
+        std::unordered_map<uint32, AutopilotTrip> s_activeTravels;
+        std::unordered_map<uint32, bool> s_stuckLateralFlip;
+
+#if HAVE_TORTOISEBOTS
+        class AfStuckAction : public ai::MovementAction
+        {
+        public:
+            explicit AfStuckAction(PlayerbotAI* ai) : ai::MovementAction(ai, "af stuck") {}
+
+            bool CallTryPlaceUnstick(ai::LastMovement& lastMove)
+            {
+                return TryPlaceUnstick(lastMove);
+            }
+        };
+#endif
+
+        void StopActiveTravel(uint32 botGuid, PlayerbotAI* ai)
+        {
+            std::lock_guard<std::mutex> lock(s_travelMutex);
+            auto it = s_activeTravels.find(botGuid);
+            if (it != s_activeTravels.end())
+            {
+                AzerothFriendTravel::Stop(ai, it->second);
+                s_activeTravels.erase(it);
+            }
+        }
+
+        void UpdateActiveTravels()
+        {
+#if HAVE_TORTOISEBOTS
+            std::vector<uint32> guids;
+            {
+                std::lock_guard<std::mutex> lock(s_travelMutex);
+                if (s_activeTravels.empty())
+                    return;
+                guids.reserve(s_activeTravels.size());
+                for (auto const& kv : s_activeTravels)
+                    guids.push_back(kv.first);
+            }
+
+            uint32_t const nowSec = static_cast<uint32_t>(sWorld.GetGameTime());
+            for (uint32 guid : guids)
+            {
+                Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, guid));
+                PlayerbotAI* ai = (bot && bot->IsInWorld()) ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+                if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !ai)
+                {
+                    StopActiveTravel(guid, ai);
+                    continue;
+                }
+
+                AutopilotTrip tripCopy;
+                {
+                    std::lock_guard<std::mutex> lock(s_travelMutex);
+                    auto it = s_activeTravels.find(guid);
+                    if (it == s_activeTravels.end())
+                        continue;
+                    tripCopy = it->second;
+                }
+
+                std::string note;
+                AutopilotTripState const st = AzerothFriendTravel::Update(bot, ai, tripCopy, nowSec, note);
+                std::lock_guard<std::mutex> lock(s_travelMutex);
+                auto it = s_activeTravels.find(guid);
+                if (it != s_activeTravels.end())
+                {
+                    if (st == AutopilotTripState::Going)
+                        it->second = std::move(tripCopy);
+                    else
+                        s_activeTravels.erase(it);
+                }
+            }
+#endif
+        }
 
         struct QuestRangeCreatureCheck
         {
@@ -241,14 +323,29 @@ namespace AzerothFriendBotController
     {
         if (!botGuid)
             return;
-        std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
-        s_pendingNpcInteractions.erase(botGuid);
+        {
+            std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
+            s_pendingNpcInteractions.erase(botGuid);
+        }
+        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid));
+        PlayerbotAI* ai = (bot && bot->IsInWorld()) ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+        StopActiveTravel(botGuid, ai);
     }
 
     void ClearPendingNpcInteractions()
     {
-        std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
-        s_pendingNpcInteractions.clear();
+        {
+            std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
+            s_pendingNpcInteractions.clear();
+        }
+        std::lock_guard<std::mutex> lock(s_travelMutex);
+        for (auto& kv : s_activeTravels)
+        {
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, kv.first));
+            PlayerbotAI* ai = (bot && bot->IsInWorld()) ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+            AzerothFriendTravel::Stop(ai, kv.second);
+        }
+        s_activeTravels.clear();
     }
 
     bool MoveToNpcInteractRangeCoords(Player* bot, float x, float y, float z)
@@ -314,7 +411,7 @@ namespace AzerothFriendBotController
 
         bool EngageExactTarget(Player* bot, PlayerbotAI* ai, Player* owner, Unit* target)
         {
-            if (!bot || !ai || !owner || !target || !target->IsInWorld() ||
+            if (!bot || !ai || !target || !target->IsInWorld() ||
                 target->GetMap() != bot->GetMap() || !target->IsAlive() ||
                 !bot->IsValidAttackTarget(target) || bot->IsFriendlyTo(target))
                 return false;
@@ -325,15 +422,15 @@ namespace AzerothFriendBotController
 
             ai->EndPullWindow("order");
             CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
-        AzerothFriendAiControl::ClearNpcHold(bot, "come");
-        ai->DropQueuedMovementOrders();
+            AzerothFriendAiControl::ClearNpcHold(bot, "come");
+            ai->DropQueuedMovementOrders();
             ai->EndStayForOrder();
             ai->ChangeStrategy("-wait for attack,-passive", BotState::BOT_STATE_ALL);
             auto* context = ai->GetAiObjectContext();
             if (auto* wait = context->GetValue<uint8>("wait for attack time"))
                 wait->Set(0);
 
-            if (!order.Attack(owner, target, sPlayerbotAIConfig.reactDistance, true))
+            if (!order.Attack(owner ? owner : bot, target, sPlayerbotAIConfig.reactDistance, true))
                 return false;
 
             ObjectGuid const guid = target->GetObjectGuid();
@@ -342,10 +439,13 @@ namespace AzerothFriendBotController
             context->GetValue<ObjectGuid>("explicit attack target")->Set(guid);
             context->GetValue<ObjectGuid>("automated attack target")->Set(ObjectGuid());
             context->GetValue<std::map<ObjectGuid, uint32>&>("unreachable targets")->Get().erase(guid);
+            context->GetValue<std::map<ObjectGuid, ai::RunnerLedgeEntry>&>("runners let go")->Get().erase(guid);
+            context->GetValue<std::map<ObjectGuid, uint32>&>("keepout set aside")->Get().erase(guid);
             if (target->IsCreature())
                 context->GetValue<std::map<uint32, uint32>&>("unreachable entries")->Get().erase(target->GetEntry());
             context->GetValue<bool>("invalid target", "current target")->Reset();
             context->GetValue<std::list<ObjectGuid>>("attackers")->Reset();
+            context->GetValue<std::list<ObjectGuid>>("attackers", 1)->Reset();
             context->GetValue<std::list<ObjectGuid>>("possible attack targets")->Reset();
             context->GetValue<Unit*>("dps target")->Reset();
             context->GetValue<Unit*>("tank target")->Reset();
@@ -829,7 +929,11 @@ namespace AzerothFriendBotController
 #if HAVE_TORTOISEBOTS
         bool const ok = ExecuteNpcGossipWithFallback(bot, ai, targetNpc);
         if (ok)
+        {
+            if (targetNpc->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
+                AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
             AzerothFriendAiControl::AcquireNpcHold(bot);
+        }
         outMessage = ok
             ? ("talk_to: talked to " + std::string(targetNpc->GetName()) + ".")
             : ("talk_to: failed to talk to " + std::string(targetNpc->GetName()) + ".");
@@ -888,6 +992,11 @@ namespace AzerothFriendBotController
 #if HAVE_TORTOISEBOTS
         CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "come");
+        if (ai->GetAiObjectContext())
+        {
+            if (auto* manualFollow = ai->GetAiObjectContext()->GetValue<ai::GuidPosition>("manual follow target"))
+                manualFollow->Reset();
+        }
         ai->DropQueuedMovementOrders();
         if (MotionMaster* mm = bot->GetMotionMaster())
             mm->Clear(false);
@@ -913,6 +1022,11 @@ namespace AzerothFriendBotController
 #if HAVE_TORTOISEBOTS
         CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "come");
+        if (ai->GetAiObjectContext())
+        {
+            if (auto* manualFollow = ai->GetAiObjectContext()->GetValue<ai::GuidPosition>("manual follow target"))
+                manualFollow->Reset();
+        }
         ai->DropQueuedMovementOrders();
         AzerothFriendMovement::Stop(ai);
         if (AzerothFriendPlayerbotActions::DoAction(bot, "stay chat shortcut"))
@@ -1392,6 +1506,51 @@ namespace AzerothFriendBotController
         return AzerothFriendPlayerbotActions::DoAction(bot, actionName);
     }
 
+    bool TravelTo(Player* bot, uint32 mapId, float x, float y, float z, float radius, std::string& outMessage)
+    {
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported() || !ai)
+        {
+            outMessage = "travel_to: bot is unavailable or dead.";
+            return false;
+        }
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        {
+            outMessage = "travel_to: invalid destination coordinates.";
+            return false;
+        }
+
+        float const clampedRadius = std::max(1.0f, std::min(50.0f, radius));
+        bool const crossMap = (bot->GetMapId() != mapId);
+        float const dist = crossMap ? 999999.0f : bot->GetDistance(x, y, z);
+
+        if (!crossMap && dist <= 60.0f)
+        {
+            CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
+            bool const ok = MoveTo(bot, x, y, z, clampedRadius);
+            outMessage = ok ? "travel_to: moving to nearby destination." : "travel_to: movement failed.";
+            return ok;
+        }
+
+        AutopilotTrip trip;
+        AutopilotTravelPoint const dest{ mapId, x, y, z };
+        uint32_t const nowSec = static_cast<uint32_t>(sWorld.GetGameTime());
+        std::string const err = AzerothFriendTravel::Start(bot, dest, clampedRadius, 0, trip, nowSec, true);
+        if (!err.empty())
+        {
+            outMessage = "travel_to: " + err;
+            return false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(s_travelMutex);
+            s_activeTravels[bot->GetObjectGuid().GetCounter()] = std::move(trip);
+        }
+        outMessage = crossMap ? "travel_to: cross-map travel started." : "travel_to: long-range travel started.";
+        return true;
+    }
+
     bool GotoService(Player* bot, std::string const& serviceName, std::string& outMessage)
     {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !GetVerifiedAi(bot))
@@ -1410,6 +1569,13 @@ namespace AzerothFriendBotController
         {
             outMessage = "goto_service: no service found on current map.";
             return false;
+        }
+        if (place.map != bot->GetMapId() || bot->GetDistance(place.x, place.y, place.z) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, place.map, place.x, place.y, place.z, 4.0f, travelMsg);
+            outMessage = ok ? ("goto_service: travelling to " + place.name + ".") : ("goto_service: " + travelMsg);
+            return ok;
         }
         bool const ok = MoveToNpcInteractRangeCoords(bot, place.x, place.y, place.z);
         outMessage = ok ? ("goto_service: moving to " + place.name + ".") : "goto_service: movement failed.";
@@ -1434,6 +1600,13 @@ namespace AzerothFriendBotController
             outMessage = "goto_npc: NPC not found on current map.";
             return false;
         }
+        if (place.map != bot->GetMapId() || bot->GetDistance(place.x, place.y, place.z) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, place.map, place.x, place.y, place.z, 4.0f, travelMsg);
+            outMessage = ok ? ("goto_npc: travelling to " + place.name + ".") : ("goto_npc: " + travelMsg);
+            return ok;
+        }
         bool const ok = MoveToNpcInteractRangeCoords(bot, place.x, place.y, place.z);
         outMessage = ok ? ("goto_npc: moving to " + place.name + ".") : "goto_npc: movement failed.";
         return ok;
@@ -1453,15 +1626,22 @@ namespace AzerothFriendBotController
             return false;
         }
         Player* target = sObjectAccessor.FindPlayerByName(playerName.c_str());
-        if (!target || !target->IsInWorld() || target->GetMap() != bot->GetMap())
+        if (!target || !target->IsInWorld())
         {
-            outMessage = "goto_player: target player not found on current map.";
+            outMessage = "goto_player: target player not found.";
             return false;
         }
         if (target != ai->GetLiveMaster() && !bot->IsInSameGroupWith(target))
         {
             outMessage = "goto_player: target player must be master or in group.";
             return false;
+        }
+        if (target->GetMap() != bot->GetMap() || bot->GetDistance(target) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f, travelMsg);
+            outMessage = ok ? ("goto_player: travelling to " + std::string(target->GetName()) + ".") : ("goto_player: " + travelMsg);
+            return ok;
         }
         bool const ok = MoveTo(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f);
         outMessage = ok ? ("goto_player: moving to " + std::string(target->GetName()) + ".") : "goto_player: movement failed.";
@@ -1494,6 +1674,13 @@ namespace AzerothFriendBotController
             outMessage = why.empty() ? "goto_zone: zone unreachable on current map." : ("goto_zone: " + why);
             return false;
         }
+        if (place.map != bot->GetMapId() || bot->GetDistance(place.x, place.y, place.z) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, place.map, place.x, place.y, place.z, 15.0f, travelMsg);
+            outMessage = ok ? ("goto_zone: travelling to " + display + ".") : ("goto_zone: " + travelMsg);
+            return ok;
+        }
         bool const ok = MoveTo(bot, place.x, place.y, place.z, 15.0f);
         outMessage = ok ? ("goto_zone: moving to " + display + ".") : "goto_zone: movement failed.";
         return ok;
@@ -1512,6 +1699,13 @@ namespace AzerothFriendBotController
             outMessage = "goto_hunt: no hunting ground found on current map.";
             return false;
         }
+        if (place.map != bot->GetMapId() || bot->GetDistance(place.x, place.y, place.z) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, place.map, place.x, place.y, place.z, 10.0f, travelMsg);
+            outMessage = ok ? ("goto_hunt: travelling to " + place.name + ".") : ("goto_hunt: " + travelMsg);
+            return ok;
+        }
         bool const ok = MoveTo(bot, place.x, place.y, place.z, 10.0f);
         outMessage = ok ? ("goto_hunt: moving to " + place.name + ".") : "goto_hunt: movement failed.";
         return ok;
@@ -1529,6 +1723,13 @@ namespace AzerothFriendBotController
         {
             outMessage = "goto_mailbox: no mailbox found on current map.";
             return false;
+        }
+        if (place.map != bot->GetMapId() || bot->GetDistance(place.x, place.y, place.z) > 60.0f)
+        {
+            std::string travelMsg;
+            bool const ok = TravelTo(bot, place.map, place.x, place.y, place.z, 3.0f, travelMsg);
+            outMessage = ok ? "goto_mailbox: travelling to nearest mailbox." : ("goto_mailbox: " + travelMsg);
+            return ok;
         }
         bool const ok = MoveTo(bot, place.x, place.y, place.z, 3.0f);
         outMessage = ok ? "goto_mailbox: moving to nearest mailbox." : "goto_mailbox: movement failed.";
@@ -2969,6 +3170,278 @@ namespace AzerothFriendBotController
 #endif
     }
 
+    namespace
+    {
+        bool ParseItemQueryForOwner(std::string const& itemQuery, uint32& outItemId, std::string& outCleanName)
+        {
+            outItemId = 0;
+            outCleanName = itemQuery;
+            if (itemQuery.empty())
+                return false;
+
+            std::regex linkRegex(R"(\|Hitem:(\d+))");
+            std::smatch linkMatch;
+            if (std::regex_search(itemQuery, linkMatch, linkRegex) && linkMatch.size() > 1)
+                return TryParseUint32(linkMatch[1].str(), outItemId) && outItemId != 0;
+
+            if (std::all_of(itemQuery.begin(), itemQuery.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+                return TryParseUint32(itemQuery, outItemId) && outItemId != 0;
+
+            if (!outCleanName.empty() && outCleanName.front() == '[') outCleanName.erase(0, 1);
+            if (!outCleanName.empty() && outCleanName.back() == ']') outCleanName.pop_back();
+            return !outCleanName.empty();
+        }
+
+        bool ItemMatchesQuery(Item const* item, uint32 targetItemId, std::string const& cleanName)
+        {
+            if (!item || !item->GetProto())
+                return false;
+            ItemPrototype const* proto = item->GetProto();
+            if (targetItemId != 0)
+                return proto->ItemId == targetItemId;
+            return !proto->Name1.empty() && ContainsCi(proto->Name1, cleanName);
+        }
+
+        Item* FindBagItemForOwner(Player* bot, std::string const& itemQuery)
+        {
+            uint32 targetItemId = 0;
+            std::string cleanName;
+            if (!bot || !ParseItemQueryForOwner(itemQuery, targetItemId, cleanName))
+                return nullptr;
+
+            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+            {
+                if (Item* cand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+                {
+                    if (ItemMatchesQuery(cand, targetItemId, cleanName))
+                        return cand;
+                }
+            }
+            for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            {
+                Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                {
+                    for (uint32 s = 0; s < bag->GetBagSize(); ++s)
+                    {
+                        if (Item* cand = bag->GetItemByPos(static_cast<uint8>(s)))
+                        {
+                            if (ItemMatchesQuery(cand, targetItemId, cleanName))
+                                return cand;
+                        }
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        Item* FindEquippedItemForOwner(Player* bot, std::string const& itemQuery)
+        {
+            uint32 targetItemId = 0;
+            std::string cleanName;
+            if (!bot || !ParseItemQueryForOwner(itemQuery, targetItemId, cleanName))
+                return nullptr;
+
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            {
+                if (Item* cand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                {
+                    if (ItemMatchesQuery(cand, targetItemId, cleanName))
+                        return cand;
+                }
+            }
+            return nullptr;
+        }
+    }
+
+    bool UseItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported())
+        {
+            outMessage = "use_item: bot must be alive and in world.";
+            return false;
+        }
+        Item* item = FindBagItemForOwner(bot, itemQuery);
+        if (!item)
+        {
+            outMessage = "use_item: matching item not found in bags.";
+            return false;
+        }
+        InventoryResult const res = bot->CanUseItem(item);
+        if (res != EQUIP_ERR_OK)
+        {
+            outMessage = "use_item: item cannot be used right now (err=" + std::to_string(res) + ").";
+            return false;
+        }
+        SpellCastTargets targets;
+        bot->CastItemUseSpell(item, targets);
+        outMessage = "use_item: used " + FormatItemHyperlink(item->GetProto(), 1) + ".";
+        return true;
+    }
+
+    bool EquipItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat())
+        {
+            outMessage = "equip_item: bot must be alive and out of combat.";
+            return false;
+        }
+        Item* item = FindBagItemForOwner(bot, itemQuery);
+        if (!item)
+        {
+            outMessage = "equip_item: matching item not found in bags.";
+            return false;
+        }
+        uint16 dest = 0;
+        InventoryResult const res = bot->CanEquipItem(NULL_SLOT, dest, item, true);
+        if (res != EQUIP_ERR_OK)
+        {
+            outMessage = "equip_item: cannot equip item (err=" + std::to_string(res) + ").";
+            return false;
+        }
+        std::string const link = FormatItemHyperlink(item->GetProto(), 1);
+        bot->SwapItem(item->GetPos(), dest);
+        outMessage = "equip_item: equipped " + link + ".";
+        return true;
+    }
+
+    bool UnequipItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat())
+        {
+            outMessage = "unequip_item: bot must be alive and out of combat.";
+            return false;
+        }
+        Item* item = FindEquippedItemForOwner(bot, itemQuery);
+        if (!item)
+        {
+            outMessage = "unequip_item: matching equipped item not found.";
+            return false;
+        }
+        ItemPosCountVec dest;
+        InventoryResult const res = bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
+        if (res != EQUIP_ERR_OK)
+        {
+            outMessage = "unequip_item: no free bag space to unequip item.";
+            return false;
+        }
+        std::string const link = FormatItemHyperlink(item->GetProto(), 1);
+        bot->RemoveItem(INVENTORY_SLOT_BAG_0, item->GetSlot(), true);
+        bot->StoreItem(dest, item, true);
+        outMessage = "unequip_item: unequipped " + link + ".";
+        return true;
+    }
+
+    bool DisenchantItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        return DisenchantItem(bot, itemQuery, outMessage);
+    }
+
+    bool DestroyItemOwner(Player* bot, Player* master, std::string const& itemQuery, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat())
+        {
+            outMessage = "destroy_item: bot must be alive and out of combat.";
+            return false;
+        }
+        Item* item = FindBagItemForOwner(bot, itemQuery);
+        if (!item || !item->GetProto())
+        {
+            outMessage = "destroy_item: matching item not found in bags.";
+            return false;
+        }
+        uint16 const pos = item->GetPos();
+        if (!Player::IsInventoryPos(pos) || Player::IsEquipmentPos(pos) || Player::IsBankPos(pos))
+        {
+            outMessage = "destroy_item: refused (only bag inventory items can be destroyed).";
+            return false;
+        }
+        ItemPrototype const* proto = item->GetProto();
+        if (proto->Class == ITEM_CLASS_QUEST || proto->StartQuest != 0)
+        {
+            outMessage = "destroy_item: refused (quest items are protected).";
+            return false;
+        }
+        if (Bag* bag = item->ToBag())
+        {
+            if (!bag->IsEmpty())
+            {
+                outMessage = "destroy_item: refused (cannot destroy a non-empty bag).";
+                return false;
+            }
+        }
+#if HAVE_TORTOISEBOTS
+        if (TortoiseBots::RunGivenItems::Has(item->GetObjectGuid().GetCounter()))
+        {
+            outMessage = "destroy_item: refused (run-given items are protected).";
+            return false;
+        }
+#endif
+        std::string const link = FormatItemHyperlink(proto, item->GetCount());
+        bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+        outMessage = "destroy_item: destroyed " + link + ".";
+        return true;
+    }
+
+    bool TradeItemToOwner(Player* bot, Player* master, std::string const& itemQuery, uint32 count, std::string& outMessage)
+    {
+        if (!AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, outMessage))
+            return false;
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() || !master || !master->IsInWorld() || !master->IsAlive())
+        {
+            outMessage = "trade_item: bot and owner must be alive and out of combat.";
+            return false;
+        }
+        if (!bot->IsWithinDistInMap(master, 11.0f))
+        {
+            outMessage = "trade_item: owner must be within 11 yards of bot.";
+            return false;
+        }
+        Item* item = FindBagItemForOwner(bot, itemQuery);
+        if (!item)
+        {
+            outMessage = "trade_item: matching item not found in bags.";
+            return false;
+        }
+        if (item->IsSoulBound() || !item->CanBeTraded())
+        {
+            outMessage = "trade_item: item is soulbound or cannot be traded.";
+            return false;
+        }
+        if (!bot->GetTrader())
+        {
+            if (!InitiateTrade(bot, master))
+            {
+                outMessage = "trade_item: failed to initiate trade with owner.";
+                return false;
+            }
+        }
+        else if (bot->GetTrader() != master)
+        {
+            outMessage = "trade_item: bot is already trading with someone else.";
+            return false;
+        }
+
+        std::string link;
+        if (!TradeSetItem(bot, itemQuery, count == 0 ? 1u : count, -1, &link))
+        {
+            outMessage = "trade_item: failed to place item in trade window.";
+            return false;
+        }
+        outMessage = "trade_item: placed " + link + " in trade with " + master->GetName() + ".";
+        return true;
+    }
+
     bool AhSell(Player* bot, std::string const& itemQuery, std::string const& priceStr, std::string& outMessage)
     {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() || !GetVerifiedAi(bot))
@@ -3011,11 +3484,60 @@ namespace AzerothFriendBotController
 
     void TriggerStuckRecovery(Player* bot, float targetX, float targetY, float targetZ)
     {
-        if (!bot || !GetVerifiedAi(bot))
+#if !HAVE_TORTOISEBOTS
+        (void)bot;
+        (void)targetX;
+        (void)targetY;
+        (void)targetZ;
+        return;
+#else
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !ai || bot->IsTaxiFlying() || bot->IsBeingTeleported())
             return;
 
         AF_LOG_INFO("[AzerothFriend] Bot {} stuck during movement! Attempting recovery.", bot->GetName());
-        AzerothFriendPlayerbotActions::MoveToCoords(bot, targetX, targetY, targetZ, 2.0f);
+
+        if (!bot->IsInWater())
+            ai->DoSpecificAction("jump", ai::Event(), true);
+
+        float const bx = bot->GetPositionX();
+        float const by = bot->GetPositionY();
+        float const dx = targetX - bx;
+        float const dy = targetY - by;
+        float const len = std::hypot(dx, dy);
+
+        bool movedLateral = false;
+        if (len > 0.5f)
+        {
+            uint32 const guid = bot->GetObjectGuid().GetCounter();
+            bool& flip = s_stuckLateralFlip[guid];
+            float const sign = flip ? -1.0f : 1.0f;
+            flip = !flip;
+
+            float const px = (-dy / len) * sign;
+            float const py = (dx / len) * sign;
+            float const latX = bx + px * 5.0f + (dx / len) * 2.0f;
+            float const latY = by + py * 5.0f + (dy / len) * 2.0f;
+
+            AutopilotRoutePoint detour;
+            if (AzerothFriendRoute::WalkableNear(bot, latX, latY, detour))
+                movedLateral = AzerothFriendMovement::MoveTo(ai, detour.x, detour.y, detour.z, true);
+        }
+
+        if (!movedLateral)
+        {
+            if (ai->GetAiObjectContext())
+            {
+                if (auto* lastMoveVal = ai->GetAiObjectContext()->GetValue<ai::LastMovement&>("last movement"))
+                {
+                    AfStuckAction unstick(ai);
+                    if (unstick.CallTryPlaceUnstick(lastMoveVal->Get()))
+                        return;
+                }
+            }
+            AzerothFriendPlayerbotActions::MoveToCoords(bot, targetX, targetY, targetZ, 2.0f);
+        }
+#endif
     }
 
     void AutoRepairAll(Player* bot)
@@ -4251,6 +4773,152 @@ namespace AzerothFriendBotController
 #endif
     }
 
+    bool Spread(Player* bot, Player* master, float distanceYards, bool hasDistance,
+                std::string const& mode, std::string& outMessage)
+    {
+        return ControlledSpread(bot, master, distanceYards, hasDistance, mode, outMessage);
+    }
+
+    bool Disperse(Player* bot, Player* master, float distanceYards, bool hasDistance, std::string& outMessage)
+    {
+        return ControlledSpread(bot, master, distanceYards, hasDistance, "on", outMessage);
+    }
+
+    bool DisperseDisable(Player* bot, Player* master, std::string& outMessage)
+    {
+        return ResetSpread(bot, master, outMessage);
+    }
+
+    bool FollowTarget(Player* bot, Player* master, std::string const& targetName, std::string& outMessage)
+    {
+#if !HAVE_TORTOISEBOTS
+        (void)bot;
+        (void)master;
+        (void)targetName;
+        outMessage = "TortoiseBots support not compiled.";
+        return false;
+#else
+        PlayerbotAI* ai = GetVerifiedAi(bot, master);
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported() || !ai)
+        {
+            outMessage = "follow_target: bot is unavailable or dead.";
+            return false;
+        }
+
+        std::string trimmed = targetName;
+        size_t const start = trimmed.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos)
+            trimmed.clear();
+        else
+            trimmed = trimmed.substr(start, trimmed.find_last_not_of(" \t\r\n") - start + 1);
+
+        std::string const lowerTarget = NormalizeTokenLower(trimmed);
+        if (lowerTarget == "none" || lowerTarget == "unset" || lowerTarget == "clear")
+        {
+            if (ai->GetAiObjectContext())
+            {
+                if (auto* val = ai->GetAiObjectContext()->GetValue<ai::GuidPosition>("manual follow target"))
+                    val->Set(ai::GuidPosition());
+            }
+            outMessage = "follow_target: cleared manual follow target.";
+            return true;
+        }
+
+        if (trimmed.empty() || lowerTarget == "master" || lowerTarget == "me")
+        {
+            bool const ok = Follow(bot, master);
+            outMessage = ok ? "follow_target: following master." : "follow_target: failed to follow master.";
+            return ok;
+        }
+
+        Player* target = sObjectAccessor.FindPlayerByName(trimmed.c_str());
+        if (!target || !target->IsInWorld() || !target->IsAlive() ||
+            (target != ai->GetLiveMaster() && !bot->IsInSameGroupWith(target)))
+        {
+            outMessage = "follow_target: target player '" + trimmed + "' not found in group/world.";
+            return false;
+        }
+
+        CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
+        AzerothFriendAiControl::ClearNpcHold(bot, "follow");
+
+        if (ai->GetAiObjectContext())
+        {
+            if (auto* val = ai->GetAiObjectContext()->GetValue<ai::GuidPosition>("manual follow target"))
+                val->Set(ai::GuidPosition(target));
+        }
+        ai->SetMovementStrategy("follow");
+
+        bool moved = true;
+        if (target->GetMap() != bot->GetMap() || bot->GetDistance(target) > 60.0f)
+        {
+            std::string travelMsg;
+            moved = TravelTo(bot, target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f, travelMsg);
+        }
+        else
+        {
+            moved = MoveTo(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f);
+        }
+
+        outMessage = moved ? ("follow_target: following " + std::string(target->GetName()) + ".")
+                           : ("follow_target: failed to follow " + std::string(target->GetName()) + ".");
+        return moved;
+#endif
+    }
+
+    bool RoamNearby(Player* bot, float radiusYards, bool hasRadius, std::string& outMessage)
+    {
+#if !HAVE_TORTOISEBOTS
+        (void)bot;
+        (void)radiusYards;
+        (void)hasRadius;
+        outMessage = "TortoiseBots support not compiled.";
+        return false;
+#else
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported() || !ai)
+        {
+            outMessage = "roam_nearby: bot is unavailable or dead.";
+            return false;
+        }
+
+        float radius = hasRadius ? radiusYards : 12.0f;
+        if (!std::isfinite(radius) || radius < 3.0f || radius > 40.0f)
+        {
+            outMessage = "roam_nearby: radius must be between 3 and 40 yards.";
+            return false;
+        }
+
+        float const bx = bot->GetPositionX();
+        float const by = bot->GetPositionY();
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            float const angle = static_cast<float>(attempt) * 0.785398163397f +
+                                static_cast<float>((bot->GetObjectGuid().GetCounter() + sWorld.GetGameTime()) % 8) * 0.392699081698f;
+            float const aimX = bx + std::cos(angle) * radius;
+            float const aimY = by + std::sin(angle) * radius;
+            AutopilotRoutePoint pt;
+            if (AzerothFriendRoute::WalkableNear(bot, aimX, aimY, pt) &&
+                AzerothFriendMovement::MoveTo(ai, pt.x, pt.y, pt.z, true))
+            {
+                outMessage = "roam_nearby: moving to nearby point.";
+                return true;
+            }
+        }
+
+        if (AzerothFriendPlayerbotActions::DoAction(bot, "move random"))
+        {
+            outMessage = "roam_nearby: roaming via move random.";
+            return true;
+        }
+
+        outMessage = "roam_nearby: no reachable nearby point found.";
+        return false;
+#endif
+    }
+
     bool CrowdControlMark(Player* bot, Player* master, std::string const& mark, std::string& outMessage)
     {
 #if !HAVE_TORTOISEBOTS
@@ -4574,41 +5242,53 @@ namespace AzerothFriendBotController
             return false;
         }
 
-        char const* strategy = nullptr;
-        bool inverted = false;
+        struct ToggleBehaviorSpec
+        {
+            char const* strategy;
+            bool inverted;
+            BotState primaryState;
+            bool syncNonCombat;
+        };
+
+        ToggleBehaviorSpec specInfo{ nullptr, false, BotState::BOT_STATE_COMBAT, false };
         if (key == "aoe")
-        {
-            strategy = "no aoe";
-            inverted = true;
-        }
+            specInfo = { "no aoe", true, BotState::BOT_STATE_COMBAT, false };
+        else if (key == "aoe_fear")
+            specInfo = { "aoe fear", false, BotState::BOT_STATE_COMBAT, false };
         else if (key == "auto_cc")
-        {
-            strategy = "auto cc";
-        }
+            specInfo = { "auto cc", false, BotState::BOT_STATE_COMBAT, false };
         else if (key == "focus_fire")
-        {
-            strategy = "focus";
-        }
+            specInfo = { "focus", false, BotState::BOT_STATE_COMBAT, false };
+        else if (key == "focus_heal")
+            specInfo = { "focus heal targets", false, BotState::BOT_STATE_COMBAT, false };
         else if (key == "kite")
-        {
-            strategy = "kite";
-        }
+            specInfo = { "kite", false, BotState::BOT_STATE_COMBAT, false };
+        else if (key == "mark_rti")
+            specInfo = { "mark rti", false, BotState::BOT_STATE_COMBAT, false };
+        else if (key == "potions")
+            specInfo = { "potions", false, BotState::BOT_STATE_REACTION, false };
+        else if (key == "mimic_consumables")
+            specInfo = { "mimic consumables", false, BotState::BOT_STATE_COMBAT, true };
+        else if (key == "cure" || key == "dispel")
+            specInfo = { "cure", false, BotState::BOT_STATE_COMBAT, true };
         else
         {
             outMessage = "Unsupported combat behavior key.";
             return false;
         }
 
-        bool const currentlyOn = ai->HasStrategy(strategy, BotState::BOT_STATE_COMBAT) != inverted;
+        bool const currentlyOn = ai->HasStrategy(specInfo.strategy, specInfo.primaryState) != specInfo.inverted;
         bool targetOn = !currentlyOn;
         if (normMode == "on")
             targetOn = true;
         else if (normMode == "off")
             targetOn = false;
 
-        std::string const spec = std::string((targetOn != inverted) ? "+" : "-") + strategy;
-        ai->ChangeStrategy(spec, BotState::BOT_STATE_COMBAT);
-        bool const nowOn = ai->HasStrategy(strategy, BotState::BOT_STATE_COMBAT) != inverted;
+        std::string const stratCmd = std::string((targetOn != specInfo.inverted) ? "+" : "-") + specInfo.strategy;
+        ai->ChangeStrategy(stratCmd, specInfo.primaryState);
+        if (specInfo.syncNonCombat)
+            ai->ChangeStrategy(stratCmd, BotState::BOT_STATE_NON_COMBAT);
+        bool const nowOn = ai->HasStrategy(specInfo.strategy, specInfo.primaryState) != specInfo.inverted;
         outMessage = key + ": " + (nowOn ? "enabled." : "disabled.");
         return nowOn == targetOn;
 #endif
@@ -4906,6 +5586,8 @@ namespace AzerothFriendBotController
     void UpdatePendingNpcInteractions(uint32 /*diffMs*/)
     {
 #if HAVE_TORTOISEBOTS
+        UpdateActiveTravels();
+
         std::vector<PendingNpcInteraction> snapshot;
         {
             std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
@@ -4977,7 +5659,11 @@ namespace AzerothFriendBotController
                 {
                     case NpcInteractionKind::TalkTo:
                         if (Creature* c = target->ToCreature())
+                        {
                             ok = ExecuteNpcGossipWithFallback(bot, ai, c);
+                            if (ok && c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
+                                AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
+                        }
                         break;
                     case NpcInteractionKind::Interact:
                         if (Creature* c = target->ToCreature())

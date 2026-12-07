@@ -12,6 +12,7 @@
 #include "AzerothFriendPostureSelector.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendSnapshotMemory.h"
+#include "AzerothFriendUtilities.h"
 #include "Database/DBCStores.h"
 #include "Database/DatabaseEnv.h"
 #include "WorldSession.h"
@@ -81,6 +82,24 @@ namespace
         }
     };
 
+    std::string SafeName(WorldObject const* obj)
+    {
+        if (!obj)
+            return "";
+        char const* name = obj->GetName();
+        return name ? name : "";
+    }
+
+    float Round1(float value)
+    {
+        return std::isfinite(value) ? (std::round(value * 10.0f) / 10.0f) : 0.0f;
+    }
+
+    float Round2(float value)
+    {
+        return std::isfinite(value) ? (std::round(value * 100.0f) / 100.0f) : 0.0f;
+    }
+
     Player* FindMaster(Player* bot)
     {
         if (!bot)
@@ -90,15 +109,25 @@ namespace
         if (!group)
             return nullptr;
 
+        Player* fallback = nullptr;
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             Player* member = itr->getSource();
-            if (member && member != bot && !sAzerothFriendConfig->IsBotControlled(member->GetName()))
+            if (!member || member == bot || !member->IsInWorld() || !member->GetMap())
+                continue;
+            std::string const memberName = SafeName(member);
+            if (sAzerothFriendConfig && sAzerothFriendConfig->IsBotControlled(memberName))
+                continue;
+            if (bot->IsInMap(member))
                 return member;
+            if (!fallback)
+                fallback = member;
         }
+        if (fallback)
+            return fallback;
 
         Player* leader = sObjectAccessor.FindPlayer(group->GetLeaderGuid());
-        if (leader && leader != bot)
+        if (leader && leader != bot && leader->IsInWorld() && leader->GetMap())
             return leader;
         return nullptr;
     }
@@ -110,13 +139,13 @@ namespace
            << "\"guid\":" << candidate.guid << ","
            << "\"name\":\"" << AzerothFriendShared::EscapeJsonString(candidate.name) << "\","
            << "\"type\":\"" << candidate.type << "\","
-           << "\"dist\":" << std::round(candidate.distance * 10.0f) / 10.0f << ","
+           << "\"dist\":" << Round1(candidate.distance) << ","
            << "\"focus\":" << (candidate.focus ? "true" : "false") << ","
            << "\"level_diff\":" << candidate.levelDiff << ","
            << "\"elite\":" << (candidate.elite ? "true" : "false") << ","
-           << "\"x\":" << std::round(candidate.x * 10.0f) / 10.0f << ","
-           << "\"y\":" << std::round(candidate.y * 10.0f) / 10.0f << ","
-           << "\"z\":" << std::round(candidate.z * 10.0f) / 10.0f
+           << "\"x\":" << Round1(candidate.x) << ","
+           << "\"y\":" << Round1(candidate.y) << ","
+           << "\"z\":" << Round1(candidate.z)
            << "}";
         return ss.str();
     }
@@ -125,11 +154,12 @@ namespace
     {
         std::vector<EntityCandidate> candidates;
 
-        if (!bot || !bot->GetMap())
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
             return candidates;
 
-        float const scanDist = sAzerothFriendConfig->scanRadius;
-        Unit* masterSelected = master ? master->GetSelectedUnit() : nullptr;
+        float const scanDist = sAzerothFriendConfig ? std::max(0.0f, sAzerothFriendConfig->scanRadius) : 30.0f;
+        bool const sameMapMaster = master && master->IsInWorld() && master->GetMap() && bot->IsInMap(master);
+        Unit* masterSelected = sameMapMaster ? master->GetSelectedUnit() : nullptr;
 
         std::list<Creature*> creatures;
         RangeCreatureCheck cCheck{ bot, scanDist };
@@ -138,11 +168,11 @@ namespace
 
         for (Creature* c : creatures)
         {
-            if (!c || !bot->IsWithinLOSInMap(c))
+            if (!c || !c->IsInWorld() || !bot->IsWithinLOSInMap(c))
                 continue;
 
             float const dist = bot->GetDistance(c);
-            float const dMaster = master ? master->GetDistance(c) : dist;
+            float const dMaster = sameMapMaster ? master->GetDistance(c) : dist;
             std::string type = "neutral";
             bool const isFocus = (masterSelected && masterSelected == c);
 
@@ -173,7 +203,7 @@ namespace
             {
                 type = "questgiver";
             }
-            else if (c->IsInCombat() && (c->GetVictim() == bot || (master && c->GetVictim() == master)))
+            else if (c->IsInCombat() && (c->GetVictim() == bot || (sameMapMaster && c->GetVictim() == master)))
             {
                 type = "threat";
             }
@@ -191,10 +221,10 @@ namespace
 
             EntityCandidate candidate;
             candidate.guid = c->GetObjectGuid().GetCounter();
-            candidate.name = c->GetName();
+            candidate.name = SafeName(c);
             candidate.type = type;
-            candidate.distance = dist;
-            candidate.distToMaster = dMaster;
+            candidate.distance = std::isfinite(dist) ? dist : 0.0f;
+            candidate.distToMaster = std::isfinite(dMaster) ? dMaster : candidate.distance;
             candidate.x = c->GetPositionX();
             candidate.y = c->GetPositionY();
             candidate.z = c->GetPositionZ();
@@ -211,19 +241,21 @@ namespace
 
         for (GameObject* go : objects)
         {
-            if (!go || !bot->IsWithinLOSInMap(go))
+            if (!go || !go->IsInWorld() || !bot->IsWithinLOSInMap(go))
                 continue;
 
+            float const dist = bot->GetDistance(go);
+            float const dMaster = sameMapMaster ? master->GetDistance(go) : dist;
             EntityCandidate candidate;
             candidate.guid = go->GetObjectGuid().GetCounter();
-            candidate.name = go->GetName();
+            candidate.name = SafeName(go);
             candidate.type = "object";
             if (go->GetGoType() == GAMEOBJECT_TYPE_QUESTGIVER)
                 candidate.type = "quest_object";
             else if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST)
                 candidate.type = "chest";
-            candidate.distance = bot->GetDistance(go);
-            candidate.distToMaster = master ? master->GetDistance(go) : candidate.distance;
+            candidate.distance = std::isfinite(dist) ? dist : 0.0f;
+            candidate.distToMaster = std::isfinite(dMaster) ? dMaster : candidate.distance;
             candidate.x = go->GetPositionX();
             candidate.y = go->GetPositionY();
             candidate.z = go->GetPositionZ();
@@ -236,11 +268,11 @@ namespace
             if (!p || p == bot || p == master || !p->IsInWorld() || !bot->IsWithinDistInMap(p, scanDist))
                 continue;
 
-            if (sAzerothFriendConfig->snapshotLineOfSight && !bot->IsWithinLOSInMap(p))
+            if (sAzerothFriendConfig && sAzerothFriendConfig->snapshotLineOfSight && !bot->IsWithinLOSInMap(p))
                 continue;
 
             float const dist = bot->GetDistance(p);
-            float const dMaster = master ? master->GetDistance(p) : dist;
+            float const dMaster = sameMapMaster ? master->GetDistance(p) : dist;
             std::string type = "friendly_bot";
             bool const isFocus = (masterSelected && masterSelected == p);
 
@@ -266,10 +298,10 @@ namespace
 
             EntityCandidate candidate;
             candidate.guid = p->GetObjectGuid().GetCounter();
-            candidate.name = p->GetName();
+            candidate.name = SafeName(p);
             candidate.type = type;
-            candidate.distance = dist;
-            candidate.distToMaster = dMaster;
+            candidate.distance = std::isfinite(dist) ? dist : 0.0f;
+            candidate.distToMaster = std::isfinite(dMaster) ? dMaster : candidate.distance;
             candidate.x = p->GetPositionX();
             candidate.y = p->GetPositionY();
             candidate.z = p->GetPositionZ();
@@ -347,7 +379,7 @@ namespace
 
 std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*controlRevision*/) const
 {
-    if (!bot || !bot->GetMap())
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return "{}";
 
     char const* mapNamePtr = bot->GetMap()->GetMapName();
@@ -367,21 +399,21 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
        << "\"map_name\":" << DoubleQuote(mapName) << ","
        << "\"zone_id\":" << bot->GetZoneId() << ","
        << "\"area_id\":" << bot->GetAreaId() << ","
-       << "\"pos_x\":" << std::round(bot->GetPositionX() * 10.0f) / 10.0f << ","
-       << "\"pos_y\":" << std::round(bot->GetPositionY() * 10.0f) / 10.0f << ","
-       << "\"pos_z\":" << std::round(bot->GetPositionZ() * 10.0f) / 10.0f << ","
-       << "\"orientation\":" << std::round(bot->GetOrientation() * 100.0f) / 100.0f << ","
+       << "\"pos_x\":" << Round1(bot->GetPositionX()) << ","
+       << "\"pos_y\":" << Round1(bot->GetPositionY()) << ","
+       << "\"pos_z\":" << Round1(bot->GetPositionZ()) << ","
+       << "\"orientation\":" << Round2(bot->GetOrientation()) << ","
        << "\"in_combat\":" << (bot->IsInCombat() ? "true" : "false") << ","
        << "\"is_dead\":" << (isDead ? "true" : "false") << ","
        << "\"is_ghost\":" << (isGhost ? "true" : "false") << ","
        << "\"is_casting\":" << (isCasting ? "true" : "false") << ",";
 
     Unit* target = bot->GetSelectedUnit();
-    if (target)
+    if (target && target->IsInWorld())
     {
         ss << "\"target\":{"
            << "\"guid\":" << target->GetObjectGuid().GetCounter() << ","
-           << "\"name\":" << DoubleQuote(target->GetName()) << ","
+           << "\"name\":" << DoubleQuote(SafeName(target)) << ","
            << "\"hp_pct\":" << uint32(target->GetHealthPercent()) << ","
            << "\"level_diff\":" << (int32(target->GetLevel()) - int32(bot->GetLevel())) << ","
            << "\"is_enemy\":" << (bot->IsValidAttackTarget(target) ? "true" : "false")
@@ -399,7 +431,7 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
         ss << ",\"trade\":{"
            << "\"active\":true,"
            << "\"trader_guid\":" << trader->GetObjectGuid().GetCounter() << ","
-           << "\"trader_name\":" << DoubleQuote(trader->GetName()) << ","
+           << "\"trader_name\":" << DoubleQuote(SafeName(trader)) << ","
            << "\"gold\":" << pTrade->GetMoney()
            << "}";
     }
@@ -414,21 +446,28 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
 
 std::string AzerothFriendEnvironment::BuildOwnerJson(Player* bot) const
 {
-    Player* master = FindMaster(bot);
-    if (!master)
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return "{}";
 
+    Player* master = FindMaster(bot);
+    if (!master || !master->IsInWorld() || !master->GetMap())
+        return "{}";
+
+    bool const sameMap = bot->IsInMap(master);
     Unit* masterTarget = master->GetSelectedUnit();
-    std::string targetName = masterTarget ? masterTarget->GetName() : "";
-    uint32 targetHpPct = masterTarget ? uint32(masterTarget->GetHealthPercent()) : 0;
-    bool targetIsEnemy = masterTarget ? master->IsValidAttackTarget(masterTarget) : false;
+    std::string targetName = (masterTarget && masterTarget->IsInWorld()) ? SafeName(masterTarget) : "";
+    uint32 targetHpPct = (masterTarget && masterTarget->IsInWorld()) ? uint32(masterTarget->GetHealthPercent()) : 0;
+    bool targetIsEnemy = (masterTarget && masterTarget->IsInWorld() && master->IsInMap(masterTarget))
+        ? master->IsValidAttackTarget(masterTarget)
+        : false;
     bool isCasting = master->IsNonMeleeSpellCasted(false);
+    float const masterDist = sameMap ? Round1(bot->GetDistance(master)) : 0.0f;
 
     std::ostringstream ss;
     ss << "{"
        << "\"guid\":" << master->GetObjectGuid().GetCounter() << ","
-       << "\"name\":" << DoubleQuote(master->GetName()) << ","
-       << "\"dist\":" << std::round(bot->GetDistance(master) * 10.0f) / 10.0f << ","
+       << "\"name\":" << DoubleQuote(SafeName(master)) << ","
+       << "\"dist\":" << masterDist << ","
        << "\"hp_pct\":" << uint32(master->GetHealthPercent()) << ","
        << "\"in_combat\":" << (master->IsInCombat() ? "true" : "false") << ","
        << "\"is_casting\":" << (isCasting ? "true" : "false") << ","
@@ -441,7 +480,7 @@ std::string AzerothFriendEnvironment::BuildOwnerJson(Player* bot) const
 
 std::string AzerothFriendEnvironment::BuildSurroundingsJson(Player* bot) const
 {
-    if (!bot || !bot->GetMap())
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return "{}";
 
     Player* master = FindMaster(bot);
@@ -485,9 +524,10 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJson(Player* bot) const
        << "\"is_casting\":" << (isCasting ? "true" : "false") << ","
        << "\"threat_count\":" << threatCount << ","
        << "\"crowd_count\":" << candidates.size() << ","
-       << "\"nearby\":" << RenderNearbyJson(candidates, sAzerothFriendConfig->maxVisibleEntities) << ",";
+       << "\"nearby\":" << RenderNearbyJson(candidates, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxVisibleEntities : 16) << ",";
 
-    ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, 6);
+    ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
+        bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
     if (sAFLiveState)
     {
         AzerothFriend::BotControlRecord control;
@@ -509,7 +549,7 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJson(Player* bot) const
 
 std::string AzerothFriendEnvironment::BuildCapabilitiesJson(Player* bot, uint32 /*controlRevision*/) const
 {
-    if (!bot || !sAzerothFriendConfig->selfContextEnable)
+    if (!bot || !bot->IsInWorld() || !sAzerothFriendConfig || !sAzerothFriendConfig->selfContextEnable)
         return "{}";
 
     std::ostringstream ss;
@@ -519,7 +559,7 @@ std::string AzerothFriendEnvironment::BuildCapabilitiesJson(Player* bot, uint32 
 
 std::string AzerothFriendEnvironment::BuildLightEnvironmentJson(Player* bot)
 {
-    if (!bot || !bot->GetMap())
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return "{}";
 
     std::vector<std::string> parts = {
@@ -527,13 +567,13 @@ std::string AzerothFriendEnvironment::BuildLightEnvironmentJson(Player* bot)
         BuildSurroundingsJson(bot),
     };
 
-    Player* master = FindMaster(bot);
-    if (master)
-        parts.push_back("{\"master\":" + BuildOwnerJson(bot) + "}");
+    std::string const ownerJson = BuildOwnerJson(bot);
+    if (ownerJson != "{}")
+        parts.push_back("{\"master\":" + ownerJson + "}");
     else
         parts.push_back("{\"master\":null}");
 
-    if (sAzerothFriendConfig->selfContextEnable)
+    if (sAzerothFriendConfig && sAzerothFriendConfig->selfContextEnable)
         parts.push_back(BuildCapabilitiesJson(bot, 0));
 
     return JoinJsonObjects(parts);
@@ -541,8 +581,11 @@ std::string AzerothFriendEnvironment::BuildLightEnvironmentJson(Player* bot)
 
 void AzerothFriendEnvironment::PublishLiveState(Player* bot)
 {
+    if (!sAFLiveState)
+        return;
+
     auto const bridge = sAFLiveState->GetStatus();
-    if (!bot || !bot->IsInWorld() || !bridge.bridgeAuthorized)
+    if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bridge.bridgeAuthorized)
         return;
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();
@@ -564,7 +607,7 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
     sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Surroundings, BuildSurroundingsJson(bot));
     sAFLiveState->PublishSection(botGuid, revision, AzerothFriend::LiveSection::Owner, BuildOwnerJson(bot));
 
-    auto const postureState = haveControl
+    auto const postureState = (haveControl && sAFPostureSelector)
         ? sAFPostureSelector->GetCurrentDisplayState(botGuid, control.actionMode)
         : AzerothFriend::PostureDecision{};
     bool const controlChanged = haveControl &&
@@ -594,7 +637,7 @@ void AzerothFriendEnvironment::PublishLiveState(Player* bot)
     if (fullRefresh || now - state.lastCapabilityPublishTime >= 30)
     {
         std::string capabilities = BuildCapabilitiesJson(bot, revision);
-        if (capabilities != "{}")
+        if (capabilities != "{}" && !capabilities.empty() && capabilities.back() == '}')
         {
             capabilities.pop_back();
             capabilities += ",\"revision\":" + std::to_string(revision) + "}";
@@ -626,10 +669,13 @@ std::string DoubleQuoteJson(std::string const& s)
 
 std::string BuildFriendGoalJson(Player* bot, AzerothFriend::BotControlRecord const& control)
 {
-    uint32 const botGuid = bot ? bot->GetObjectGuid().GetCounter() : 0;
+    if (!bot)
+        return "{}";
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
     std::string const memorySummary = sAFLiveState ? sAFLiveState->GetMemorySummary(botGuid) : "";
     std::ostringstream data;
-    data << "{\"bot\":" << DoubleQuoteJson(bot->GetName())
+    data << "{\"bot\":" << DoubleQuoteJson(SafeName(bot))
          << ",\"enabled\":" << (control.autonomyEnabled ? "true" : "false")
          << ",\"autonomy_enabled\":" << (control.autonomyEnabled ? "true" : "false")
          << ",\"status\":" << DoubleQuoteJson(control.goalStatus)
@@ -643,7 +689,8 @@ std::string BuildFriendGoalJson(Player* bot, AzerothFriend::BotControlRecord con
 
 void AzerothFriendEnvironment::BroadcastGoalTelemetry(Player* bot, Player* targetPlayer)
 {
-    if (!bot || !bot->IsInWorld() || !targetPlayer || !targetPlayer->IsInWorld() || !sAzerothFriendConfig->enable)
+    if (!bot || !bot->IsInWorld() || !targetPlayer || !targetPlayer->IsInWorld() ||
+        !sAzerothFriendConfig || !sAzerothFriendConfig->enable || !sAFLiveState)
         return;
 
     std::string denyReason;
@@ -660,18 +707,23 @@ void AzerothFriendEnvironment::BroadcastGoalTelemetry(Player* bot, Player* targe
 
 void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* owner, std::string const& scope)
 {
+    if (!bot || !bot->IsInWorld() || !owner || !owner->IsInWorld() || !sAFLiveState || !sAFPostureSelector)
+        return;
+
     std::string reason;
     if (!AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, reason))
         return;
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();
     uint32 const ownerGuid = owner->GetObjectGuid().GetCounter();
+    std::string const botName = SafeName(bot);
+    std::string const ownerName = SafeName(owner);
     AzerothFriend::BotControlRecord control;
     if (!sAFLiveState->GetBotControl(botGuid, control) || control.masterGuid != ownerGuid)
     {
         control = AzerothFriend::BotControlRecord{};
         control.botGuid = botGuid;
-        control.botName = bot->GetName();
+        control.botName = botName;
         control.masterGuid = ownerGuid;
         control.enabled = true;
     }
@@ -730,7 +782,7 @@ void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* o
 
     std::string const longGoal = activeQuestId != 0
         ? ("Complete active quests" + (zoneName.empty() ? std::string() : (" in " + zoneName)))
-        : ("Adventure and level up with " + std::string(owner->GetName()) + (zoneName.empty() ? std::string() : (" in " + zoneName)));
+        : ("Adventure and level up with " + ownerName + (zoneName.empty() ? std::string() : (" in " + zoneName)));
 
     if (scope == "short" || scope == "both")
     {
@@ -784,7 +836,11 @@ void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* o
     if (WorldSession* session = owner->GetSession())
     {
         if (!session->IsHeadless() && session->HasNetworkTransport())
-            session->SendNotification("%s", (control.actionSummary.empty() ? suggestedAction : control.actionSummary).c_str());
+        {
+            std::string const notifyText = Utf8Truncate(
+                SanitizeUTF8(control.actionSummary.empty() ? suggestedAction : control.actionSummary), 900);
+            session->SendNotification("%s", notifyText.c_str());
+        }
     }
 }
 
@@ -795,18 +851,20 @@ void AzerothFriendEnvironment::ClearBot(uint32 botGuid)
 
 void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifiedOwner)
 {
-    if (!bot || !bot->IsInWorld() || !sAzerothFriendConfig->enable)
+    if (!bot || !bot->IsInWorld() || !bot->GetMap() || !sAzerothFriendConfig || !sAzerothFriendConfig->enable)
         return;
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();
     auto& state = _botStates[botGuid];
+    std::string const botName = SanitizeUTF8(SafeName(bot));
 
     if (verifiedOwner && verifiedOwner->IsInWorld())
     {
         AzerothFriend::BotControlRecord control;
-        if (sAFLiveState->GetBotControl(botGuid, control))
+        if (sAFLiveState && sAFLiveState->GetBotControl(botGuid, control))
         {
-            sAFPostureSelector->EvaluateAndApplyWorldTick(bot, verifiedOwner, control, sWorld.GetGameTime());
+            if (sAFPostureSelector)
+                sAFPostureSelector->EvaluateAndApplyWorldTick(bot, verifiedOwner, control, sWorld.GetGameTime());
             if (control.enabled && control.autonomyEnabled && control.masterGuid == verifiedOwner->GetObjectGuid().GetCounter())
                 AzerothFriendNavHops::RefreshForBot(bot, verifiedOwner, control.controlRevision);
             uint32 const ownerGuid = verifiedOwner->GetObjectGuid().GetCounter();
@@ -846,9 +904,10 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                             if (state.notifiedCompletedQuests.insert(questId).second)
                             {
                                 Quest const* q = sObjectMgr.GetQuestTemplate(questId);
-                                std::string const title = q ? q->GetTitle() : ("Quest #" + std::to_string(questId));
+                                std::string const title = Utf8Truncate(
+                                    SanitizeUTF8(q ? q->GetTitle() : ("Quest #" + std::to_string(questId))), 512);
                                 ownerSession->SendNotification("%s completed objectives for: %s",
-                                                               bot->GetName(), title.c_str());
+                                                               botName.c_str(), title.c_str());
                             }
                         }
                         else
@@ -875,7 +934,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                     {
                         state.lastLowDurabilityNotifyTime = notifyNow;
                         ownerSession->SendNotification("%s: gear durability is critically low (%u%%).",
-                                                       bot->GetName(), uint32(lowestDur));
+                                                       botName.c_str(), uint32(lowestDur));
                     }
 
                     uint32 freeSlots = 0;
@@ -893,7 +952,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                     if (freeSlots == 0 && notifyNow - state.lastFullBagsNotifyTime >= 180)
                     {
                         state.lastFullBagsNotifyTime = notifyNow;
-                        ownerSession->SendNotification("%s: bags are full (0 free slots).", bot->GetName());
+                        ownerSession->SendNotification("%s: bags are full (0 free slots).", botName.c_str());
                     }
                 }
             }
@@ -915,7 +974,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
     uint32 const targetGuid = target ? target->GetObjectGuid().GetCounter() : 0;
     time_t const now = time(nullptr);
 
-    auto const bridge = sAFLiveState->GetStatus();
+    auto const bridge = sAFLiveState ? sAFLiveState->GetStatus() : AzerothFriend::LiveStateStatus{};
     bool const fullRefresh = bridge.bridgeAuthorized &&
         (state.lastPublishSession != bridge.sessionId || state.lastRefreshRequest != bridge.refreshesRequested);
     bool const deltaTriggered = fullRefresh ||
@@ -930,7 +989,9 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
 
     if (!deltaTriggered)
     {
-        if (now - state.lastTelemetryTime >= time_t(sAzerothFriendConfig->telemetryIntervalSeconds))
+        time_t const telemetryInterval = time_t(std::max<uint32>(
+            1, sAzerothFriendConfig->GetThinkingProfile().telemetryIntervalSeconds));
+        if (now - state.lastTelemetryTime >= telemetryInterval)
         {
             state.lastTelemetryTime = now;
             BroadcastTelemetry(bot);
@@ -964,11 +1025,12 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
 
     PublishLiveState(bot);
 
-    if (state.checkpointDirty &&
-        now - state.lastCheckpointTime >= time_t(sAzerothFriendConfig->environmentCheckpointSeconds))
+    auto& stateAfter = _botStates[botGuid];
+    if (stateAfter.checkpointDirty &&
+        now - stateAfter.lastCheckpointTime >= time_t(sAzerothFriendConfig->environmentCheckpointSeconds))
     {
-        state.lastCheckpointTime = now;
-        state.checkpointDirty = false;
+        stateAfter.lastCheckpointTime = now;
+        stateAfter.checkpointDirty = false;
         SaveEnvironmentCheckpoint(bot, envJson, hpPct, pwrPct, inCombat, targetGuid);
     }
 
@@ -979,12 +1041,17 @@ void AzerothFriendEnvironment::SaveEnvironmentCheckpoint(Player* bot, std::strin
                                                          uint8 hpPct, uint8 pwrPct, bool inCombat,
                                                          uint32 targetGuid)
 {
-    if (!bot)
+    if (!bot || !bot->IsInWorld() || !bot->GetMap())
         return;
 
     std::string targetName;
     if (Unit* target = bot->GetSelectedUnit())
-        targetName = target->GetName();
+        targetName = SafeName(target);
+
+    float const posX = std::isfinite(bot->GetPositionX()) ? bot->GetPositionX() : 0.0f;
+    float const posY = std::isfinite(bot->GetPositionY()) ? bot->GetPositionY() : 0.0f;
+    float const posZ = std::isfinite(bot->GetPositionZ()) ? bot->GetPositionZ() : 0.0f;
+    float const orient = std::isfinite(bot->GetOrientation()) ? bot->GetOrientation() : 0.0f;
 
     std::ostringstream sql;
     sql << "INSERT INTO azeroth_friend_state "
@@ -995,10 +1062,10 @@ void AzerothFriendEnvironment::SaveEnvironmentCheckpoint(Player* bot, std::strin
         << bot->GetMapId() << ", "
         << bot->GetZoneId() << ", "
         << bot->GetAreaId() << ", "
-        << bot->GetPositionX() << ", "
-        << bot->GetPositionY() << ", "
-        << bot->GetPositionZ() << ", "
-        << bot->GetOrientation() << ", "
+        << posX << ", "
+        << posY << ", "
+        << posZ << ", "
+        << orient << ", "
         << uint32(bot->GetLevel()) << ", "
         << uint32(hpPct) << ", "
         << uint32(pwrPct) << ", "
@@ -1028,14 +1095,16 @@ void AzerothFriendEnvironment::SaveEnvironmentCheckpoint(Player* bot, std::strin
 
 void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPlayer)
 {
-    if (!bot || !bot->IsInWorld())
+    if (!bot || !bot->IsInWorld() || !bot->GetMap() ||
+        !sAzerothFriendConfig || !sAFLiveState || !sAFPostureSelector)
         return;
 
     uint8 const hpPct = uint8(bot->GetHealthPercent());
     uint8 const pwrPct = uint8(bot->GetPowerPercent(bot->GetPowerType()));
     bool const inCombat = bot->IsInCombat();
     Unit* target = bot->GetSelectedUnit();
-    std::string const targetName = target ? target->GetName() : "";
+    std::string const targetName = (target && target->IsInWorld()) ? SafeName(target) : "";
+    std::string const botName = SafeName(bot);
 
     uint32 const zoneId = bot->GetZoneId();
     uint32 const areaId = bot->GetAreaId();
@@ -1058,7 +1127,7 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
         sAFPostureSelector->GetCurrentDisplayState(botGuid, configuredMode);
 
     std::ostringstream statePayload;
-    statePayload << "Name: " << bot->GetName()
+    statePayload << "Name: " << botName
                  << "|Guid: " << botGuid
                  << "|Race: " << uint32(bot->GetRace())
                  << "|Class: " << uint32(bot->GetClass())
@@ -1082,7 +1151,7 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
         : true;
     std::string const selfCtx = AzerothFriendBotController::CollectSelfContext(bot);
     std::ostringstream ctxPayload;
-    ctxPayload << "Bot: " << bot->GetName()
+    ctxPayload << "Bot: " << botName
                << "|SelfContext: " << selfCtx
                << "|ZoneName: " << (zoneName.empty() ? std::to_string(zoneId) : zoneName)
                << "|AreaName: " << (areaName.empty() ? std::to_string(areaId) : areaName)
@@ -1093,16 +1162,21 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
                << "|Mounted: " << (bot->IsMounted() ? "Yes" : "No");
 
     Player* master = FindMaster(bot);
-    if (master)
+    if (master && master->IsInWorld() && master->GetMap())
     {
+        bool const sameMapMaster = bot->IsInMap(master);
         Unit* masterTarget = master->GetSelectedUnit();
-        std::string const masterTargetName = masterTarget ? masterTarget->GetName() : "None";
-        uint32 const targetHpPct = masterTarget ? uint32(masterTarget->GetHealthPercent()) : 0;
-        bool const targetEnemy = masterTarget ? master->IsValidAttackTarget(masterTarget) : false;
+        bool const validMasterTarget = (masterTarget && masterTarget->IsInWorld());
+        std::string const masterTargetName = validMasterTarget ? SafeName(masterTarget) : "None";
+        uint32 const targetHpPct = validMasterTarget ? uint32(masterTarget->GetHealthPercent()) : 0;
+        bool const targetEnemy = (validMasterTarget && master->IsInMap(masterTarget))
+            ? master->IsValidAttackTarget(masterTarget)
+            : false;
         bool const isCasting = master->IsNonMeleeSpellCasted(false);
+        float const masterDist = sameMapMaster ? Round1(bot->GetDistance(master)) : 0.0f;
 
-        ctxPayload << "|MasterName: " << master->GetName()
-                   << "|MasterDist: " << std::round(bot->GetDistance(master) * 10.0f) / 10.0f
+        ctxPayload << "|MasterName: " << SafeName(master)
+                   << "|MasterDist: " << masterDist
                    << "|MasterHP: " << uint32(master->GetHealthPercent())
                    << "|MasterCombat: " << (master->IsInCombat() ? "In Combat" : "Out of Combat")
                    << "|MasterTarget: " << masterTargetName
@@ -1135,11 +1209,15 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     else if (actMode == "idle")
         mindset = "IDLE";
 
+    bool const llmConnected = !isClaimed &&
+        !sAzerothFriendConfig->nativeModeProviderUrl.empty() &&
+        !sAzerothFriendConfig->nativeModeModel.empty() &&
+        !sAzerothFriendConfig->nativeModeApiKey.empty();
     std::ostringstream mindsetPayload;
-    mindsetPayload << "Bot: " << bot->GetName()
+    mindsetPayload << "Bot: " << botName
                    << "|Mindset: " << mindset
                    << "|Claimed: " << (isClaimed ? "CLAIMED" : "RELEASED")
-                   << "|Bridge: " << (!isClaimed && sAFLiveState->GetStatus().bridgeAuthorized ? "CONNECTED" : "DISCONNECTED")
+                   << "|LLM: " << (llmConnected ? "CONNECTED" : "DISCONNECTED")
                    << "|CommitmentWindow: " << sAzerothFriendConfig->mindsetCommitmentSeconds << "s"
                    << "|TokensSaved: " << counters.tokensSaved
                    << "|CoProcessed: " << counters.coProcessed
@@ -1162,7 +1240,7 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     }
 
     std::ostringstream apiPayload;
-    apiPayload << "Bot: " << bot->GetName()
+    apiPayload << "Bot: " << botName
                << "|View: overview|ApiVersion: 1|CapabilityRevision: 1"
                << "|Execution: " << (sAzerothFriendConfig->botApiEnable ? "ENABLED" : "DISABLED")
                << "|OwnerTier: " << (sAzerothFriendConfig->botApiOwnerTierEnable ? "ENABLED" : "DISABLED")
@@ -1206,17 +1284,17 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_ACTIONS", actionsPayload.str(), targetPlayer);
 
     std::ostringstream players;
-    for (auto const& entry : sObjectAccessor.GetPlayers())
+    for (auto const& ref : bot->GetMap()->GetPlayers())
     {
-        Player* other = entry.second;
+        Player* other = ref.getSource();
         if (other && other != bot && other->IsInWorld() && bot->IsWithinDistInMap(other, sAzerothFriendConfig->scanRadius))
-            players << other->GetName() << " | level " << other->GetLevel() << " | HP " << uint32(other->GetHealthPercent())
+            players << SafeName(other) << " | level " << other->GetLevel() << " | HP " << uint32(other->GetHealthPercent())
                     << "% | " << uint32(bot->GetDistance(other)) << " yards\n";
     }
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_PLAYERS", players.str(), targetPlayer);
 
     std::vector<EntityCandidate> const candidates = CollectNearbyCandidates(bot, master);
-    size_t const shown = std::min<size_t>(candidates.size(), sAzerothFriendConfig->maxVisibleEntities);
+    size_t const shown = std::min<size_t>(candidates.size(), sAzerothFriendConfig->GetThinkingProfile().maxVisibleEntities);
     std::ostringstream envPayload;
     envPayload << "Scan: " << int(sAzerothFriendConfig->scanRadius) << "y | " << candidates.size() << " in range | showing " << shown;
     for (size_t i = 0; i < shown; ++i)
@@ -1238,7 +1316,7 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
                                    : AzerothFriend::NativeProviderService::Diagnostics{};
 
     std::ostringstream diagPayload;
-    diagPayload << "Bot: " << bot->GetName()
+    diagPayload << "Bot: " << botName
                 << "|Transport: " << transport
                 << "|Session: " << status.sessionId
                 << "|FramesSent: " << status.framesSent
@@ -1257,7 +1335,7 @@ void AzerothFriendEnvironment::BroadcastTelemetry(Player* bot, Player* targetPla
         diagPayload << "|Diagnostic: " << diagnostics.lastDiagnostic;
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_DIAG", diagPayload.str(), targetPlayer);
 
-    if (targetPlayer)
+    if (targetPlayer && targetPlayer->IsInWorld())
     {
         std::string diagDeny;
         AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, targetPlayer, diagDeny);

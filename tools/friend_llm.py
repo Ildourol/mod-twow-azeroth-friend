@@ -17,6 +17,7 @@ from friend_thinking import (
     ModelType,
     ThinkingDecision,
     ThinkingPolicy,
+    get_bracket_profile,
     is_reasoning_parameter_rejection,
     is_temperature_rejection,
 )
@@ -34,6 +35,8 @@ class LLMClient:
 
         # Thinking policy and model classification
         self.thinking_policy = ThinkingPolicy(config)
+        if "AzerothFriend.LLM.MaxTokens" not in config:
+            self.max_tokens = int(self.thinking_policy.bracket_profile["max_tokens"])
 
         # Determine base URL
         default_url = DEFAULT_OPENAI_BASE_URL
@@ -64,6 +67,7 @@ class LLMClient:
         decision: ThinkingDecision,
         fallback_standard: bool = False,
         omit_temperature: bool = False,
+        override_max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Construct the request parameters tailored to the model type and thinking decision."""
         kwargs: Dict[str, Any] = {
@@ -73,9 +77,10 @@ class LLMClient:
         }
 
         # Effective token budget (with reasoning token reserve for reasoning models)
+        base_tokens = int(override_max_tokens) if override_max_tokens is not None else self.max_tokens
         is_reasoning_model = decision.model_type in (ModelType.LEGACY_THINKING, ModelType.NEWER_THINKING)
         token_reserve = decision.token_reserve if decision.token_reserve > 0 else 1024
-        effective_tokens = self.max_tokens + (token_reserve if (is_reasoning_model and not fallback_standard) else 0)
+        effective_tokens = base_tokens + (token_reserve if (is_reasoning_model and not fallback_standard) else 0)
         if is_reasoning_model and effective_tokens < 2048:
             effective_tokens = 2048
 
@@ -166,10 +171,21 @@ class LLMClient:
         self,
         messages: List[Dict[str, str]],
         event_type: Optional[str] = None,
+        thinking_bracket: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Call the LLM endpoint requesting structured JSON output with adaptive thinking controls."""
         decision = self.thinking_policy.decide(event_type, self.model)
-        kwargs = self._build_completion_kwargs(messages, decision)
+        override_max_tokens: Optional[int] = None
+        if thinking_bracket is not None:
+            bracket_profile = get_bracket_profile(thinking_bracket)
+            override_max_tokens = int(bracket_profile["max_tokens"])
+            if decision.apply:
+                decision.effort = self.thinking_policy.normalize_effort(
+                    str(bracket_profile["effort"]), decision.model_type
+                )
+        kwargs = self._build_completion_kwargs(
+            messages, decision, override_max_tokens=override_max_tokens
+        )
 
         logger.debug(
             "Generating plan with model=%s, event=%s, thinking_apply=%s, effort=%s, model_type=%s, tokens=%s",

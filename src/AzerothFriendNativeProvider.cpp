@@ -15,6 +15,7 @@
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
+#include "AzerothFriendWorldIndex.h"
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Maps/CellImpl.h"
@@ -28,11 +29,14 @@
 #include "Objects/Player.h"
 #include "World.h"
 
+#include "json.hpp"
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #endif
+// Isolate httplib into a module-private namespace so it never collides with
+// core TUs (e.g. Master.cpp) that include httplib.h without OpenSSL support.
+#define httplib af_httplib
 #include "httplib.h"
-#include "json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -54,10 +58,6 @@ namespace
 
     std::string FormatProviderTokenUsage(Json const& response)
     {
-        auto const usage = response.find("usage");
-        if (usage == response.end() || !usage->is_object())
-            return {};
-
         auto readCount = [](Json const& object, char const* key) -> int64
         {
             auto const value = object.find(key);
@@ -67,21 +67,53 @@ namespace
                 return -1;
             return value->get<int64>();
         };
-        auto const input = readCount(*usage, "input_tokens");
-        auto const output = readCount(*usage, "output_tokens");
-        auto const prompt = input >= 0 ? input : readCount(*usage, "prompt_tokens");
-        auto const completion = output >= 0 ? output : readCount(*usage, "completion_tokens");
-        auto total = readCount(*usage, "total_tokens");
-        if (total < 0 && prompt >= 0 && completion >= 0)
-            total = prompt + completion;
-        if (total < 0)
-            return {};
 
-        auto const details = usage->find(output >= 0 ? "output_tokens_details" : "completion_tokens_details");
-        auto const reasoning = details != usage->end() && details->is_object()
-            ? readCount(*details, "reasoning_tokens") : -1;
-        return fmt::format("Total={} P={} C={} R={}", total,
-                           std::max<int64>(0, prompt), std::max<int64>(0, completion), std::max<int64>(0, reasoning));
+        auto const usage = response.find("usage");
+        if (usage != response.end() && usage->is_object())
+        {
+            auto const input = readCount(*usage, "input_tokens");
+            auto const output = readCount(*usage, "output_tokens");
+            auto const prompt = input >= 0 ? input : readCount(*usage, "prompt_tokens");
+            auto const completion = output >= 0 ? output : readCount(*usage, "completion_tokens");
+            auto total = readCount(*usage, "total_tokens");
+            if (total < 0 && prompt >= 0 && completion >= 0)
+                total = prompt + completion;
+            if (total >= 0)
+            {
+                auto const details = usage->find(output >= 0 ? "output_tokens_details" : "completion_tokens_details");
+                auto const reasoning = details != usage->end() && details->is_object()
+                    ? readCount(*details, "reasoning_tokens") : -1;
+                return fmt::format("Total={} P={} C={} R={}", total,
+                                   std::max<int64>(0, prompt), std::max<int64>(0, completion), std::max<int64>(0, reasoning));
+            }
+        }
+
+        auto const geminiUsage = response.find("usageMetadata");
+        if (geminiUsage != response.end() && geminiUsage->is_object())
+        {
+            auto const prompt = readCount(*geminiUsage, "promptTokenCount");
+            auto const completion = readCount(*geminiUsage, "candidatesTokenCount");
+            auto total = readCount(*geminiUsage, "totalTokenCount");
+            if (total < 0 && prompt >= 0 && completion >= 0)
+                total = prompt + completion;
+            auto const reasoning = readCount(*geminiUsage, "thoughtsTokenCount");
+            if (total >= 0)
+            {
+                return fmt::format("Total={} P={} C={} R={}", total,
+                                   std::max<int64>(0, prompt), std::max<int64>(0, completion), std::max<int64>(0, reasoning));
+            }
+        }
+
+        auto const ollamaPrompt = readCount(response, "prompt_eval_count");
+        auto const ollamaCompletion = readCount(response, "eval_count");
+        if (ollamaPrompt >= 0 || ollamaCompletion >= 0)
+        {
+            int64 const p = std::max<int64>(0, ollamaPrompt);
+            int64 const c = std::max<int64>(0, ollamaCompletion);
+            return fmt::format("Total={} P={} C={} R=0", p + c, p, c);
+        }
+
+        return {};
     }
 
     constexpr size_t kMaxNativeQueue = 32;
@@ -102,25 +134,58 @@ namespace
         }
     };
 
-    std::vector<NativeHostileNpc> CollectBoundedHostileNpcs(Player* bot, Player* owner)
+    void CollectBoundedNearbyNpcs(Player* bot, Player* owner,
+                                  uint32 maxVisibleEntities,
+                                  std::vector<NativeHostileNpc>& outHostile,
+                                  std::vector<NativeFriendlyNpc>& outFriendly)
     {
-        std::vector<NativeHostileNpc> result;
+        outHostile.clear();
+        outFriendly.clear();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap())
-            return result;
+            return;
 
-        float const scanDist = std::max(10.0f, std::min(60.0f, sAzerothFriendConfig->scanRadius));
+        size_t const maxFriendly = std::max<size_t>(2, maxVisibleEntities / 2);
+        size_t const maxHostile = std::max<size_t>(2, maxVisibleEntities / 2);
+        float const hostileDist = std::max(10.0f, std::min(60.0f, sAzerothFriendConfig->scanRadius));
+        float const visitDist = std::max(hostileDist, 60.0f);
         Unit* const masterSelected = (owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap())
             ? owner->GetSelectedUnit() : nullptr;
 
         std::list<Creature*> creatures;
-        HostileCreatureCheck check{ bot, scanDist };
+        HostileCreatureCheck check{ bot, visitDist };
         MaNGOS::CreatureListSearcher<HostileCreatureCheck> searcher(creatures, check);
-        Cell::VisitGridObjects(bot, searcher, scanDist);
+        Cell::VisitGridObjects(bot, searcher, visitDist);
 
         int32 const botLevel = static_cast<int32>(bot->GetLevel());
         for (Creature* c : creatures)
         {
             if (!c)
+                continue;
+
+            float const dist = bot->GetDistance(c);
+            if (!bot->IsHostileTo(c) && outFriendly.size() < maxFriendly && dist <= 60.0f)
+            {
+                std::string role;
+                if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_VENDOR)) role = "vendor";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_REPAIR)) role = "repair";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER)) role = "questgiver";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER)) role = "trainer";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_INNKEEPER)) role = "innkeeper";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_FLIGHTMASTER)) role = "flightmaster";
+                else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_AUCTIONEER)) role = "auctioneer";
+                if (!role.empty())
+                {
+                    char const* rawFriendlyName = c->GetName();
+                    outFriendly.push_back({
+                        c->GetObjectGuid().GetCounter(),
+                        rawFriendlyName ? rawFriendlyName : "",
+                        std::move(role),
+                        dist
+                    });
+                }
+            }
+
+            if (dist > hostileDist)
                 continue;
             CreatureInfo const* info = c->GetCreatureInfo();
             if (info && info->type == CREATURE_TYPE_CRITTER)
@@ -143,16 +208,16 @@ namespace
             npc.name = rawName ? std::string(rawName).substr(0, 48) : std::string();
             npc.level = static_cast<uint32>(c->GetLevel());
             npc.levelDiff = static_cast<int32>(c->GetLevel()) - botLevel;
-            npc.dist = std::round(bot->GetDistance(c) * 10.0f) / 10.0f;
+            npc.dist = std::round(dist * 10.0f) / 10.0f;
             npc.inCombat = c->IsInCombat();
             npc.elite = c->IsElite();
             npc.isMasterTarget = (masterSelected && masterSelected == c);
             npc.viable = npc.isMasterTarget || npc.inCombat ||
                          (!npc.elite && npc.levelDiff <= 3 && npc.dist <= 40.0f);
-            result.push_back(std::move(npc));
+            outHostile.push_back(std::move(npc));
         }
 
-        std::sort(result.begin(), result.end(), [](NativeHostileNpc const& a, NativeHostileNpc const& b)
+        std::sort(outHostile.begin(), outHostile.end(), [](NativeHostileNpc const& a, NativeHostileNpc const& b)
         {
             if (a.isMasterTarget != b.isMasterTarget)
                 return a.isMasterTarget > b.isMasterTarget;
@@ -163,10 +228,8 @@ namespace
             return a.dist < b.dist;
         });
 
-        if (result.size() > kMaxHostileNpcs)
-            result.resize(kMaxHostileNpcs);
-
-        return result;
+        if (outHostile.size() > maxHostile)
+            outHostile.resize(maxHostile);
     }
 
     bool IsValidHostileUnit(Player const* bot, Unit const* target)
@@ -221,6 +284,98 @@ namespace
         value.erase(value.begin(), std::find_if(value.begin(), value.end(), notSpace));
         value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(), value.end());
         return value;
+    }
+
+    std::string SanitizeUtf8(std::string const& input)
+    {
+        std::string out;
+        out.reserve(input.size());
+        size_t i = 0;
+        size_t const n = input.size();
+        while (i < n)
+        {
+            unsigned char const b0 = static_cast<unsigned char>(input[i]);
+            if (b0 < 0x80u)
+            {
+                out.push_back(static_cast<char>(b0));
+                ++i;
+            }
+            else if ((b0 & 0xE0u) == 0xC0u && i + 1 < n)
+            {
+                unsigned char const b1 = static_cast<unsigned char>(input[i + 1]);
+                if (b0 >= 0xC2u && (b1 & 0xC0u) == 0x80u)
+                {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    i += 2;
+                }
+                else
+                {
+                    out.push_back('?');
+                    ++i;
+                }
+            }
+            else if ((b0 & 0xF0u) == 0xE0u && i + 2 < n)
+            {
+                unsigned char const b1 = static_cast<unsigned char>(input[i + 1]);
+                unsigned char const b2 = static_cast<unsigned char>(input[i + 2]);
+                bool const valid = ((b1 & 0xC0u) == 0x80u) && ((b2 & 0xC0u) == 0x80u) &&
+                    !(b0 == 0xE0u && b1 < 0xA0u) && !(b0 == 0xEDu && b1 >= 0xA0u);
+                if (valid)
+                {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    out.push_back(static_cast<char>(b2));
+                    i += 3;
+                }
+                else
+                {
+                    out.push_back('?');
+                    ++i;
+                }
+            }
+            else if ((b0 & 0xF8u) == 0xF0u && i + 3 < n)
+            {
+                unsigned char const b1 = static_cast<unsigned char>(input[i + 1]);
+                unsigned char const b2 = static_cast<unsigned char>(input[i + 2]);
+                unsigned char const b3 = static_cast<unsigned char>(input[i + 3]);
+                bool const valid = ((b1 & 0xC0u) == 0x80u) && ((b2 & 0xC0u) == 0x80u) && ((b3 & 0xC0u) == 0x80u) &&
+                    !(b0 == 0xF0u && b1 < 0x90u) && !(b0 == 0xF4u && b1 > 0x8Fu) && b0 <= 0xF4u;
+                if (valid)
+                {
+                    out.push_back(static_cast<char>(b0));
+                    out.push_back(static_cast<char>(b1));
+                    out.push_back(static_cast<char>(b2));
+                    out.push_back(static_cast<char>(b3));
+                    i += 4;
+                }
+                else
+                {
+                    out.push_back('?');
+                    ++i;
+                }
+            }
+            else
+            {
+                out.push_back('?');
+                ++i;
+            }
+        }
+        return out;
+    }
+
+    bool HasRecentOwnerCommand(std::vector<NativeChatMessage> const& recentChat, time_t now, time_t maxAgeSeconds = 60)
+    {
+        for (auto it = recentChat.rbegin(); it != recentChat.rend(); ++it)
+        {
+            if (!it->isCommand)
+                continue;
+            if (it->timestamp == 0)
+                return true;
+            time_t const age = (now >= it->timestamp) ? (now - it->timestamp) : (it->timestamp - now);
+            return age <= maxAgeSeconds;
+        }
+        return false;
     }
 
     bool HasConcreteMoveIntent(NativeBotSnapshot const& snap)
@@ -668,9 +823,13 @@ namespace
         cfg.connectTimeoutSeconds = sAzerothFriendConfig->nativeModeConnectTimeoutSeconds;
         cfg.requestTimeoutSeconds = sAzerothFriendConfig->nativeModeRequestTimeoutSeconds;
         cfg.maxResponseBytes = sAzerothFriendConfig->nativeModeMaxResponseBytes;
-        cfg.planIntervalSeconds = sAzerothFriendConfig->nativeModePlanIntervalSeconds;
-        cfg.maxPlanSteps = std::min(sAzerothFriendConfig->nativeModeMaxPlanSteps,
+        auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
+        cfg.thinkingBracket = profile.bracket;
+        cfg.planIntervalSeconds = std::max<uint32>(4, profile.planIntervalSeconds);
+        cfg.maxPlanSteps = std::min(profile.maxPlanSteps,
                                     sAzerothFriendConfig->multiActionPlanMaxSteps);
+        cfg.maxTokens = profile.maxTokens;
+        cfg.reasoningEffort = profile.reasoningEffort;
         return cfg;
     }
 
@@ -745,11 +904,12 @@ namespace
         return last.actionType == "move_hop" || last.actionType == "move_to";
     }
 
-    std::string BuildDynamicSystemPrompt(uint32 maxPlanSteps)
+    std::string BuildDynamicSystemPrompt(uint32 maxPlanSteps, std::string const& thinkingBracket)
     {
+        std::string const bracket = Lower(Trim(thinkingBracket));
         std::ostringstream ss;
         ss << "You are a World of Warcraft companion planner. Output ONLY valid JSON: "
-           << "{\"thought\":\"short reason\","
+           << "{\"thought\":\"concrete, player-like reason\","
            << "\"posture\":\"combat|travel|idle|social (optional, ONLY honored when action_mode is automatic)\","
            << "\"steps\":[{\"action\":\"<name>\",\"params\":{...}}]}. "
            << "Respect the companion's owner-selected action_mode; only recommend posture changes when action_mode is automatic. "
@@ -759,7 +919,7 @@ namespace
         {
             if (spec.mode == AzerothFriendActionRegistry::AFQueuedMode::None || !spec.allowAutonomous)
                 continue;
-            if (IsRawProviderAction(spec.name))
+            if (IsForbiddenAutonomousAction(spec.name))
                 continue;
             if (!first)
                 ss << "; ";
@@ -768,22 +928,31 @@ namespace
         }
         ss << ". Never invent actions outside this list. Max steps: " << maxPlanSteps << ". "
            << "Check bot vitals, combat/mount state, hostile_npcs, active_quests, and recent_outcomes before choosing actions; "
-           << "When action_mode is automatic, prioritize: (1) self-defense (combat/attack when in_combat, master_in_combat, or immediate threat), "
-           << "(2) recover (idle/eat_drink/wait when effective_mode is idle or vitals are low), "
-           << "(3) follow (travel when effective_mode is travel or master_dist > 15), "
-           << "(4) grounded objective progress (memory_summary, active_quests via quest_do, or grounded hostile_npcs/move_hop). "
+           << "When action_mode is automatic, prioritize: (1) self-defense (combat/attack when in_combat, master_in_combat, or immediate threat; healing_potion/mana_potion/healthstone or cure/dispel when vitals or debuffs require), "
+           << "(2) recover (idle/eat_drink/buff/wait when effective_mode is idle or vitals are low), "
+           << "(3) follow (travel when effective_mode is travel or master_dist > 15; follow_target/formation/stance for group positioning), "
+           << "(4) grounded objective progress (memory_summary, active_quests via quest_do, loot_sweep/loot_nearest/open_items/equip_upgrades during safe downtime, or grounded hostile_npcs/move_hop). "
            << "Use memory_summary (unified memory of talks, owner commands, and recent autonomous thinking/actions) to behave like a real player and continue with a coherent sequence of steps. Keep the effective posture unless a concrete change in the situation warrants a new one. "
            << "Always include at least one step in steps unless action_mode is automatic and only a posture change is needed. "
            << "Summarize the immediate action in the thought. Avoid announcing a different objective from the steps. "
            << "do not repeat failed actions or pick actions whose preconditions fail (e.g. eat_drink/mount in combat, dismount when not mounted). "
-           << "When hostile_npcs is present and engagement is appropriate, use attack(guid) with an exact guid from hostile_npcs (never invent guids or use nearby_friendly_npcs guids). Only use attack(master_target=true) when master_has_hostile_target is true; otherwise pick an exact guid from hostile_npcs. "
-           << "For grind, hunt, or attack intent (from memory_summary, recent_chat, or combat posture): prefer attack(master_target=true) when master_has_hostile_target is true, or attack(guid) on a viable=true target in hostile_npcs over move_hop, move_to, or goto_hunt; only use goto_hunt when hostile_npcs has no viable target, effective_mode is not idle, and not catching up to owner. "
+           << "When hostile_npcs is present and engagement is appropriate, use attack(guid) with an exact guid from hostile_npcs (never invent guids or use nearby_friendly_npcs guids), attack(master_target=true) when master_has_hostile_target is true, or attack(target=\"<mob name>\") for a named target. "
+           << "For grind, hunt, or attack intent (from memory_summary, recent_chat, or combat posture): prefer attack(master_target=true) when master_has_hostile_target is true, or attack(guid) on a viable=true target in hostile_npcs over move_hop, move_to, or goto_hunt (or use attack(target=\"<mob name>\") when targeting by name); only use goto_hunt when hostile_npcs has no viable target, no named target is available, effective_mode is not idle, and not catching up to owner. "
            << "Never emit raw chat/GM commands (.bot, /, ;), playerbot_action/playerbot_command/strategy, or trade/item/currency transfers (trade*, give_gold, send_mail, sell*, buy, ah_*, destroy_item). "
-           << "In idle action_mode without active combat or master_has_hostile_target, do not initiate attack or goto_hunt. "
+           << "In idle action_mode without active combat, master_has_hostile_target, or an owner_command in recent_chat, do not initiate attack or goto_hunt. "
+           << "OWNER COMMAND PRIORITY: When owner_command is present (or recent_chat has an entry with is_command=true from the owner), treat it as an explicit owner order that takes highest priority—fulfill it immediately with matching steps even if action_mode/effective_mode is idle. "
            << "When active_quests is present, use quest_do(quest_id) to progress incomplete item/kill/object objectives or move to turn in complete quests (when needs_reward_choice is false). "
            << "Only use move_hop(nav_epoch, candidate_id) or move_to when advancing a concrete intent (memory_summary, active_quests, approaching hostile_npcs, or closing master_dist > 15) with nav.nav_epoch and a candidate where can_move is true and temporarily_blocked is false; when idle with no concrete intent, use wait instead of repeating move_hop. "
            << "Use personality (when provided) for tone/thought style only; never override safety, ownership, or action preconditions. "
-           << "correlated_outcomes distinguishes dispatch/handoff (stage=handed_off/dispatched) from step outcome (stage=step_completed/step_failed/step_interrupted) and objective_completed (always false for mere step dispatch or completion). "
+           << "Player-like thought diversity (VERY IMPORTANT): Ground every \"thought\" in the current scenario (town, dungeon, combat, questing, travel, or idle) and specific live details - name nearby vendors/trainers/innkeepers/questgivers from nearby_friendly_npcs, exact mobs from hostile_npcs, active_quests, bag space/gray_item_count/lowest_durability_pct, or terrain/nav hops. "
+           << "Never repeat or paraphrase recent_thoughts, and never write generic filler like \"Evaluating next step\" or \"Following master\". Vary your observation angle across turns. ";
+        if (bracket == "low")
+            ss << "Thinking bracket is LOW: keep \"thought\" crisp (one short clause, <=12 words) and prefer 1-2 direct steps. ";
+        else if (bracket == "high")
+            ss << "Thinking bracket is HIGH: write a rich 2-sentence tactical & situational thought referencing specific nearby NPCs, mobs, quests, or gear state, and plan ahead up to " << maxPlanSteps << " steps. ";
+        else
+            ss << "Thinking bracket is MEDIUM: write 1-2 grounded, concrete sentences referencing specific nearby entities, quests, or state. ";
+        ss << "correlated_outcomes distinguishes dispatch/handoff (stage=handed_off/dispatched) from step outcome (stage=step_completed/step_failed/step_interrupted) and objective_completed (always false for mere step dispatch or completion). "
            << "Selecting or dispatching an action does not mean the owner's high-level objective is completed.";
         return ss.str();
     }
@@ -942,7 +1111,10 @@ namespace
             return true;
         }
 
+        bool const hasOwnerCommand = snap.hasPendingOwnerCommand ||
+            HasRecentOwnerCommand(snap.recentChat, std::time(nullptr));
         bool const ownerIdleLock = (Lower(Trim(snap.actionMode)) == "idle") &&
+            !hasOwnerCommand &&
             !snap.inCombat && !snap.masterInCombat && !snap.masterHasHostileTarget;
         if (ownerIdleLock && (action == "attack" || action == "attack_my_target" || action == "goto_hunt"))
             return false;
@@ -965,12 +1137,14 @@ namespace
         {
             for (auto it = params.begin(); it != params.end(); ++it)
             {
-                if (it.key() != "guid" && it.key() != "master_target")
+                if (it.key() != "guid" && it.key() != "master_target" &&
+                    it.key() != "target" && it.key() != "name")
                     return false;
             }
             Json cleanParams = Json::object();
             bool hasGuid = false;
             bool hasMasterTarget = false;
+            std::string targetName;
             if (params.count("guid") > 0)
             {
                 if (!params["guid"].is_number_unsigned())
@@ -991,7 +1165,27 @@ namespace
                 cleanParams["master_target"] = mt;
                 hasMasterTarget = mt;
             }
-            if (!hasGuid && !hasMasterTarget)
+            if (params.count("target") > 0)
+            {
+                if (!params["target"].is_string())
+                    return false;
+                std::string const val = Trim(params["target"].get<std::string>());
+                if (!val.empty() && !HasSafeStringParam(val, 64))
+                    return false;
+                targetName = val;
+            }
+            if (params.count("name") > 0)
+            {
+                if (!params["name"].is_string())
+                    return false;
+                std::string const val = Trim(params["name"].get<std::string>());
+                if (!val.empty() && !HasSafeStringParam(val, 64))
+                    return false;
+                if (targetName.empty())
+                    targetName = val;
+            }
+            bool const hasTargetName = !targetName.empty();
+            if (!hasGuid && !hasMasterTarget && !hasTargetName)
                 return false;
             if (hasGuid)
             {
@@ -1006,6 +1200,33 @@ namespace
             else if (hasMasterTarget && !snap.masterHasHostileTarget)
             {
                 return false;
+            }
+            else if (hasTargetName)
+            {
+                std::string const targetLower = Lower(targetName);
+                NativeHostileNpc const* bestMatch = nullptr;
+                float bestDist = std::numeric_limits<float>::max();
+                for (NativeHostileNpc const& npc : snap.hostileNpcs)
+                {
+                    std::string const npcNameLower = Lower(npc.name);
+                    if (npcNameLower.find(targetLower) == std::string::npos)
+                        continue;
+                    if (!bestMatch || npc.dist < bestDist ||
+                        (npc.dist == bestDist && npc.viable && !bestMatch->viable))
+                    {
+                        bestMatch = &npc;
+                        bestDist = npc.dist;
+                    }
+                }
+                if (bestMatch)
+                {
+                    cleanParams["guid"] = bestMatch->guid;
+                    cleanParams["creature_entry"] = bestMatch->guidEntry;
+                }
+                else
+                {
+                    cleanParams["target"] = targetName;
+                }
             }
             outStep.actionType = "attack";
             outStep.paramsJson = cleanParams.dump();
@@ -1131,6 +1352,151 @@ namespace
 
             outStep.actionType = "quest_do";
             outStep.paramsJson = Json({{"quest_id", qid}}).dump();
+            return true;
+        }
+
+        if (action == "loot_sweep" || action == "loot_nearest" || action == "roam_nearby")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            if (params.size() != 1 || !(params.count("radius") > 0) || !params["radius"].is_number())
+                return false;
+            float const rawRadius = params["radius"].get<float>();
+            if (!std::isfinite(rawRadius))
+                return false;
+            float const clamped = std::clamp(rawRadius, 5.0f, 60.0f);
+            outStep.actionType = action;
+            outStep.paramsJson = Json({{"radius", clamped}}).dump();
+            return true;
+        }
+
+        if (action == "follow_target")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            std::string player;
+            if (params.count("player") > 0 && params["player"].is_string())
+                player = Trim(params["player"].get<std::string>());
+            else if (params.count("target") > 0 && params["target"].is_string())
+                player = Trim(params["target"].get<std::string>());
+            else
+                return false;
+            if (!player.empty() && !HasSafeStringParam(player, 40))
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = player.empty() ? "{}" : Json({{"player", player}}).dump();
+            return true;
+        }
+
+        if (action == "assist")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            if (params.size() != 1 || !(params.count("role") > 0) || !params["role"].is_string())
+                return false;
+            std::string const role = Lower(Trim(params["role"].get<std::string>()));
+            if (role != "dps" && role != "tank" && role != "aoe")
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = Json({{"role", role}}).dump();
+            return true;
+        }
+
+        if (action == "talk_to")
+        {
+            if (!(params.count("target") > 0) || !params["target"].is_string())
+                return false;
+            std::string const target = Trim(params["target"].get<std::string>());
+            if (!HasSafeStringParam(target, 64))
+                return false;
+            Json cleanParams = {{"target", target}};
+            if (params.count("kind") > 0 && !params["kind"].is_null())
+            {
+                if (!params["kind"].is_string())
+                    return false;
+                std::string const kind = Lower(Trim(params["kind"].get<std::string>()));
+                if (!kind.empty() && !HasSafeStringParam(kind, 24))
+                    return false;
+                if (!kind.empty())
+                    cleanParams["kind"] = kind;
+            }
+            outStep.actionType = action;
+            outStep.paramsJson = cleanParams.dump();
+            return true;
+        }
+
+        if (action == "interact" || action == "use_object")
+        {
+            if (params.size() != 1 || !(params.count("guid") > 0) || !params["guid"].is_number_unsigned())
+                return false;
+            uint64 const guid64 = params["guid"].get<uint64>();
+            if (guid64 == 0 || guid64 > std::numeric_limits<uint32>::max())
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = Json({{"guid", static_cast<uint32>(guid64)}}).dump();
+            return true;
+        }
+
+        if (action == "quest_summary")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            if (params.size() != 1 || !(params.count("all") > 0) || !params["all"].is_boolean())
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = Json({{"all", params["all"].get<bool>()}}).dump();
+            return true;
+        }
+
+        if (action == "open_items")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            if (params.size() != 1 || !(params.count("item") > 0) || !params["item"].is_string())
+                return false;
+            std::string const item = Trim(params["item"].get<std::string>());
+            if (!item.empty() && !HasSafeStringParam(item, 64))
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = item.empty() ? "{}" : Json({{"item", item}}).dump();
+            return true;
+        }
+
+        if (action == "cure" || action == "dispel")
+        {
+            if (params.empty())
+            {
+                outStep.actionType = action;
+                outStep.paramsJson = "{}";
+                return true;
+            }
+            if (params.size() != 1 || !(params.count("mode") > 0) || !params["mode"].is_string())
+                return false;
+            std::string const mode = Lower(Trim(params["mode"].get<std::string>()));
+            if (mode != "on" && mode != "off" && mode != "toggle" && mode != "now")
+                return false;
+            outStep.actionType = action;
+            outStep.paramsJson = Json({{"mode", mode}}).dump();
             return true;
         }
 
@@ -1322,7 +1688,7 @@ void NativeProviderService::ObserveBotOutcomes(uint32 botGuid, BotNativeState& s
             state.planInProgress = false;
             state.activePlanId.clear();
             ++state.consecutiveFailures;
-            uint32 const intervalSec = std::max<uint32>(5, sAzerothFriendConfig->nativeModePlanIntervalSeconds);
+            uint32 const intervalSec = std::max<uint32>(4, sAzerothFriendConfig->GetThinkingProfile().planIntervalSeconds);
             uint32 const backoffSec = std::min<uint32>(
                 intervalSec, 3u * std::min<uint32>(4, 1u << std::min<uint32>(2, state.consecutiveFailures - 1)));
             state.nextAllowedPlanAt = now + static_cast<time_t>(backoffSec);
@@ -1332,7 +1698,7 @@ void NativeProviderService::ObserveBotOutcomes(uint32 botGuid, BotNativeState& s
 
 bool NativeProviderService::HasCommittedPlan(uint32 botGuid, time_t now) const
 {
-    std::lock_guard<std::mutex> lock(_botStatesMutex);
+    std::lock_guard<std::recursive_mutex> lock(_botStatesMutex);
     auto const it = _botStates.find(botGuid);
     return it != _botStates.end() && it->second.planInProgress && now < it->second.planInProgressUntil;
 }
@@ -1344,7 +1710,7 @@ void NativeProviderService::NotifyChatHeard(uint32 botGuid, std::string const& c
         return;
 
     {
-        std::lock_guard<std::mutex> lock(_botStatesMutex);
+        std::lock_guard<std::recursive_mutex> lock(_botStatesMutex);
         BotNativeState& state = _botStates[botGuid];
         NativeChatMessage entry;
         entry.channel = channel;
@@ -1356,7 +1722,25 @@ void NativeProviderService::NotifyChatHeard(uint32 botGuid, std::string const& c
         if (state.recentChat.size() > 8)
             state.recentChat.erase(state.recentChat.begin());
         if (isCommand)
+        {
             state.nextAllowedPlanAt = 0;
+            state.planInProgress = false;
+            state.planInProgressUntil = 0;
+            state.hasPendingOwnerCommand = true;
+            ++state.ownerCommandSeq;
+            state.consecutiveFailures = 0;
+            state.lastSkipReason.clear();
+            state.activePlanId.clear();
+        }
+    }
+
+    if (isCommand && sAzerothFriendConfig->enable && sAzerothFriendConfig->nativeModeEnable)
+    {
+        CharacterDatabase.PExecute(
+            "UPDATE azeroth_friend_actions SET status = 'interrupted', "
+            "failure_reason = 'Superseded by owner command', completed_at = NOW() "
+            "WHERE bot_guid = %u AND status = 'pending' AND plan_id LIKE 'native-%%'",
+            botGuid);
     }
 
 
@@ -1372,10 +1756,10 @@ void NativeProviderService::CancelAndHandoffBot(uint32 botGuid, Player* bot, Bot
 
     std::string escapedReason = reason.substr(0, 200);
     CharacterDatabase.escape_string(escapedReason);
-    CharacterDatabase.Execute(fmt::format(
-        "UPDATE azeroth_friend_actions SET status = 'interrupted', failure_reason = '{}' "
-        "WHERE bot_guid = {} AND status IN ('pending', 'in_progress') AND plan_id LIKE 'native-%'",
-        escapedReason, botGuid).c_str());
+    CharacterDatabase.PExecute(
+        "UPDATE azeroth_friend_actions SET status = 'interrupted', failure_reason = '%s' "
+        "WHERE bot_guid = %u AND status IN ('pending', 'in_progress') AND plan_id LIKE 'native-%%'",
+        escapedReason.c_str(), botGuid);
 
     if (bot && AzerothFriendAiControl::IsLeased(bot))
         AzerothFriendAiControl::Release(bot, reason, false);
@@ -1384,6 +1768,7 @@ void NativeProviderService::CancelAndHandoffBot(uint32 botGuid, Player* bot, Bot
     sAFPostureSelector->ClearPlannerRecommendation(botGuid);
     state.activeInNative = false;
     state.planInProgress = false;
+    state.hasPendingOwnerCommand = false;
     state.planInProgressUntil = 0;
     state.lastSkipReason.clear();
     state.activePlanId.clear();
@@ -1391,7 +1776,7 @@ void NativeProviderService::CancelAndHandoffBot(uint32 botGuid, Player* bot, Bot
 
 void NativeProviderService::HandoffAllTrackedBots(std::string const& reason)
 {
-    std::lock_guard<std::mutex> lock(_botStatesMutex);
+    std::lock_guard<std::recursive_mutex> lock(_botStatesMutex);
     _diagnostics.eligibleBots = 0;
     for (auto& kv : _botStates)
     {
@@ -1428,8 +1813,111 @@ void NativeProviderService::Update(uint32 diffMs)
         Start();
 
     EvaluateFallbackPostures(diffMs);
+    EvaluateProactiveLeader(diffMs);
     DrainResponses();
     ScheduleNextPlans(diffMs);
+}
+
+void NativeProviderService::EvaluateProactiveLeader(uint32 diffMs)
+{
+    if (!sAFLiveState)
+        return;
+
+    _proactiveLeaderTimerMs += diffMs;
+    if (_proactiveLeaderTimerMs < 5000)
+        return;
+    _proactiveLeaderTimerMs = 0;
+
+    if (!AzerothFriendCompat::GetConfigBool("AzerothFriend.ProactiveLeader.Enable", false))
+        return;
+
+    uint32 const idleSeconds = std::max<uint32>(30, AzerothFriendCompat::GetConfigUInt32("AzerothFriend.ProactiveLeader.IdleSeconds", 90));
+    uint32 const cooldownSeconds = std::max<uint32>(15, sAzerothFriendConfig->GetThinkingProfile().proactiveCooldownSeconds);
+
+    struct OwnerIdleTrack
+    {
+        time_t idleSince = 0;
+        time_t lastProactiveAt = 0;
+        uint32 mapId = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+    };
+    static std::unordered_map<uint32, OwnerIdleTrack> s_ownerIdle;
+
+    time_t const now = sWorld.GetGameTime();
+    std::vector<BotControlRecord> const controlled = sAFLiveState->GetControlledBots();
+
+    // Pick lowest-guid eligible companion as designated party voice per owner.
+    std::unordered_map<uint32, Player*> voiceByOwner;
+    for (BotControlRecord const& rec : controlled)
+    {
+        if (!rec.enabled || !rec.autonomyEnabled || rec.masterGuid == 0)
+            continue;
+        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.botGuid));
+        Player* owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.masterGuid));
+        std::string denyReason;
+        if (!bot || !owner || !bot->IsInWorld() || !owner->IsInWorld() ||
+            !bot->IsAlive() || bot->IsInCombat() || owner->IsInCombat() ||
+            AzerothFriendBotController::IsBotClaimed(bot) ||
+            !AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason))
+            continue;
+        if (sAFDispatcher && sAFDispatcher->HasActivePlanStep(rec.botGuid))
+            continue;
+        if (AzerothFriendProfessions::HasActiveFishing(rec.botGuid) ||
+            AzerothFriendProfessions::HasActiveErrand(rec.botGuid) ||
+            AzerothFriendHunt::HasActiveHunt(rec.botGuid))
+            continue;
+
+        auto it = voiceByOwner.find(rec.masterGuid);
+        if (it == voiceByOwner.end() || rec.botGuid < it->second->GetObjectGuid().GetCounter())
+            voiceByOwner[rec.masterGuid] = bot;
+    }
+
+    for (auto const& kv : voiceByOwner)
+    {
+        uint32 const ownerGuid = kv.first;
+        Player* leaderBot = kv.second;
+        Player* owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, ownerGuid));
+        if (!owner || !owner->GetSession() || owner->GetSession()->IsHeadless() ||
+            !owner->GetSession()->HasNetworkTransport())
+            continue;
+
+        OwnerIdleTrack& track = s_ownerIdle[ownerGuid];
+        bool const moved = (track.mapId != owner->GetMapId()) ||
+            (std::hypot(owner->GetPositionX() - track.x, owner->GetPositionY() - track.y) > 3.0f);
+        if (track.idleSince == 0 || moved || owner->IsInCombat())
+        {
+            track.idleSince = now;
+            track.mapId = owner->GetMapId();
+            track.x = owner->GetPositionX();
+            track.y = owner->GetPositionY();
+            track.z = owner->GetPositionZ();
+            continue;
+        }
+
+        if ((now - track.idleSince) < static_cast<time_t>(idleSeconds))
+            continue;
+        if (track.lastProactiveAt != 0 && (now - track.lastProactiveAt) < static_cast<time_t>(cooldownSeconds))
+            continue;
+
+        std::string const quests = AzerothFriendWorldIndex::QuestsOnOffer(leaderBot, 120.0f);
+        std::string const zones = AzerothFriendWorldIndex::ZonesForLevel(leaderBot);
+        if (quests.empty() && zones.empty())
+        {
+            track.lastProactiveAt = now;
+            continue;
+        }
+
+        std::ostringstream msg;
+        msg << leaderBot->GetName() << " (Party Voice): ";
+        if (!quests.empty())
+            msg << "Nearby quests: " << quests << ". ";
+        if (!zones.empty())
+            msg << "Suggested zones for level " << leaderBot->GetLevel() << ": " << zones << ".";
+        ChatHandler(owner->GetSession()).PSendSysMessage("%s", msg.str().c_str());
+        track.lastProactiveAt = now;
+    }
 }
 
 void NativeProviderService::EvaluateFallbackPostures(uint32 diffMs)
@@ -1443,14 +1931,9 @@ void NativeProviderService::EvaluateFallbackPostures(uint32 diffMs)
     _postureFallbackTimerMs = 0;
 
     time_t const now = sWorld.GetGameTime();
-    bool const nativeOwned = sAzerothFriendConfig->nativeModeEnable && !sAzerothFriendConfig->sqlCompatibilityMode;
-    bool const bridgeTick = sAzerothFriendConfig->sqlCompatibilityMode ||
-        sAFLiveState->GetStatus().bridgeAuthorized;
     for (BotControlRecord const& rec : sAFLiveState->GetControlledBots())
     {
         if (!rec.enabled || !rec.masterGuid)
-            continue;
-        if (!nativeOwned && bridgeTick && rec.bridgeEnabled)
             continue;
         Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.botGuid));
         Player* owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.masterGuid));
@@ -1500,7 +1983,7 @@ std::string NativeProviderService::DescribeCompanion(Player* bot, Player* owner)
             return "Waiting for room in the planner queue.";
     }
 
-    std::lock_guard<std::mutex> botStatesLock(_botStatesMutex);
+    std::lock_guard<std::recursive_mutex> botStatesLock(_botStatesMutex);
     auto const state = _botStates.find(guid);
     if (state != _botStates.end() && state->second.lastControlRevision == control.controlRevision)
     {
@@ -1540,7 +2023,7 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
     std::unordered_set<uint32> eligibleGuids;
     std::unordered_set<uint32> enrolledGuids;
 
-    std::lock_guard<std::mutex> botStatesLock(_botStatesMutex);
+    std::lock_guard<std::recursive_mutex> botStatesLock(_botStatesMutex);
     for (BotControlRecord const& rec : controlled)
     {
         if (!rec.enabled || !rec.autonomyEnabled || !rec.masterGuid)
@@ -1586,136 +2069,132 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
             AzerothFriendHunt::HasActiveHunt(rec.botGuid))
             continue;
 
-        if (now < state.nextAllowedPlanAt)
+        if (!state.hasPendingOwnerCommand && now < state.nextAllowedPlanAt)
             continue;
-        if (bot->IsInCombat())
+        if (bot->IsInCombat() && !state.hasPendingOwnerCommand)
             continue;
 
         {
             std::lock_guard<std::mutex> lock(_mutex);
             if (_inFlightBots.find(rec.botGuid) != _inFlightBots.end() || _requests.size() >= kMaxNativeQueue)
                 continue;
-
-            AzerothFriendNavHops::RefreshForBot(bot, owner, rec.controlRevision);
-            uint32 const instanceId = bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0;
-
-            NativeBotSnapshot snap;
-            snap.botGuid = rec.botGuid;
-            snap.botName = rec.botName;
-            snap.masterGuid = rec.masterGuid;
-            snap.controlRevision = rec.controlRevision;
-            snap.mapId = bot->GetMapId();
-            snap.instanceId = instanceId;
-            snap.zoneId = bot->GetZoneId();
-            snap.x = bot->GetPositionX();
-            snap.y = bot->GetPositionY();
-            snap.z = bot->GetPositionZ();
-            snap.healthPct = static_cast<uint8>(bot->GetHealthPercent());
-            snap.powerPct = static_cast<uint8>(bot->GetPowerPercent(bot->GetPowerType()));
-            snap.inCombat = bot->IsInCombat();
-            snap.isAlive = bot->IsAlive();
-            snap.autonomyEnabled = rec.autonomyEnabled;
-            snap.generation = gen;
-            snap.masterDist = bot->GetDistance(owner);
-            snap.masterInCombat = owner->IsInCombat();
-            Unit* const masterSelected = owner->GetSelectedUnit();
-            if (IsValidHostileUnit(bot, masterSelected))
-            {
-                snap.masterHasHostileTarget = true;
-                if (masterSelected->GetObjectGuid().GetHigh() == HIGHGUID_UNIT)
-                    snap.masterTargetGuid = masterSelected->GetObjectGuid().GetCounter();
-            }
-            snap.actionMode = rec.actionMode.empty() ? "travel" : rec.actionMode;
-            PostureDecision const postureState = sAFPostureSelector->GetCurrentDisplayState(rec.botGuid, snap.actionMode);
-            snap.effectiveMode = postureState.effectiveMode;
-            snap.modeReason = postureState.modeReason;
-            snap.personality = rec.personality;
-            snap.memorySummary = sAFLiveState->GetMemorySummary(rec.botGuid);
-            snap.recentOutcomes = state.recentOutcomes;
-            snap.correlatedOutcomes = state.correlatedOutcomes;
-            snap.recentChat = state.recentChat;
-            snap.hostileNpcs = CollectBoundedHostileNpcs(bot, owner);
-            {
-                std::list<Creature*> nearby;
-                MaNGOS::AnyUnitInObjectRangeCheck check(bot, 60.0f);
-                MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
-                Cell::VisitGridObjects(bot, searcher, 60.0f);
-                for (Creature* c : nearby)
-                {
-                    if (!c || !c->IsAlive() || bot->IsHostileTo(c))
-                        continue;
-                    std::string role;
-                    if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_VENDOR)) role = "vendor";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_REPAIR)) role = "repair";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER)) role = "questgiver";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER)) role = "trainer";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_INNKEEPER)) role = "innkeeper";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_FLIGHTMASTER)) role = "flightmaster";
-                    else if (c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_AUCTIONEER)) role = "auctioneer";
-                    if (role.empty())
-                        continue;
-                    snap.nearbyFriendlyNpcs.push_back({
-                        c->GetObjectGuid().GetCounter(),
-                        c->GetName(),
-                        std::move(role),
-                        bot->GetDistance(c)
-                    });
-                    if (snap.nearbyFriendlyNpcs.size() >= 8)
-                        break;
-                }
-            }
-            snap.navJson = AzerothFriendNavHops::BuildPlannerNavJson(
-                rec.botGuid, rec.controlRevision, bot->GetMapId(), instanceId);
-            snap.activeQuestsJson = AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, 6);
-
-            {
-                uint32 freeSlots = 0;
-                uint32 grayItems = 0;
-                auto countItem = [&](Item* item)
-                {
-                    if (!item)
-                    {
-                        ++freeSlots;
-                        return;
-                    }
-                    ItemPrototype const* proto = item->GetProto();
-                    if (proto && proto->Quality == ITEM_QUALITY_POOR && proto->SellPrice > 0)
-                        ++grayItems;
-                };
-                for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-                    countItem(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
-                for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
-                {
-                    Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                    if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
-                    {
-                        for (uint32 s = 0; s < bag->GetBagSize(); ++s)
-                            countItem(bag->GetItemByPos(static_cast<uint8>(s)));
-                    }
-                }
-                uint8 lowestDur = 100;
-                for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-                {
-                    Item* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-                    if (!eq)
-                        continue;
-                    uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
-                    if (maxDur == 0)
-                        continue;
-                    uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
-                    uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
-                    lowestDur = std::min(lowestDur, pct);
-                }
-                snap.freeBagSlots = static_cast<uint16>(std::min<uint32>(freeSlots, 0xFFFFu));
-                snap.grayItemCount = static_cast<uint16>(std::min<uint32>(grayItems, 0xFFFFu));
-                snap.lowestDurabilityPct = lowestDur;
-            }
-
-            _inFlightBots[rec.botGuid] = gen;
-            _requests.push_back(NativePlanRequest{cfg, std::move(snap)});
-            ++_diagnostics.requestsScheduled;
         }
-        _cv.notify_one();
+
+        AzerothFriendNavHops::RefreshForBot(bot, owner, rec.controlRevision);
+        uint32 const instanceId = bot->GetMap() ? bot->GetMap()->GetInstanceId() : 0;
+
+        NativeBotSnapshot snap;
+        snap.botGuid = rec.botGuid;
+        snap.botName = rec.botName;
+        snap.masterGuid = rec.masterGuid;
+        snap.controlRevision = rec.controlRevision;
+        snap.mapId = bot->GetMapId();
+        snap.instanceId = instanceId;
+        snap.zoneId = bot->GetZoneId();
+        snap.x = bot->GetPositionX();
+        snap.y = bot->GetPositionY();
+        snap.z = bot->GetPositionZ();
+        snap.healthPct = static_cast<uint8>(bot->GetHealthPercent());
+        snap.powerPct = static_cast<uint8>(bot->GetPowerPercent(bot->GetPowerType()));
+        snap.inCombat = bot->IsInCombat();
+        snap.isAlive = bot->IsAlive();
+        snap.autonomyEnabled = rec.autonomyEnabled;
+        snap.hasPendingOwnerCommand = state.hasPendingOwnerCommand;
+        snap.ownerCommandSeq = state.ownerCommandSeq;
+        snap.generation = gen;
+        snap.masterDist = bot->GetDistance(owner);
+        snap.masterInCombat = owner->IsInCombat();
+        Unit* const masterSelected = owner->GetSelectedUnit();
+        if (IsValidHostileUnit(bot, masterSelected))
+        {
+            snap.masterHasHostileTarget = true;
+            if (masterSelected->GetObjectGuid().GetHigh() == HIGHGUID_UNIT)
+                snap.masterTargetGuid = masterSelected->GetObjectGuid().GetCounter();
+        }
+        snap.actionMode = rec.actionMode.empty() ? "travel" : rec.actionMode;
+        PostureDecision const postureState = sAFPostureSelector->GetCurrentDisplayState(rec.botGuid, snap.actionMode);
+        snap.effectiveMode = postureState.effectiveMode;
+        snap.modeReason = postureState.modeReason;
+        auto const& profile = sAzerothFriendConfig->GetThinkingProfile();
+        snap.personality = rec.personality;
+        snap.memorySummary = sAFLiveState->GetMemorySummary(rec.botGuid);
+        snap.recentThoughts = state.recentThoughts;
+        snap.recentOutcomes = state.recentOutcomes;
+        snap.correlatedOutcomes = state.correlatedOutcomes;
+        snap.recentChat = state.recentChat;
+        CollectBoundedNearbyNpcs(bot, owner, profile.maxVisibleEntities, snap.hostileNpcs, snap.nearbyFriendlyNpcs);
+        snap.navJson = AzerothFriendNavHops::BuildPlannerNavJson(
+            rec.botGuid, rec.controlRevision, bot->GetMapId(), instanceId);
+        snap.activeQuestsJson = AzerothFriendBotController::BuildBoundedActiveQuestsJson(bot, profile.maxQuests);
+        if (snap.inCombat || snap.masterInCombat || snap.masterHasHostileTarget || snap.effectiveMode == "combat")
+            snap.scenario = "combat";
+        else if (bot->GetMap() && bot->GetMap()->Instanceable())
+            snap.scenario = "dungeon";
+        else if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || !snap.nearbyFriendlyNpcs.empty())
+            snap.scenario = "town";
+        else if (snap.masterDist > 15.0f || snap.effectiveMode == "travel")
+            snap.scenario = "travel";
+        else if (!snap.activeQuestsJson.empty() && snap.activeQuestsJson != "[]")
+            snap.scenario = "questing";
+        else
+            snap.scenario = "idle";
+
+        {
+            uint32 freeSlots = 0;
+            uint32 grayItems = 0;
+            auto countItem = [&](Item* item)
+            {
+                if (!item)
+                {
+                    ++freeSlots;
+                    return;
+                }
+                ItemPrototype const* proto = item->GetProto();
+                if (proto && proto->Quality == ITEM_QUALITY_POOR && proto->SellPrice > 0)
+                    ++grayItems;
+            };
+            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+                countItem(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+            for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            {
+                Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                {
+                    for (uint32 s = 0; s < bag->GetBagSize(); ++s)
+                        countItem(bag->GetItemByPos(static_cast<uint8>(s)));
+                }
+            }
+            uint8 lowestDur = 100;
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            {
+                Item* eq = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+                if (!eq)
+                    continue;
+                uint32 const maxDur = eq->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+                if (maxDur == 0)
+                    continue;
+                uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
+                uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
+                lowestDur = std::min(lowestDur, pct);
+            }
+            snap.freeBagSlots = static_cast<uint16>(std::min<uint32>(freeSlots, 0xFFFFu));
+            snap.grayItemCount = static_cast<uint16>(std::min<uint32>(grayItems, 0xFFFFu));
+            snap.lowestDurabilityPct = lowestDur;
+        }
+
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (_inFlightBots.find(rec.botGuid) == _inFlightBots.end() && _requests.size() < kMaxNativeQueue)
+            {
+                _inFlightBots[rec.botGuid] = gen;
+                _requests.push_back(NativePlanRequest{cfg, std::move(snap)});
+                ++_diagnostics.requestsScheduled;
+                queued = true;
+            }
+        }
+        if (queued)
+            _cv.notify_one();
     }
 
     _diagnostics.eligibleBots = static_cast<uint32>(eligibleGuids.size());
@@ -1746,11 +2225,13 @@ void NativeProviderService::DrainResponses()
 
     time_t const now = sWorld.GetGameTime();
     uint64 const currentGen = _generation.load();
-    uint32 const intervalSec = std::max<uint32>(5, sAzerothFriendConfig->nativeModePlanIntervalSeconds);
+    uint32 const intervalSec = std::max<uint32>(4, sAzerothFriendConfig->GetThinkingProfile().planIntervalSeconds);
 
-    std::lock_guard<std::mutex> botStatesLock(_botStatesMutex);
+    std::lock_guard<std::recursive_mutex> botStatesLock(_botStatesMutex);
     for (NativePlanResponse const& resp : ready)
     {
+        try
+        {
         if (resp.generation != currentGen)
             continue;
 
@@ -1782,48 +2263,123 @@ void NativeProviderService::DrainResponses()
         if (!AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason))
             continue;
 
-        auto publishThought = [&](bool accepted, std::string const& planId = {})
+        if (state.hasPendingOwnerCommand && resp.ownerCommandSeq != state.ownerCommandSeq)
         {
-            if (!accepted && resp.tokenUsage.empty())
-                return;
-            std::string cleanThought = resp.thought.substr(0, 220);
-            std::replace(cleanThought.begin(), cleanThought.end(), '|', ' ');
-            std::replace(cleanThought.begin(), cleanThought.end(), '\n', ' ');
-            std::replace(cleanThought.begin(), cleanThought.end(), '\r', ' ');
+            state.nextAllowedPlanAt = 0;
+            continue;
+        }
+        bool const hasOwnerCommand = resp.hasPendingOwnerCommand || state.hasPendingOwnerCommand ||
+            HasRecentOwnerCommand(state.recentChat, std::time(nullptr));
+        state.hasPendingOwnerCommand = false;
+
+        auto sanitizeTelemetryField = [](std::string text, size_t maxLen) -> std::string
+        {
+            if (text.size() > maxLen)
+                text.resize(maxLen);
+            std::replace(text.begin(), text.end(), '|', ' ');
+            std::replace(text.begin(), text.end(), '\n', ' ');
+            std::replace(text.begin(), text.end(), '\r', ' ');
+            return Trim(text);
+        };
+
+        auto publishThought = [&](bool accepted, std::string const& planId = {}, std::string const& skipReason = {})
+        {
+            std::string cleanThought = sanitizeTelemetryField(resp.thought, 220);
+            std::string const cleanReason = sanitizeTelemetryField(skipReason, 120);
+            if (cleanThought.empty())
+                cleanThought = !cleanReason.empty() ? cleanReason : "Evaluating next step.";
+
             std::string mindsetUpper = resp.posture.empty()
                 ? (bot->IsInCombat() ? "COMBAT" : "FOLLOWING")
                 : resp.posture;
             for (char& ch : mindsetUpper)
                 ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+            std::string actionsSummary = "none";
+            if (!resp.steps.empty())
+            {
+                std::ostringstream actStream;
+                char const* separator = "";
+                for (auto const& step : resp.steps)
+                {
+                    actStream << separator << step.actionType;
+                    separator = ", ";
+                }
+                actionsSummary = sanitizeTelemetryField(actStream.str(), 140);
+            }
+            else if (accepted && !resp.posture.empty())
+            {
+                actionsSummary = "posture:" + sanitizeTelemetryField(resp.posture, 32);
+            }
+
+            long long const nextCadenceSec = std::max<long long>(
+                1,
+                state.nextAllowedPlanAt > now
+                    ? static_cast<long long>(state.nextAllowedPlanAt - now)
+                    : static_cast<long long>(intervalSec));
+
+            std::string nextPromptSummary;
+            if (!accepted && !cleanReason.empty())
+            {
+                nextPromptSummary = "Replan in " + std::to_string(nextCadenceSec) + "s (" + cleanReason + ")";
+            }
+            else if (resp.steps.size() >= 2)
+            {
+                nextPromptSummary = "Next after " + resp.steps.front().actionType + " -> " +
+                    resp.steps[1].actionType + " (cadence " + std::to_string(nextCadenceSec) + "s)";
+            }
+            else if (!resp.steps.empty())
+            {
+                nextPromptSummary = "Next in " + std::to_string(nextCadenceSec) + "s after " + resp.steps.front().actionType;
+            }
+            else
+            {
+                nextPromptSummary = "Next prompt in " + std::to_string(nextCadenceSec) + "s (" + mindsetUpper + ")";
+            }
+            nextPromptSummary = sanitizeTelemetryField(nextPromptSummary, 160);
+
+            std::string suggestedSummary;
+            if (accepted && resp.steps.size() >= 2)
+                suggestedSummary = "Now: " + resp.steps.front().actionType + " -> Next: " + resp.steps[1].actionType;
+            else if (accepted && !resp.steps.empty())
+                suggestedSummary = "Executing: " + resp.steps.front().actionType;
+            else if (accepted && !resp.posture.empty())
+                suggestedSummary = "Posture -> " + sanitizeTelemetryField(resp.posture, 32);
+            else if (!cleanReason.empty())
+                suggestedSummary = cleanReason;
+            else
+                suggestedSummary = "Standing by (" + mindsetUpper + ")";
+            suggestedSummary = sanitizeTelemetryField(suggestedSummary, 140);
+
             std::ostringstream thoughtPayload;
             thoughtPayload << "Bot: " << bot->GetName()
                            << "|Mindset: " << mindsetUpper
                            << "|Model: " << sAzerothFriendConfig->nativeModeModel
-                           << "|Source: LLM";
-            if (accepted || !cleanThought.empty())
-                thoughtPayload << "|Thought: " << (cleanThought.empty() ? "Evaluating next step." : cleanThought);
-            thoughtPayload << "|Tokens: " << (resp.tokenUsage.empty() ? "Unavailable" : resp.tokenUsage);
+                           << "|Source: LLM"
+                           << "|Thought: " << cleanThought
+                           << "|Tokens: " << (resp.tokenUsage.empty() ? "Unavailable" : resp.tokenUsage)
+                           << "|Actions: " << actionsSummary
+                           << "|Next_Prompt: " << nextPromptSummary
+                           << "|Suggested: " << suggestedSummary;
             if (!planId.empty())
             {
                 thoughtPayload << "|Plan_Id: " << planId
                                << "|Control_Revision: " << liveControl.controlRevision
-                               << "|Steps: " << resp.steps.size()
-                               << "|Actions: ";
-                char const* separator = "";
-                for (auto const& step : resp.steps)
-                {
-                    thoughtPayload << separator << step.actionType;
-                    separator = ", ";
-                }
+                               << "|Steps: " << resp.steps.size();
             }
             if (accepted && !cleanThought.empty())
+            {
                 sAFLiveState->AppendMemoryEntry(resp.botGuid, "thought", bot->GetName(), cleanThought);
+                state.recentThoughts.push_back(cleanThought);
+                if (state.recentThoughts.size() > 3)
+                    state.recentThoughts.erase(state.recentThoughts.begin());
+            }
             AzerothFriendShared::SendTelemetry(bot, "FRIEND_THOUGHT", thoughtPayload.str(), owner);
         };
         auto reportSkipped = [&](char const* reason)
         {
             state.lastSkipReason = reason;
-            publishThought(false);
+            publishThought(false, {}, reason ? std::string(reason) : std::string());
             AzerothFriendShared::SendTelemetry(bot, "FRIEND_ERROR",
                 fmt::format("Bot: {}|Error: {}", bot->GetName(), reason), owner);
         };
@@ -1852,7 +2408,7 @@ void NativeProviderService::DrainResponses()
             reportSkipped(summary.c_str());
             continue;
         }
-        if (bot->IsInCombat() || state.planInProgress || sAFDispatcher->HasActivePlanStep(resp.botGuid) ||
+        if ((bot->IsInCombat() && !hasOwnerCommand) || state.planInProgress || sAFDispatcher->HasActivePlanStep(resp.botGuid) ||
             AzerothFriendProfessions::HasActiveFishing(resp.botGuid) ||
             AzerothFriendProfessions::HasActiveErrand(resp.botGuid) ||
             AzerothFriendHunt::HasActiveHunt(resp.botGuid))
@@ -1861,7 +2417,7 @@ void NativeProviderService::DrainResponses()
             reportSkipped("Native plan skipped because the bot became busy.");
             continue;
         }
-        bool allStepsValid = resp.steps.size() <= std::min(sAzerothFriendConfig->nativeModeMaxPlanSteps,
+        bool allStepsValid = resp.steps.size() <= std::min(sAzerothFriendConfig->GetThinkingProfile().maxPlanSteps,
                                                            sAzerothFriendConfig->multiActionPlanMaxSteps);
         char const* rejectReason = "Native plan rejected by the action allowlist.";
         PostureDecision const currentPosture = sAFPostureSelector->GetCurrentDisplayState(resp.botGuid, liveControl.actionMode);
@@ -1870,6 +2426,7 @@ void NativeProviderService::DrainResponses()
         bool const autoRecovering = PostureSelector::IsAutomaticMode(liveControl.actionMode) &&
             (currentPosture.modeReason == "low_resources_recover" || currentPosture.modeReason == "recovery_hysteresis");
         bool const ownerIdleLocked = (Lower(Trim(liveControl.actionMode)) == "idle") &&
+            !hasOwnerCommand &&
             !bot->IsInCombat() && !owner->IsInCombat() && !IsValidHostileUnit(bot, owner->GetSelectedUnit());
         for (NativePlannedStep const& step : resp.steps)
         {
@@ -1939,6 +2496,35 @@ void NativeProviderService::DrainResponses()
                 bool const masterTarget = attackParams.count("master_target") > 0 &&
                     attackParams["master_target"].is_boolean() &&
                     attackParams["master_target"].get<bool>();
+                std::string targetName;
+                if (attackParams.count("target") > 0)
+                {
+                    if (!attackParams["target"].is_string())
+                    {
+                        allStepsValid = false;
+                        rejectReason = "Native plan attack target parameter was invalid.";
+                        break;
+                    }
+                    targetName = Trim(attackParams["target"].get<std::string>());
+                }
+                if (attackParams.count("name") > 0)
+                {
+                    if (!attackParams["name"].is_string())
+                    {
+                        allStepsValid = false;
+                        rejectReason = "Native plan attack name parameter was invalid.";
+                        break;
+                    }
+                    std::string const nameVal = Trim(attackParams["name"].get<std::string>());
+                    if (targetName.empty())
+                        targetName = nameVal;
+                }
+                if (!targetName.empty() && !HasSafeStringParam(targetName, 64))
+                {
+                    allStepsValid = false;
+                    rejectReason = "Native plan attack target name was invalid.";
+                    break;
+                }
                 if (targetGuid != 0)
                 {
                     uint32 const creatureEntry = attackParams.value("creature_entry", 0u);
@@ -1961,7 +2547,7 @@ void NativeProviderService::DrainResponses()
                         break;
                     }
                 }
-                else
+                else if (targetName.empty())
                 {
                     allStepsValid = false;
                     rejectReason = "Native plan attack step missing valid target.";
@@ -2036,8 +2622,14 @@ void NativeProviderService::DrainResponses()
             }
         }
         planBudget = std::max<uint64>(60, planBudget);
-        std::string escapedThought = resp.thought.substr(0, 250);
+        std::string escapedThought = SanitizeUtf8(resp.thought.substr(0, 250));
         CharacterDatabase.escape_string(escapedThought);
+
+        CharacterDatabase.PExecute(
+            "UPDATE azeroth_friend_actions SET status = 'interrupted', "
+            "failure_reason = 'Superseded by new native plan', completed_at = NOW() "
+            "WHERE bot_guid = %u AND status = 'pending' AND plan_id LIKE 'native-%%'",
+            resp.botGuid);
 
         std::string sql =
             "INSERT INTO azeroth_friend_actions "
@@ -2050,8 +2642,8 @@ void NativeProviderService::DrainResponses()
                 boundParams = Json::object();
             boundParams["_plan_owner_guid"] = liveControl.masterGuid;
 
-            std::string escapedAction = resp.steps[idx].actionType;
-            std::string escapedParams = boundParams.dump();
+            std::string escapedAction = SanitizeUtf8(resp.steps[idx].actionType);
+            std::string escapedParams = SanitizeUtf8(boundParams.dump());
             CharacterDatabase.escape_string(escapedAction);
             CharacterDatabase.escape_string(escapedParams);
 
@@ -2075,6 +2667,17 @@ void NativeProviderService::DrainResponses()
         state.planInProgress = true;
         state.planInProgressUntil = now + static_cast<time_t>(planBudget);
         state.activePlanId = planId;
+        }
+        catch (std::exception const& ex)
+        {
+            AzerothFriendShared::RecordDiagnostic("error", "native_plan", resp.botGuid,
+                std::string("Native response drain exception: ") + ex.what());
+        }
+        catch (...)
+        {
+            AzerothFriendShared::RecordDiagnostic("error", "native_plan", resp.botGuid,
+                "Unknown native response drain exception.");
+        }
     }
 }
 
@@ -2092,7 +2695,31 @@ void NativeProviderService::WorkerLoop()
             _requests.pop_front();
         }
 
-        NativePlanResponse resp = ExecuteRequest(req.config, req.snapshot);
+        NativePlanResponse resp;
+        try
+        {
+            resp = ExecuteRequest(req.config, req.snapshot);
+        }
+        catch (std::exception const& ex)
+        {
+            resp.botGuid = req.snapshot.botGuid;
+            resp.controlRevision = req.snapshot.controlRevision;
+            resp.mapId = req.snapshot.mapId;
+            resp.generation = req.snapshot.generation;
+            resp.hasPendingOwnerCommand = req.snapshot.hasPendingOwnerCommand;
+            resp.ownerCommandSeq = req.snapshot.ownerCommandSeq;
+            resp.error = std::string("Native worker exception: ") + ex.what();
+        }
+        catch (...)
+        {
+            resp.botGuid = req.snapshot.botGuid;
+            resp.controlRevision = req.snapshot.controlRevision;
+            resp.mapId = req.snapshot.mapId;
+            resp.generation = req.snapshot.generation;
+            resp.hasPendingOwnerCommand = req.snapshot.hasPendingOwnerCommand;
+            resp.ownerCommandSeq = req.snapshot.ownerCommandSeq;
+            resp.error = "Unknown native worker exception.";
+        }
         resp.masterGuid = req.snapshot.masterGuid;
         resp.instanceId = req.snapshot.instanceId;
         {
@@ -2112,6 +2739,8 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     resp.controlRevision = snap.controlRevision;
     resp.mapId = snap.mapId;
     resp.generation = snap.generation;
+    resp.hasPendingOwnerCommand = snap.hasPendingOwnerCommand;
+    resp.ownerCommandSeq = snap.ownerCommandSeq;
 
     ParsedUrl parsed;
     if (!ParseProviderUrl(cfg.providerUrl, parsed))
@@ -2145,10 +2774,14 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         resp.error = "Native provider model is missing (configure AzerothFriend.LLM.Model or AzerothVoices.Model).";
         return resp;
     }
-    std::string const systemPrompt = BuildDynamicSystemPrompt(cfg.maxPlanSteps);
+    try
+    {
+    std::string const systemPrompt = SanitizeUtf8(BuildDynamicSystemPrompt(cfg.maxPlanSteps, cfg.thinkingBracket));
 
     Json userState = {
-        {"bot", snap.botName},
+        {"bot", SanitizeUtf8(snap.botName)},
+        {"thinking_bracket", SanitizeUtf8(cfg.thinkingBracket)},
+        {"scenario", SanitizeUtf8(snap.scenario)},
         {"map_id", snap.mapId},
         {"zone_id", snap.zoneId},
         {"pos", {{"x", snap.x}, {"y", snap.y}, {"z", snap.z}}},
@@ -2158,15 +2791,19 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         {"master_dist", snap.masterDist},
         {"master_in_combat", snap.masterInCombat},
         {"master_has_hostile_target", snap.masterHasHostileTarget},
-        {"action_mode", snap.actionMode},
-        {"effective_mode", snap.effectiveMode},
-        {"mode_reason", snap.modeReason},
-        {"memory_summary", snap.memorySummary},
+        {"action_mode", SanitizeUtf8(snap.actionMode)},
+        {"effective_mode", SanitizeUtf8(snap.effectiveMode)},
+        {"mode_reason", SanitizeUtf8(snap.modeReason)},
+        {"memory_summary", SanitizeUtf8(snap.memorySummary)},
         {"free_bag_slots", snap.freeBagSlots},
         {"gray_item_count", snap.grayItemCount},
         {"lowest_durability_pct", snap.lowestDurabilityPct},
-        {"recent_outcomes", snap.recentOutcomes}
+        {"recent_outcomes", Json::array()}
     };
+    for (std::string const& o : snap.recentOutcomes)
+        userState["recent_outcomes"].push_back(SanitizeUtf8(o));
+    if (!snap.recentThoughts.empty())
+        userState["recent_thoughts"] = snap.recentThoughts;
     if (snap.masterTargetGuid != 0)
         userState["master_target_guid"] = snap.masterTargetGuid;
     if (!snap.recentChat.empty())
@@ -2205,6 +2842,18 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
                 topicWeights["travel"] += 1;
         }
         userState["recent_chat"] = std::move(chatArr);
+        for (auto it = snap.recentChat.rbegin(); it != snap.recentChat.rend(); ++it)
+        {
+            if (it->isCommand)
+            {
+                userState["owner_command"] = {
+                    {"channel", it->channel},
+                    {"speaker", it->speaker},
+                    {"text", it->text}
+                };
+                break;
+            }
+        }
         userState["sentiment"] = {
             {"label", sentimentScore > 0 ? "positive" : (sentimentScore < 0 ? "negative" : "neutral")},
             {"score", sentimentScore}
@@ -2219,8 +2868,8 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         {
             friendlyArr.push_back({
                 {"guid", npc.guid},
-                {"name", npc.name},
-                {"role", npc.role},
+                {"name", SanitizeUtf8(npc.name)},
+                {"role", SanitizeUtf8(npc.role)},
                 {"dist", npc.dist}
             });
         }
@@ -2282,17 +2931,23 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     }
 
     bool const modernModel = UsesModernCompletionLimit(model);
-    uint32 const tokenLimit = modernModel ? 1024u : 512u;
+    uint32 const baseTokens = cfg.maxTokens > 0 ? cfg.maxTokens : 512u;
+    uint32 const tokenLimit = modernModel
+        ? std::min<uint32>(4096u, std::max<uint32>(1024u, baseTokens * 2u))
+        : baseTokens;
 
+    std::string const userStateJson = userState.dump();
     Json payload;
     if (IsResponsesEndpointPath(parsed.path))
     {
         payload = {
             {"model", model},
             {"instructions", systemPrompt},
-            {"input", userState.dump()},
+            {"input", userStateJson},
             {"max_output_tokens", tokenLimit}
         };
+        if (modernModel && !cfg.reasoningEffort.empty())
+            payload["reasoning"] = {{"effort", cfg.reasoningEffort}};
     }
     else
     {
@@ -2301,12 +2956,14 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             {"response_format", {{"type", "json_object"}}},
             {"messages", Json::array({
                 {{"role", "system"}, {"content", systemPrompt}},
-                {{"role", "user"}, {"content", userState.dump()}}
+                {{"role", "user"}, {"content", userStateJson}}
             })}
         };
         if (modernModel)
         {
             payload["max_completion_tokens"] = tokenLimit;
+            if (!cfg.reasoningEffort.empty())
+                payload["reasoning_effort"] = cfg.reasoningEffort;
         }
         else
         {
@@ -2315,13 +2972,12 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         }
     }
 
-    try
-    {
         httplib::Client client(parsed.base);
         ScopedClient scoped(&client);
         client.set_connection_timeout(static_cast<time_t>(cfg.connectTimeoutSeconds), 0);
         client.set_read_timeout(static_cast<time_t>(cfg.requestTimeoutSeconds), 0);
         client.set_write_timeout(static_cast<time_t>(cfg.requestTimeoutSeconds), 0);
+        client.set_keep_alive(true);
         if (parsed.isHttps)
         {
             if (!cfg.caCertFile.empty())
@@ -2346,7 +3002,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         req.method = "POST";
         req.path = parsed.path;
         req.headers = std::move(headers);
-        req.body = payload.dump();
+        req.body = SanitizeUtf8(payload.dump());
         req.response_handler = [&](httplib::Response const& res) -> bool {
             if (res.has_header("Content-Length") &&
                 res.get_header_value_u64("Content-Length") > cfg.maxResponseBytes)
@@ -2394,7 +3050,23 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             }
             else
             {
+                std::string snippet = Trim(responseBody);
+                for (char& ch : snippet)
+                {
+                    if (ch == '\r' || ch == '\n')
+                        ch = ' ';
+                }
+                if (snippet.size() > 240)
+                    snippet.resize(240);
                 resp.error = "Provider returned HTTP " + std::to_string(res->status);
+                if (!snippet.empty())
+                    resp.error += ": " + snippet;
+                AzerothFriendShared::RecordDiagnostic(
+                    "ERROR", "native_plan", snap.botGuid,
+                    "Native HTTP " + std::to_string(res->status) + " path=" + req.path +
+                    " body_bytes=" + std::to_string(req.body.size()) +
+                    " head=" + req.body.substr(0, 240) +
+                    " tail=" + (req.body.size() > 240 ? req.body.substr(req.body.size() - 240) : std::string()));
             }
             resp.error = RedactSecret(resp.error, apiKey);
             return resp;
@@ -2507,7 +3179,8 @@ void AzerothFriendEventScript::OnCreatureKill(Player* killer, Creature* killed)
     if (!killer || !killed || !sAzerothFriendConfig->enable || !sAzerothFriendConfig->nativeModeEnable)
         return;
 
-    if (sAFLiveState && sAFLiveState->IsBotBridgeEnabled(killer->GetGUIDLow()))
+    AzerothFriend::BotControlRecord rec;
+    if (sAFLiveState && sAFLiveState->GetBotControl(killer->GetGUIDLow(), rec) && rec.enabled)
     {
         sAFNativeProvider->NotifyChatHeard(
             killer->GetGUIDLow(), "event", killer->GetName(),
@@ -2520,7 +3193,8 @@ void AzerothFriendEventScript::OnLevelChanged(Player* player, uint8 oldLevel)
     if (!player || !sAzerothFriendConfig->enable || !sAzerothFriendConfig->nativeModeEnable)
         return;
 
-    if (sAFLiveState && sAFLiveState->IsBotBridgeEnabled(player->GetGUIDLow()))
+    AzerothFriend::BotControlRecord rec;
+    if (sAFLiveState && sAFLiveState->GetBotControl(player->GetGUIDLow(), rec) && rec.enabled)
     {
         sAFNativeProvider->NotifyChatHeard(
             player->GetGUIDLow(), "event", player->GetName(),

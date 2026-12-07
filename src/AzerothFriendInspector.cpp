@@ -3,12 +3,20 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendNativeProvider.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendUtilities.h"
 #include "Objects/Bag.h"
 #include "Objects/Item.h"
 #include "Objects/ItemPrototype.h"
 #include "Objects/Player.h"
+#if HAVE_TORTOISEBOTS
+#include "runtime/PlayerbotAIStorage.h"
+#include "ai/playerbot/PlayerbotAI.h"
+#include "ai/playerbot/strategy/generic/ClassChoicePolicy.h"
+#include "ai/playerbot/strategy/paladin/PaladinBlessingOrderPolicy.h"
+#include "ai/playerbot/strategy/shaman/ShamanTotemCommandPolicy.h"
+#endif
 #include <algorithm>
 #include <sstream>
 
@@ -53,6 +61,21 @@ namespace
         }
     }
 
+    std::string ItemBindLabel(Item const* item, ItemPrototype const* proto)
+    {
+        if (item && item->IsSoulBound())
+            return "soulbound";
+        if (!proto)
+            return "none";
+        switch (proto->Bonding)
+        {
+            case BIND_WHEN_PICKED_UP:  return "bop";
+            case BIND_WHEN_EQUIPPED:   return "boe";
+            case BIND_WHEN_USE:        return "bou";
+            default:                   return "none";
+        }
+    }
+
     struct GearSlotEntry
     {
         uint8 slot = 0;
@@ -63,6 +86,7 @@ namespace
         uint32 itemLevel = 0;
         uint32 durability = 0;
         uint32 maxDurability = 0;
+        std::string bind = "none";
     };
 
     struct GearSnapshot
@@ -99,6 +123,11 @@ namespace
                     row.name = SanitizeField(proto->Name1, 64);
                     row.quality = proto->Quality;
                     row.itemLevel = proto->ItemLevel;
+                    row.bind = ItemBindLabel(item, proto);
+                }
+                else
+                {
+                    row.bind = ItemBindLabel(item, nullptr);
                 }
                 if (row.name.empty())
                     row.name = "Item #" + std::to_string(row.entry);
@@ -140,7 +169,43 @@ namespace
         uint32 quality = 0;
         uint32 count = 0;
         uint32 itemLevel = 0;
+        uint32 itemClass = 0;
+        uint32 itemSubClass = 0;
+        uint32 invType = 0;
+        std::string bind = "none";
+        bool disenchant = false;
+        bool usable = false;
+        bool equipable = false;
+        uint32 sellPrice = 0;
     };
+
+    void PopulateBagSlotItem(Player const* bot, Item* item, BagSlotEntry& slotEntry)
+    {
+        if (!item)
+            return;
+        slotEntry.entry = item->GetEntry();
+        slotEntry.count = std::max<uint32>(1, item->GetCount());
+        ItemPrototype const* proto = item->GetProto();
+        slotEntry.bind = ItemBindLabel(item, proto);
+        if (proto)
+        {
+            slotEntry.name = SanitizeField(proto->Name1, 64);
+            slotEntry.quality = proto->Quality;
+            slotEntry.itemLevel = proto->ItemLevel;
+            slotEntry.itemClass = proto->Class;
+            slotEntry.itemSubClass = proto->SubClass;
+            slotEntry.invType = proto->InventoryType;
+            slotEntry.disenchant = (proto->DisenchantID != 0);
+            slotEntry.sellPrice = proto->SellPrice;
+            if (bot)
+            {
+                slotEntry.usable = (bot->CanUseItem(item) == EQUIP_ERR_OK);
+                slotEntry.equipable = (proto->InventoryType != INVTYPE_NON_EQUIP && proto->InventoryType != INVTYPE_BAG);
+            }
+        }
+        if (slotEntry.name.empty())
+            slotEntry.name = "Item #" + std::to_string(slotEntry.entry);
+    }
 
     struct BagInventorySnapshot
     {
@@ -172,22 +237,9 @@ namespace
 
                 Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i);
                 if (item)
-                {
-                    slotEntry.entry = item->GetEntry();
-                    slotEntry.count = std::max<uint32>(1, item->GetCount());
-                    if (ItemPrototype const* proto = item->GetProto())
-                    {
-                        slotEntry.name = SanitizeField(proto->Name1, 64);
-                        slotEntry.quality = proto->Quality;
-                        slotEntry.itemLevel = proto->ItemLevel;
-                    }
-                    if (slotEntry.name.empty())
-                        slotEntry.name = "Item #" + std::to_string(slotEntry.entry);
-                }
+                    PopulateBagSlotItem(bot, item, slotEntry);
                 else
-                {
                     ++bp.freeSlots;
-                }
                 snap.slots.push_back(std::move(slotEntry));
             }
             snap.totalSlots += bp.totalSlots;
@@ -232,18 +284,7 @@ namespace
 
                 Item* item = bag->GetItemByPos(static_cast<uint8>(s));
                 if (item)
-                {
-                    slotEntry.entry = item->GetEntry();
-                    slotEntry.count = std::max<uint32>(1, item->GetCount());
-                    if (ItemPrototype const* proto = item->GetProto())
-                    {
-                        slotEntry.name = SanitizeField(proto->Name1, 64);
-                        slotEntry.quality = proto->Quality;
-                        slotEntry.itemLevel = proto->ItemLevel;
-                    }
-                    if (slotEntry.name.empty())
-                        slotEntry.name = "Item #" + std::to_string(slotEntry.entry);
-                }
+                    PopulateBagSlotItem(bot, item, slotEntry);
                 snap.slots.push_back(std::move(slotEntry));
             }
             snap.totalSlots += cs.totalSlots;
@@ -520,7 +561,8 @@ bool BroadcastGearTelemetry(Player* bot, Player* targetPlayer, std::string& deny
                 << "|quality=" << slot.quality
                 << "|ilvl=" << slot.itemLevel
                 << "|dur=" << slot.durability
-                << "|maxdur=" << slot.maxDurability;
+                << "|maxdur=" << slot.maxDurability
+                << "|bind=" << slot.bind;
     }
 
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_GEAR", payload.str(), targetPlayer);
@@ -631,10 +673,258 @@ bool BroadcastBagsTelemetry(Player* bot, Player* targetPlayer,
                 << "|name=" << slot.name
                 << "|quality=" << slot.quality
                 << "|count=" << slot.count
-                << "|ilvl=" << slot.itemLevel;
+                << "|ilvl=" << slot.itemLevel
+                << "|class=" << slot.itemClass
+                << "|subclass=" << slot.itemSubClass
+                << "|invtype=" << slot.invType
+                << "|bind=" << slot.bind
+                << "|disenchant=" << (slot.disenchant ? "1" : "0")
+                << "|usable=" << (slot.usable ? "1" : "0")
+                << "|equipable=" << (slot.equipable ? "1" : "0")
+                << "|sell=" << slot.sellPrice;
     }
 
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_BAGS", payload.str(), targetPlayer);
+    return true;
+}
+
+bool BuildCraftLines(Player* viewer, Player* bot,
+                     std::vector<std::string>& outLines,
+                     std::string& denyReason)
+{
+    outLines.clear();
+    if (!VerifyViewerAndBot(viewer, bot, denyReason))
+        return false;
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+    auto const summary = AzerothFriendProfessions::GetActiveCraftSummary(botGuid);
+    std::string const active = summary.active
+        ? SafeFormat("{} ({}/{})", summary.spellName, summary.completedCount, summary.requestedCount)
+        : std::string();
+    auto const recipes = AzerothFriendProfessions::ScanCraftableRecipes(bot);
+
+    outLines.push_back(SafeFormat(
+        "# Craftable Recipes: {} (GUID {}) | {} recipes",
+        bot->GetName(), botGuid, static_cast<unsigned>(recipes.size())));
+    outLines.push_back(SafeFormat("Active Craft: {}", active.empty() ? "none" : active));
+
+    if (recipes.empty())
+    {
+        outLines.push_back("No craftable recipes found.");
+        return true;
+    }
+
+    for (auto const& r : recipes)
+    {
+        std::string const& displayName = !r.outputItemName.empty() ? r.outputItemName : r.spellName;
+        outLines.push_back(SafeFormat(
+            "[{}] {} (spell={} item={} craftable={})",
+            r.spellName, displayName, r.spellId, r.outputItemId, r.maxCraftable));
+    }
+    return true;
+}
+
+bool BroadcastCraftTelemetry(Player* bot, Player* targetPlayer, std::string& denyReason)
+{
+    if (!VerifyViewerAndBot(targetPlayer, bot, denyReason))
+        return false;
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+    auto const summary = AzerothFriendProfessions::GetActiveCraftSummary(botGuid);
+    std::string const active = summary.active
+        ? SafeFormat("{} ({}/{})", summary.spellName, summary.completedCount, summary.requestedCount)
+        : std::string();
+    auto const recipes = AzerothFriendProfessions::ScanCraftableRecipes(bot);
+
+    std::ostringstream payload;
+    payload << "HEADER"
+            << "|bot=" << SanitizeField(bot->GetName(), 32)
+            << "|guid=" << botGuid
+            << "|active=" << SanitizeField(active.empty() ? "none" : active, 80)
+            << "|count=" << recipes.size();
+
+    for (auto const& r : recipes)
+    {
+        std::string const& displayName = !r.outputItemName.empty() ? r.outputItemName : r.spellName;
+        std::string const flags = r.missingTools ? "missing_tools"
+                                : (r.requiresSpellFocus ? SafeFormat("focus:{}", r.requiresSpellFocus) : "ready");
+        payload << "\nRECIPE"
+                << "|spell=" << r.spellId
+                << "|name=" << SanitizeField(displayName, 64)
+                << "|skill=" << SanitizeField(r.spellName, 32)
+                << "|craftable=" << r.maxCraftable
+                << "|reagents=" << SanitizeField(flags, 96);
+    }
+
+    AzerothFriendShared::SendTelemetry(bot, "FRIEND_CRAFT", payload.str(), targetPlayer);
+    return true;
+}
+
+bool BuildChoicesLines(Player* viewer, Player* bot,
+                       std::vector<std::string>& outLines,
+                       std::string& denyReason)
+{
+    outLines.clear();
+    if (!VerifyViewerAndBot(viewer, bot, denyReason))
+        return false;
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+    outLines.push_back(SafeFormat("# Choices & Orders: {} (GUID {})", bot->GetName(), botGuid));
+
+#if !HAVE_TORTOISEBOTS
+    outLines.push_back("TortoiseBots support not compiled.");
+    return true;
+#else
+    PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
+    if (!ai)
+    {
+        outLines.push_back("Bot AI unavailable.");
+        return true;
+    }
+
+    std::vector<int> const kinds = ai::ChoiceKindsForClass(bot->GetClass());
+    for (int kind : kinds)
+    {
+        std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::ChoiceOrderKey(kind))->Get();
+        if (stored.empty())
+            stored = "auto";
+        std::string opts;
+        for (int i = 0; i < ai::ChoiceWordCount(kind); ++i)
+        {
+            if (i > 0)
+                opts += ", ";
+            opts += ai::ChoiceWord(kind, i);
+        }
+        outLines.push_back(SafeFormat("Choice {}: {} [options: auto, {}]", ai::ChoiceKindWord(kind), stored, opts));
+    }
+
+    if (bot->GetClass() == CLASS_PALADIN)
+    {
+        for (int i = 0; i < ai::kBlessingOrderClassCount; ++i)
+        {
+            std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderKey(i))->Get();
+            if (stored.empty())
+                stored = "auto";
+            outLines.push_back(SafeFormat("Blessing {}: {}", ai::BlessingOrderClassWord(i), stored));
+        }
+        std::string const playersStored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderPlayersKey())->Get();
+        for (ai::BlessingPlayerOrder const& entry : ai::ParseBlessingPlayerOrders(playersStored))
+            outLines.push_back(SafeFormat("Blessing Player {}: {}", entry.name, entry.word));
+    }
+
+    if (bot->GetClass() == CLASS_SHAMAN)
+    {
+        std::string mode = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemModeKey())->Get();
+        if (mode.empty())
+            mode = "auto";
+        outLines.push_back(SafeFormat("Totem Mode: {}", mode));
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemOrderKey(slot))->Get();
+            if (stored.empty())
+                stored = "none";
+            std::uint32_t count = 0;
+            char const* const* choices = ai::TotemChoicesForSlot(slot, count);
+            std::string opts;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                if (!opts.empty())
+                    opts += ", ";
+                opts += choices[i];
+            }
+            outLines.push_back(SafeFormat("Totem {}: {} [options: {}]", ai::TotemSlotName(slot), stored, opts));
+        }
+    }
+
+    return true;
+#endif
+}
+
+bool BroadcastChoicesTelemetry(Player* bot, Player* targetPlayer, std::string& denyReason)
+{
+    if (!VerifyViewerAndBot(targetPlayer, bot, denyReason))
+        return false;
+
+    uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+    std::ostringstream payload;
+    payload << "HEADER"
+            << "|bot=" << SanitizeField(bot->GetName(), 32)
+            << "|guid=" << botGuid
+            << "|class=" << static_cast<unsigned>(bot->GetClass());
+
+#if HAVE_TORTOISEBOTS
+    if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))
+    {
+        std::vector<int> const kinds = ai::ChoiceKindsForClass(bot->GetClass());
+        for (int kind : kinds)
+        {
+            std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::ChoiceOrderKey(kind))->Get();
+            if (stored.empty())
+                stored = "auto";
+            std::string opts;
+            for (int i = 0; i < ai::ChoiceWordCount(kind); ++i)
+            {
+                if (i > 0)
+                    opts += ',';
+                opts += ai::ChoiceWord(kind, i);
+            }
+            payload << "\nCHOICE"
+                    << "|kind=" << ai::ChoiceKindWord(kind)
+                    << "|current=" << SanitizeField(stored, 32)
+                    << "|options=" << opts;
+        }
+
+        if (bot->GetClass() == CLASS_PALADIN)
+        {
+            for (int i = 0; i < ai::kBlessingOrderClassCount; ++i)
+            {
+                std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderKey(i))->Get();
+                if (stored.empty())
+                    stored = "auto";
+                payload << "\nBLESSING"
+                        << "|target=" << ai::BlessingOrderClassWord(i)
+                        << "|current=" << SanitizeField(stored, 32);
+            }
+            std::string const playersStored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderPlayersKey())->Get();
+            for (ai::BlessingPlayerOrder const& entry : ai::ParseBlessingPlayerOrders(playersStored))
+            {
+                payload << "\nBLESSING_PLAYER"
+                        << "|target=" << SanitizeField(entry.name, 32)
+                        << "|current=" << SanitizeField(entry.word, 32);
+            }
+        }
+
+        if (bot->GetClass() == CLASS_SHAMAN)
+        {
+            std::string mode = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemModeKey())->Get();
+            if (mode.empty())
+                mode = "auto";
+            payload << "\nTOTEM_MODE|current=" << SanitizeField(mode, 32);
+
+            for (int slot = 0; slot < 4; ++slot)
+            {
+                std::string stored = ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemOrderKey(slot))->Get();
+                if (stored.empty())
+                    stored = "none";
+                std::uint32_t count = 0;
+                char const* const* choices = ai::TotemChoicesForSlot(slot, count);
+                std::string opts;
+                for (std::uint32_t i = 0; i < count; ++i)
+                {
+                    if (i > 0)
+                        opts += ',';
+                    opts += choices[i];
+                }
+                payload << "\nTOTEM"
+                        << "|slot=" << ai::TotemSlotName(slot)
+                        << "|current=" << SanitizeField(stored, 40)
+                        << "|options=" << opts;
+            }
+        }
+    }
+#endif
+
+    AzerothFriendShared::SendTelemetry(bot, "FRIEND_CHOICES", payload.str(), targetPlayer);
     return true;
 }
 } // namespace AzerothFriendInspector

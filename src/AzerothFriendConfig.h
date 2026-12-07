@@ -66,7 +66,7 @@ struct AzerothFriendConfig
     // Autonomous ambient action ticks
     bool autonomyEnable = true;
     uint32 autonomyTickSeconds = 5;
-    std::string thinkingCadence = "low";
+    std::string thinkingCadence = "medium";
     std::string autonomyModes = "companion,guard,autonomous";
     uint32 autonomyLootRadius = 20;
     uint32 autonomyHealthPct = 40;
@@ -151,11 +151,33 @@ struct AzerothFriendConfig
     uint32 nativeModePlanIntervalSeconds = 30;
     uint32 nativeModeMaxPlanSteps = 3;
 
+    struct ThinkingBracketProfile
+    {
+        std::string bracket = "medium";
+        uint32 cadenceSeconds = 10;
+        uint32 planIntervalSeconds = 20;
+        uint32 autonomyTickSeconds = 6;
+        uint32 telemetryIntervalSeconds = 3;
+        uint32 maxTokens = 650;
+        uint32 maxPlanSteps = 4;
+        uint32 maxVisibleEntities = 16;
+        uint32 maxQuests = 6;
+        uint32 maxMemoryEntries = 12;
+        uint32 proactiveCooldownSeconds = 90;
+        uint32 townDiscoveryCooldownSeconds = 25;
+        std::string reasoningEffort = "medium";
+    };
+
+    ThinkingBracketProfile thinkingLow;
+    ThinkingBracketProfile thinkingMedium;
+    ThinkingBracketProfile thinkingHigh;
+
     void Load();
     bool IsBotControlled(std::string const& botName) const;
     bool IsAutonomyMode(std::string const& mode) const;
     std::string GetPrimaryBotName() const;
     uint32 GetThinkingCadenceSeconds() const;
+    ThinkingBracketProfile const& GetThinkingProfile() const;
     void SetThinkingCadence(std::string const& cadence);
 };
 

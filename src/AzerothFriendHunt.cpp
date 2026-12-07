@@ -115,7 +115,16 @@ namespace
 
         bool operator()(Creature* c) const
         {
-            return c && center && c->IsAlive() && center->IsWithinDistInMap(c, range);
+            if (!c || !center || !c->IsAlive() || !c->IsInWorld())
+                return false;
+            if (c->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_NOT_SELECTABLE))
+                return false;
+            CreatureInfo const* info = c->GetCreatureInfo();
+            if (info && info->type == CREATURE_TYPE_CRITTER)
+                return false;
+            if (center->IsFriendlyTo(c) || !center->IsValidAttackTarget(c))
+                return false;
+            return center->IsWithinDistInMap(c, range);
         }
     };
 
@@ -521,6 +530,17 @@ bool StartHunt(Player* issuer, Player* bot,
     session.targetNameLower = targetName;
     std::transform(session.targetNameLower.begin(), session.targetNameLower.end(), session.targetNameLower.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    for (char const* art : { "the ", "a ", "an ", "some " })
+    {
+        size_t const artLen = std::strlen(art);
+        if (session.targetNameLower.size() > artLen && session.targetNameLower.compare(0, artLen, art) == 0)
+        {
+            session.targetNameLower.erase(0, artLen);
+            while (!session.targetNameLower.empty() && std::isspace(static_cast<unsigned char>(session.targetNameLower.front())))
+                session.targetNameLower.erase(session.targetNameLower.begin());
+            break;
+        }
+    }
 
     if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))
     {

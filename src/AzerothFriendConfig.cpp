@@ -60,13 +60,12 @@ void AzerothFriendConfig::Load()
         maxControlledBots = GetConfigUInt32("AzerothFriend.MaxControlledBots", 1);
 
     controlledBots.clear();
-    std::string botsStr = GetConfigString("AzerothFriend.ControlledBots", "Friendbot,Ollamatest");
+    std::string botsStr = TrimConfigValue(GetConfigString("AzerothFriend.ControlledBots", "Friendbot,Ollamatest"));
     std::stringstream ss(botsStr);
     std::string item;
     while (std::getline(ss, item, ','))
     {
-        item.erase(item.begin(), std::find_if(item.begin(), item.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-        item.erase(std::find_if(item.rbegin(), item.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(), item.end());
+        item = TrimConfigValue(item);
         if (!item.empty())
             controlledBots.push_back(item);
     }
@@ -87,7 +86,7 @@ void AzerothFriendConfig::Load()
     selfContextEnable = GetConfigBool("AzerothFriend.SelfContext.Enable", true);
 
     leaseEnable = GetConfigBool("AzerothFriend.Control.Lease.Enable", true);
-    leaseStrategyMode = GetConfigString("AzerothFriend.Control.Lease.StrategyMode", "suspend");
+    leaseStrategyMode = TrimConfigValue(GetConfigString("AzerothFriend.Control.Lease.StrategyMode", "suspend"));
     leaseRefreshSeconds = std::max<uint32>(5, GetConfigUInt32("AzerothFriend.Control.Lease.RefreshSeconds", 20));
 
     actionStepTimeoutSeconds = std::max<uint32>(3, GetConfigUInt32("AzerothFriend.ActionStep.TimeoutSeconds", 12));
@@ -98,24 +97,26 @@ void AzerothFriendConfig::Load()
     actionQueueMaxInFlight = std::min<uint32>(16, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.ActionQueue.MaxInFlight", 4)));
 
     rawPassthroughEnable = GetConfigBool("AzerothFriend.PlayerbotActions.AllowRawPassthrough", false);
-    deniedActions = GetConfigString("AzerothFriend.PlayerbotActions.Denylist",
-        "logout,reset,leave,uninvite,destroy,cheat,repop,teleport,guild remove,guild demote,guild leave,wipe,bg join,bg leave,lfg leave,self resurrect");
-    deniedCommands = GetConfigString("AzerothFriend.PlayerbotActions.DeniedCommands",
-        "logout,reset,leave,destroy,cheat,repop,teleport,uninvite,wipe,debug,cdebug,cs,guild remove,guild demote,guild leave");
+    deniedActions = TrimConfigValue(GetConfigString("AzerothFriend.PlayerbotActions.Denylist",
+        "logout,reset,leave,uninvite,destroy,cheat,repop,teleport,guild remove,guild demote,guild leave,wipe,bg join,bg leave,lfg leave,self resurrect"));
+    deniedCommands = TrimConfigValue(GetConfigString("AzerothFriend.PlayerbotActions.DeniedCommands",
+        "logout,reset,leave,destroy,cheat,repop,teleport,uninvite,wipe,debug,cdebug,cs,guild remove,guild demote,guild leave"));
     botApiEnable = GetConfigBool("AzerothFriend.BotApi.Enable", true);
     botApiOwnerTierEnable = GetConfigBool("AzerothFriend.BotApi.OwnerTierEnable", true);
     botApiNativeDiscoveryEnable = GetConfigBool("AzerothFriend.BotApi.NativeDiscoveryEnable", true);
 
     sayFallback = GetConfigBool("AzerothFriend.Chat.SayFallback", false);
-    sayFallbackChannel = GetConfigString("AzerothFriend.Chat.SayFallbackChannel", "party");
+    sayFallbackChannel = TrimConfigValue(GetConfigString("AzerothFriend.Chat.SayFallbackChannel", "party"));
 
     autonomyEnable = GetConfigBool("AzerothFriend.Autonomy.Enable", true);
     autonomyTickSeconds = std::max<uint32>(3, GetConfigUInt32("AzerothFriend.Autonomy.TickSeconds", 5));
-    thinkingCadence = GetConfigString("AzerothFriend.Autonomy.ThinkingCadence", "low");
+    thinkingCadence = TrimConfigValue(GetConfigString("AzerothFriend.Autonomy.ThinkingCadence", "medium"));
     std::transform(thinkingCadence.begin(), thinkingCadence.end(), thinkingCadence.begin(), ::tolower);
-    if (thinkingCadence != "normal" && thinkingCadence != "high")
-        thinkingCadence = "low";
-    autonomyModes = GetConfigString("AzerothFriend.Autonomy.Modes", "companion,guard,autonomous");
+    if (thinkingCadence == "normal")
+        thinkingCadence = "medium";
+    if (thinkingCadence != "low" && thinkingCadence != "medium" && thinkingCadence != "high")
+        thinkingCadence = "medium";
+    autonomyModes = TrimConfigValue(GetConfigString("AzerothFriend.Autonomy.Modes", "companion,guard,autonomous"));
     autonomyLootRadius = GetConfigUInt32("AzerothFriend.Autonomy.LootRadius", 20);
     autonomyHealthPct = GetConfigUInt32("AzerothFriend.Autonomy.HealthPct", 40);
     autonomyCombatTicks = GetConfigBool("AzerothFriend.Autonomy.CombatTicks", false);
@@ -124,36 +125,36 @@ void AzerothFriendConfig::Load()
     multiActionPlanMaxSteps = GetConfigUInt32("AzerothFriend.MultiActionPlan.MaxSteps", 5);
     sessionContextReuseEnable = GetConfigBool("AzerothFriend.SessionContextReuse.Enable", true);
 
-    liveStateEnable = GetConfigBool("AzerothFriend.LiveState.Enable", false);
-    liveStateShadowMode = GetConfigBool("AzerothFriend.LiveState.ShadowMode", false);
-    liveStateHost = GetConfigString("AzerothFriend.LiveState.Host", "127.0.0.1");
-    liveStatePort = GetConfigUInt32("AzerothFriend.LiveState.Port", 8377);
-    liveStateSecret = GetConfigString("AzerothFriend.LiveState.Secret", "");
-    liveStateHeartbeatSeconds = std::max<uint32>(1, GetConfigUInt32("AzerothFriend.LiveState.HeartbeatSeconds", 2));
-    liveStateFrameCapBytes = GetConfigUInt32("AzerothFriend.LiveState.FrameCapBytes", 256 * 1024);
-    liveStatePublishIntervalMs = std::max<uint32>(50, GetConfigUInt32("AzerothFriend.LiveState.PublishIntervalMs", 250));
-    liveStateQueueLimit = GetConfigUInt32("AzerothFriend.LiveState.QueueLimit", 1024);
-    liveStateRequireFresh = GetConfigBool("AzerothFriend.LiveState.RequireFresh", true);
+    liveStateEnable = false;
+    liveStateShadowMode = false;
+    liveStateHost = "127.0.0.1";
+    liveStatePort = 8377;
+    liveStateSecret.clear();
+    liveStateHeartbeatSeconds = 2;
+    liveStateFrameCapBytes = 256 * 1024;
+    liveStatePublishIntervalMs = 250;
+    liveStateQueueLimit = 1024;
+    liveStateRequireFresh = true;
 
     contextCompactEnable = GetConfigBool("AzerothFriend.Context.Compact.Enable", true);
     contextTargetInputTokens = GetConfigUInt32("AzerothFriend.Context.TargetInputTokens", 2000);
     contextMaxInputTokens = std::max<uint32>(contextTargetInputTokens, GetConfigUInt32("AzerothFriend.Context.MaxInputTokens", 3500));
     summaryIntervalSeconds = GetConfigUInt32("AzerothFriend.Summary.IntervalSeconds", 60);
-    sqlCompatibilityMode = GetConfigBool("AzerothFriend.Context.SqlCompatibilityMode", false);
+    sqlCompatibilityMode = false;
     cacheBotRefreshSeconds = std::max<uint32>(1, GetConfigUInt32("AzerothFriend.Cache.BotRefreshSeconds", 15));
     environmentCheckpointSeconds = std::max<uint32>(1, GetConfigUInt32("AzerothFriend.Environment.CheckpointSeconds", 60));
     telemetryCheckpointSeconds = GetConfigUInt32("AzerothFriend.Telemetry.CheckpointSeconds", 10);
     diagnosticRetentionDays = GetConfigUInt32("AzerothFriend.Diagnostics.RetentionDays", 7);
     rolloutStage = std::min<uint32>(4, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.Rollout.Stage", 3)));
 
-    defaultChannel = GetConfigString("AzerothFriend.Chat.DefaultChannel", "party");
+    defaultChannel = TrimConfigValue(GetConfigString("AzerothFriend.Chat.DefaultChannel", "party"));
 
     combatReflexes = GetConfigBool("AzerothFriend.DualMind.CombatReflexes", true);
     emergencyThresholdPct = GetConfigUInt32("AzerothFriend.DualMind.EmergencyThresholdPct", 20);
 
     stuckDetectionEnable = GetConfigBool("AzerothFriend.StuckDetection.Enable", true);
     stuckTimeoutSeconds = GetConfigUInt32("AzerothFriend.StuckDetection.TimeoutSeconds", 4);
-    stuckStrategy = GetConfigString("AzerothFriend.StuckDetection.Strategy", "jump_repath_teleport");
+    stuckStrategy = TrimConfigValue(GetConfigString("AzerothFriend.StuckDetection.Strategy", "jump_repath_teleport"));
 
     affinitySystem = GetConfigBool("AzerothFriend.Memory.AffinitySystem", true);
     episodicMemory = GetConfigBool("AzerothFriend.Memory.EpisodicMemory", true);
@@ -174,19 +175,37 @@ void AzerothFriendConfig::Load()
     grindSearchRadius = std::min(100.0f, std::max(10.0f, GetConfigFloat("AzerothFriend.Grind.SearchRadiusYards", 60.0f)));
     grindMaxLeashRadius = std::min(150.0f, std::max(20.0f, GetConfigFloat("AzerothFriend.Grind.MaxLeashRadiusYards", 90.0f)));
 
-    nativeModeEnable = GetConfigBool("AzerothFriend.NativeMode.Enable", true);
+    nativeModeEnable = true;
 
+    std::string friendProvider = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Provider", ""));
+    std::transform(friendProvider.begin(), friendProvider.end(), friendProvider.begin(), ::tolower);
     std::string const friendUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AzerothFriend.LLM.BaseUrl", "")));
     std::string const botUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiEndpoint", "")));
     std::string const friendKey = TrimConfigValue(GetConfigString("AzerothFriend.LLM.ApiKey", ""));
     bool const explicitFriendKey = !IsPlaceholderApiKey(friendKey);
+
+    std::string const kDefaultOpenAiUrl = "https://api.openai.com/v1/chat/completions";
+    bool const isDefaultShippedOpenAiUrl = friendUrl.empty() || friendUrl == kDefaultOpenAiUrl;
+
     nativeModeProviderUrl = friendUrl;
-    if (nativeModeProviderUrl.empty())
-        nativeModeProviderUrl = !explicitFriendKey && !botUrl.empty() ? botUrl : "https://api.openai.com/v1/chat/completions";
+    if (friendProvider == "ollama" && isDefaultShippedOpenAiUrl)
+        nativeModeProviderUrl = "http://localhost:11434/v1/chat/completions";
+    else if (friendProvider == "openrouter" && isDefaultShippedOpenAiUrl)
+        nativeModeProviderUrl = "https://openrouter.ai/api/v1/chat/completions";
+    else if (nativeModeProviderUrl.empty() ||
+             (!explicitFriendKey && (friendProvider.empty() || friendProvider == "openai") &&
+              isDefaultShippedOpenAiUrl && !botUrl.empty()))
+        nativeModeProviderUrl = !botUrl.empty() ? botUrl : kDefaultOpenAiUrl;
 
     std::string const friendModel = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Model", ""));
     std::string const voicesModel = TrimConfigValue(GetConfigString("AzerothVoices.Model", ""));
-    nativeModeModel = !friendModel.empty() ? friendModel : (!voicesModel.empty() ? voicesModel : "gpt-4o-mini");
+    bool const isDefaultShippedModel = friendModel.empty() || friendModel == "gpt-4o-mini";
+    if (!friendModel.empty() && (!isDefaultShippedModel || explicitFriendKey || voicesModel.empty()))
+        nativeModeModel = friendModel;
+    else if (!voicesModel.empty())
+        nativeModeModel = voicesModel;
+    else
+        nativeModeModel = "gpt-4o-mini";
 
     std::string const botKey = TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiKey", ""));
     nativeModeApiKey.clear();
@@ -194,7 +213,7 @@ void AzerothFriendConfig::Load()
         nativeModeApiKey = friendKey;
     else if (nativeModeProviderUrl == botUrl && !IsPlaceholderApiKey(botKey))
         nativeModeApiKey = botKey;
-    else if (nativeModeProviderUrl == "https://api.openai.com/v1/chat/completions" ||
+    else if (nativeModeProviderUrl == kDefaultOpenAiUrl ||
              nativeModeProviderUrl == "https://api.openai.com/v1/responses")
         nativeModeApiKey = "env:OPENAI_API_KEY";
 
@@ -202,10 +221,37 @@ void AzerothFriendConfig::Load()
     nativeModeAllowInsecureLocalHttp = GetConfigBool("AzerothVoices.AllowLocalHttp", true);
     nativeModeAllowedHttpHosts = TrimConfigValue(GetConfigString("AzerothVoices.AllowedHttpHosts", ""));
     nativeModeConnectTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(1, GetConfigUInt32("AzerothVoices.ConnectTimeoutSeconds", 10)));
-    nativeModeRequestTimeoutSeconds = std::min<uint32>(120, std::max<uint32>(2, GetConfigUInt32("AiPlayerbot.LLMGenerationTimeout", 60)));
+    nativeModeRequestTimeoutSeconds = std::min<uint32>(120, std::max<uint32>(2,
+        GetConfigUInt32("AzerothFriend.NativeMode.RequestTimeoutSeconds",
+            GetConfigUInt32("AiPlayerbot.LLMGenerationTimeout", 60))));
     nativeModeMaxResponseBytes = std::min<uint32>(262144, std::max<uint32>(4096, GetConfigUInt32("AzerothFriend.NativeMode.MaxResponseBytes", 65536)));
     nativeModePlanIntervalSeconds = std::min<uint32>(300, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NativeMode.PlanIntervalSeconds", 30)));
     nativeModeMaxPlanSteps = std::min<uint32>(5, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.NativeMode.MaxPlanSteps", 3)));
+
+    auto loadBracket = [&](char const* prefix, ThinkingBracketProfile& out, ThinkingBracketProfile const& def)
+    {
+        out.bracket = def.bracket;
+        out.cadenceSeconds = std::max<uint32>(2, GetConfigUInt32((std::string(prefix) + ".CadenceSeconds").c_str(), def.cadenceSeconds));
+        out.planIntervalSeconds = std::max<uint32>(4, GetConfigUInt32((std::string(prefix) + ".PlanIntervalSeconds").c_str(), def.planIntervalSeconds));
+        out.autonomyTickSeconds = std::max<uint32>(2, GetConfigUInt32((std::string(prefix) + ".AutonomyTickSeconds").c_str(), def.autonomyTickSeconds));
+        out.telemetryIntervalSeconds = std::max<uint32>(1, GetConfigUInt32((std::string(prefix) + ".TelemetryIntervalSeconds").c_str(), def.telemetryIntervalSeconds));
+        out.maxTokens = std::min<uint32>(4096, std::max<uint32>(128, GetConfigUInt32((std::string(prefix) + ".MaxTokens").c_str(), def.maxTokens)));
+        out.maxPlanSteps = std::min<uint32>(5, std::max<uint32>(1, GetConfigUInt32((std::string(prefix) + ".MaxPlanSteps").c_str(), def.maxPlanSteps)));
+        out.maxVisibleEntities = std::min<uint32>(40, std::max<uint32>(4, GetConfigUInt32((std::string(prefix) + ".MaxVisibleEntities").c_str(), def.maxVisibleEntities)));
+        out.maxQuests = std::min<uint32>(12, std::max<uint32>(1, GetConfigUInt32((std::string(prefix) + ".MaxQuests").c_str(), def.maxQuests)));
+        out.maxMemoryEntries = std::min<uint32>(24, std::max<uint32>(3, GetConfigUInt32((std::string(prefix) + ".MaxMemoryEntries").c_str(), def.maxMemoryEntries)));
+        out.proactiveCooldownSeconds = std::max<uint32>(15, GetConfigUInt32((std::string(prefix) + ".ProactiveCooldownSeconds").c_str(), def.proactiveCooldownSeconds));
+        out.townDiscoveryCooldownSeconds = std::max<uint32>(5, GetConfigUInt32((std::string(prefix) + ".TownDiscoveryCooldownSeconds").c_str(), def.townDiscoveryCooldownSeconds));
+        out.reasoningEffort = TrimConfigValue(GetConfigString((std::string(prefix) + ".ReasoningEffort").c_str(), def.reasoningEffort));
+        std::transform(out.reasoningEffort.begin(), out.reasoningEffort.end(), out.reasoningEffort.begin(), ::tolower);
+    };
+
+    loadBracket("AzerothFriend.Thinking.Low", thinkingLow,
+        ThinkingBracketProfile{ "low", 24, 45, 12, 6, 320, 2, 8, 3, 6, 180, 60, "low" });
+    loadBracket("AzerothFriend.Thinking.Medium", thinkingMedium,
+        ThinkingBracketProfile{ "medium", 10, 20, 6, 3, 650, 4, 16, 6, 12, 90, 25, "medium" });
+    loadBracket("AzerothFriend.Thinking.High", thinkingHigh,
+        ThinkingBracketProfile{ "high", 4, 8, 3, 2, 1200, 5, 24, 8, 16, 45, 12, "high" });
 
     npcInteractApproachDistance = std::min(3.0f, std::max(1.0f, GetConfigFloat("AzerothFriend.NpcInteract.ApproachDistance", 2.2f)));
     npcInteractHoldSeconds = std::min<uint32>(60, GetConfigUInt32("AzerothFriend.NpcInteract.HoldSeconds", 12));
@@ -252,8 +298,7 @@ bool AzerothFriendConfig::IsAutonomyMode(std::string const& mode) const
     std::string item;
     while (std::getline(ss, item, ','))
     {
-        item.erase(item.begin(), std::find_if(item.begin(), item.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-        item.erase(std::find_if(item.rbegin(), item.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(), item.end());
+        item = TrimConfigValue(item);
         if (!item.empty() && strcasecmp(item.c_str(), mode.c_str()) == 0)
             return true;
     }
@@ -262,17 +307,24 @@ bool AzerothFriendConfig::IsAutonomyMode(std::string const& mode) const
 
 uint32 AzerothFriendConfig::GetThinkingCadenceSeconds() const
 {
+    return GetThinkingProfile().cadenceSeconds;
+}
+
+AzerothFriendConfig::ThinkingBracketProfile const& AzerothFriendConfig::GetThinkingProfile() const
+{
     if (thinkingCadence == "low")
-        return 20;
+        return thinkingLow;
     if (thinkingCadence == "high")
-        return 4;
-    return 10;
+        return thinkingHigh;
+    return thinkingMedium;
 }
 
 void AzerothFriendConfig::SetThinkingCadence(std::string const& cadence)
 {
     std::string c = cadence;
     std::transform(c.begin(), c.end(), c.begin(), ::tolower);
-    if (c == "low" || c == "normal" || c == "high")
+    if (c == "normal")
+        c = "medium";
+    if (c == "low" || c == "medium" || c == "high")
         thinkingCadence = c;
 }

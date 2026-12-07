@@ -29,8 +29,11 @@ namespace AzerothFriend
         uint32 connectTimeoutSeconds = 10;
         uint32 requestTimeoutSeconds = 20;
         uint32 maxResponseBytes = 65536;
-        uint32 planIntervalSeconds = 15;
-        uint32 maxPlanSteps = 3;
+        uint32 planIntervalSeconds = 20;
+        uint32 maxPlanSteps = 4;
+        std::string thinkingBracket = "medium";
+        uint32 maxTokens = 650;
+        std::string reasoningEffort = "medium";
     };
 
     struct NativeStepCorrelation
@@ -96,6 +99,8 @@ namespace AzerothFriend
         bool inCombat = false;
         bool isAlive = true;
         bool autonomyEnabled = false;
+        bool hasPendingOwnerCommand = false;
+        uint64 ownerCommandSeq = 0;
         uint64 generation = 0;
         float masterDist = 0.0f;
         bool masterInCombat = false;
@@ -106,6 +111,8 @@ namespace AzerothFriend
         std::string modeReason = "explicit";
         std::string personality;
         std::string memorySummary;
+        std::string scenario = "idle";
+        std::vector<std::string> recentThoughts;
         std::vector<std::string> recentOutcomes;
         std::vector<NativeStepCorrelation> correlatedOutcomes;
         std::vector<NativeChatMessage> recentChat;
@@ -132,6 +139,8 @@ namespace AzerothFriend
         uint32 instanceId = 0;
         uint32 masterGuid = 0;
         uint64 generation = 0;
+        bool hasPendingOwnerCommand = false;
+        uint64 ownerCommandSeq = 0;
         bool ok = false;
         std::string posture;
         std::string thought;
@@ -185,11 +194,14 @@ namespace AzerothFriend
             uint32 lastControlRevision = 0;
             uint64 lastObservedSeq = 0;
             bool planInProgress = false;
+            bool hasPendingOwnerCommand = false;
+            uint64 ownerCommandSeq = 0;
             time_t planInProgressUntil = 0;
             time_t nextAllowedPlanAt = 0;
             uint32 consecutiveFailures = 0;
             std::string activePlanId;
             std::string lastSkipReason;
+            std::vector<std::string> recentThoughts;
             std::vector<std::string> recentOutcomes;
             std::vector<NativeStepCorrelation> correlatedOutcomes;
             std::vector<NativeChatMessage> recentChat;
@@ -199,6 +211,7 @@ namespace AzerothFriend
 
         void WorkerLoop();
         void EvaluateFallbackPostures(uint32 diffMs);
+        void EvaluateProactiveLeader(uint32 diffMs);
         void ScheduleNextPlans(uint32 diffMs);
         void DrainResponses();
         void ObserveBotOutcomes(uint32 botGuid, BotNativeState& state);
@@ -213,9 +226,10 @@ namespace AzerothFriend
         std::atomic<uint64> _generation{0};
         uint32 _scheduleTimerMs = 0;
         uint32 _postureFallbackTimerMs = 0;
+        uint32 _proactiveLeaderTimerMs = 0;
 
         mutable std::mutex _mutex;
-        mutable std::mutex _botStatesMutex;
+        mutable std::recursive_mutex _botStatesMutex;
         std::condition_variable _cv;
         std::deque<NativePlanRequest> _requests;
         std::deque<NativePlanResponse> _responses;

@@ -10,6 +10,7 @@
 #include "SharedDefines.h"
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -52,9 +53,66 @@ namespace
 
     std::string TruncateUtf8(std::string const& s, size_t maxBytes)
     {
-        if (s.size() <= maxBytes)
-            return s;
-        return s.substr(0, maxBytes);
+        std::string out;
+        out.reserve(std::min(s.size(), maxBytes));
+        size_t i = 0;
+        while (i < s.size() && out.size() < maxBytes)
+        {
+            unsigned char const b0 = static_cast<unsigned char>(s[i]);
+            if (b0 < 0x80)
+            {
+                out.push_back(static_cast<char>(b0));
+                ++i;
+                continue;
+            }
+
+            size_t seqLen = 0;
+            if ((b0 & 0xE0) == 0xC0 && b0 >= 0xC2)
+                seqLen = 2;
+            else if ((b0 & 0xF0) == 0xE0)
+                seqLen = 3;
+            else if ((b0 & 0xF8) == 0xF0 && b0 <= 0xF4)
+                seqLen = 4;
+
+            bool valid = (seqLen > 0 && i + seqLen <= s.size());
+            if (valid)
+            {
+                for (size_t k = 1; k < seqLen; ++k)
+                {
+                    if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80)
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && seqLen == 3)
+                {
+                    unsigned char const b1 = static_cast<unsigned char>(s[i + 1]);
+                    if ((b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0))
+                        valid = false;
+                }
+                else if (valid && seqLen == 4)
+                {
+                    unsigned char const b1 = static_cast<unsigned char>(s[i + 1]);
+                    if ((b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 > 0x8F))
+                        valid = false;
+                }
+            }
+
+            if (valid)
+            {
+                if (out.size() + seqLen > maxBytes)
+                    break;
+                out.append(s, i, seqLen);
+                i += seqLen;
+            }
+            else
+            {
+                // Drop malformed/overlong/surrogate byte so downstream Json::dump never throws type_error.316.
+                ++i;
+            }
+        }
+        return out;
     }
 
     DiaryCache& GetDiary(uint64_t botGuid, uint32_t now)
@@ -274,44 +332,56 @@ namespace AzerothFriendProgress
 
         CharacterDatabase.BeginTransaction();
 
-        for (size_t start = 0; start < snapshots.size(); start += kRowsPerInsert)
+        constexpr size_t kMaxBatchSqlBytes = 16384;
+        for (size_t i = 0; i < snapshots.size();)
         {
             std::string values;
-            size_t const end = std::min(snapshots.size(), start + kRowsPerInsert);
-            for (size_t i = start; i < end; ++i)
+            size_t count = 0;
+            while (i < snapshots.size() && count < kRowsPerInsert)
             {
                 ProgressSnapshot const& s = snapshots[i];
-                if (!values.empty())
-                    values += ',';
-                values += fmt::format(
+                std::string const row = fmt::format(
                     "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}')",
                     s.botGuid, s.takenAt, uint32_t(s.level), s.xp, s.money, uint32_t(s.mapId),
                     s.zoneId, s.areaId, uint32_t(s.durabilityPct), uint32_t(s.freeBagSlots),
                     uint32_t(s.questsActive), s.questsRewarded, s.killsTotal, s.deathsTotal,
-                    s.questsTotal, Escape(s.professions));
+                    s.questsTotal, Escape(TruncateUtf8(s.professions, 255)));
+                if (!values.empty() && values.size() + 1 + row.size() > kMaxBatchSqlBytes)
+                    break;
+                if (!values.empty())
+                    values += ',';
+                values += row;
+                ++i;
+                ++count;
             }
-            CharacterDatabase.PExecute(
+            std::string const sql =
                 "INSERT INTO azeroth_friend_autopilot_snapshots "
                 "(bot_guid, taken_at, level, xp, money, map_id, zone_id, area_id, durability_pct, "
                 "free_bag_slots, quests_active, quests_rewarded, kills_total, deaths_total, "
-                "quests_total, professions) VALUES %s", values.c_str());
+                "quests_total, professions) VALUES " + values;
+            CharacterDatabase.Execute(sql.c_str());
         }
 
-        for (size_t start = 0; start < events.size(); start += kRowsPerInsert)
+        for (size_t i = 0; i < events.size();)
         {
             std::string values;
-            size_t const end = std::min(events.size(), start + kRowsPerInsert);
-            for (size_t i = start; i < end; ++i)
+            size_t count = 0;
+            while (i < events.size() && count < kRowsPerInsert)
             {
                 ProgressEvent const& e = events[i];
+                std::string const row = fmt::format("({}, {}, '{}', '{}')", e.botGuid, e.at,
+                                                    Escape(TruncateUtf8(e.type, 32)), Escape(TruncateUtf8(e.detail, 255)));
+                if (!values.empty() && values.size() + 1 + row.size() > kMaxBatchSqlBytes)
+                    break;
                 if (!values.empty())
                     values += ',';
-                values += fmt::format("({}, {}, '{}', '{}')", e.botGuid, e.at,
-                                      Escape(TruncateUtf8(e.type, 32)), Escape(TruncateUtf8(e.detail, 255)));
+                values += row;
+                ++i;
+                ++count;
             }
-            CharacterDatabase.PExecute(
-                "INSERT INTO azeroth_friend_autopilot_events (bot_guid, at, type, detail) VALUES %s",
-                values.c_str());
+            std::string const sql =
+                "INSERT INTO azeroth_friend_autopilot_events (bot_guid, at, type, detail) VALUES " + values;
+            CharacterDatabase.Execute(sql.c_str());
         }
 
         std::unordered_set<uint64_t> touched;
@@ -388,7 +458,8 @@ namespace AzerothFriendProgress
         {
             do
             {
-                loaded.push_back(ReadSnapshot(result->Fetch(), key.botGuid));
+                if (Field* f = result->Fetch())
+                    loaded.push_back(ReadSnapshot(f, key.botGuid));
             } while (result->NextRow());
         }
 
@@ -529,12 +600,26 @@ namespace AzerothFriendProgress
             {
                 size_t const colon = entry.find(':');
                 size_t const slash = entry.find('/');
-                if (colon == std::string::npos)
+                if (colon == std::string::npos || colon == 0)
+                    continue;
+                if (slash != std::string::npos && slash <= colon + 1)
+                    continue;
+                std::string const skillStr = entry.substr(0, colon);
+                std::string const valueStr = (slash == std::string::npos)
+                    ? entry.substr(colon + 1)
+                    : entry.substr(colon + 1, slash - colon - 1);
+                auto isDigits = [](std::string const& tok)
+                {
+                    return !tok.empty() && std::all_of(tok.begin(), tok.end(), [](unsigned char ch) {
+                        return std::isdigit(ch) != 0;
+                    });
+                };
+                if (!isDigits(skillStr) || !isDigits(valueStr))
                     continue;
                 try
                 {
-                    values[static_cast<uint32_t>(std::stoul(entry.substr(0, colon)))] =
-                        static_cast<uint32_t>(std::stoul(entry.substr(colon + 1, slash - colon - 1)));
+                    values[static_cast<uint32_t>(std::stoul(skillStr))] =
+                        static_cast<uint32_t>(std::stoul(valueStr));
                 }
                 catch (...) {}
             }

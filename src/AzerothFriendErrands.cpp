@@ -2,6 +2,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendPlayerbotActions.h"
+#include "AzerothFriendProfessions.h"
 #include "Objects/Player.h"
 
 #include <algorithm>
@@ -38,7 +39,7 @@ namespace AzerothFriendErrands
     std::string const& Reference()
     {
         static std::string const ref =
-            "Errands: follow, stay, grind, loot, repair, sell, mount, dismount.";
+            "Errands: follow, stay, grind, loot, repair, sell, mount, dismount, train, craft, bank, guildbank, mail, auction.";
         return ref;
     }
 
@@ -61,9 +62,21 @@ namespace AzerothFriendErrands
     bool IsErrand(std::string const& command)
     {
         std::string const norm = Normalize(command);
-        return norm == "follow" || norm == "stay" || norm == "grind" ||
-               norm == "loot" || norm == "repair" || norm == "sell" ||
-               norm == "mount" || norm == "dismount";
+        if (norm == "follow" || norm == "stay" || norm == "grind" ||
+            norm == "loot" || norm == "repair" || norm == "sell" ||
+            norm == "mount" || norm == "dismount" ||
+            norm == "train" || norm == "trainer" ||
+            norm == "craft" || norm == "bank" || norm == "guildbank" ||
+            norm == "mail" || norm == "auction" || norm == "ah")
+        {
+            return true;
+        }
+        return norm.rfind("craft ", 0) == 0 ||
+               norm.rfind("bank ", 0) == 0 ||
+               norm.rfind("guildbank ", 0) == 0 ||
+               norm.rfind("mail ", 0) == 0 ||
+               norm.rfind("auction ", 0) == 0 ||
+               norm.rfind("ah ", 0) == 0;
     }
 
     std::string Run(Player* bot, PlayerbotAI* ai, std::string const& command,
@@ -110,11 +123,141 @@ namespace AzerothFriendErrands
             errand.active = false;
             return ok ? (norm + " executed.") : (norm + " could not execute.");
         }
+        if (norm == "train" || norm == "trainer")
+        {
+            bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "trainer learn");
+            errand.active = false;
+            return ok ? "Trainer learning executed." : "Trainer learning could not execute.";
+        }
         if (norm == "grind")
         {
             ai->ChangeStrategy("+grind,-stay", BotState::BOT_STATE_NON_COMBAT);
             errand.active = false;
             return "Grind strategy enabled.";
+        }
+
+        auto splitFirstWord = [](std::string const& s, std::string& head, std::string& tail)
+        {
+            size_t const sp = s.find(' ');
+            if (sp == std::string::npos)
+            {
+                head = s;
+                tail.clear();
+            }
+            else
+            {
+                head = s.substr(0, sp);
+                tail = Trim(s.substr(sp + 1));
+            }
+        };
+
+        std::string head;
+        std::string rest;
+        splitFirstWord(norm, head, rest);
+        Player* issuer = ai->GetLiveMaster();
+
+        if (head == "craft")
+        {
+            if (rest.empty())
+            {
+                errand.active = false;
+                std::string const desc = DescribeCraftable(bot);
+                return desc.empty() ? "No craftable recipes with current reagents." : desc;
+            }
+            uint32 count = 1;
+            std::string recipe = rest;
+            size_t const lastSp = rest.rfind(' ');
+            if (lastSp != std::string::npos)
+            {
+                std::string const maybeNum = rest.substr(lastSp + 1);
+                if (!maybeNum.empty() && std::all_of(maybeNum.begin(), maybeNum.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+                {
+                    try { count = static_cast<uint32>(std::stoul(maybeNum)); } catch (...) { count = 1; }
+                    recipe = Trim(rest.substr(0, lastSp));
+                }
+            }
+            std::string msg;
+            bool const ok = AzerothFriendProfessions::StartCraft(issuer, bot, recipe, count, msg);
+            errand.kind = AutopilotErrandKind::Craft;
+            errand.active = ok && AzerothFriendProfessions::HasActiveCraft(bot->GetObjectGuid().GetCounter());
+            return msg;
+        }
+
+        if (head == "bank")
+        {
+            std::string action;
+            std::string item;
+            splitFirstWord(rest, action, item);
+            std::string msg;
+            bool const ok = AzerothFriendProfessions::StartBankErrand(issuer, bot, action, item, msg);
+            errand.kind = AutopilotErrandKind::Service;
+            errand.active = ok && AzerothFriendProfessions::HasActiveErrand(bot->GetObjectGuid().GetCounter());
+            return msg;
+        }
+
+        if (head == "guildbank")
+        {
+            std::string action;
+            std::string afterAction;
+            splitFirstWord(rest, action, afterAction);
+            uint32 tab = 1;
+            std::string item = afterAction;
+            std::string firstTok;
+            std::string remTok;
+            splitFirstWord(afterAction, firstTok, remTok);
+            if (!firstTok.empty() && std::all_of(firstTok.begin(), firstTok.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) && !remTok.empty())
+            {
+                try { tab = static_cast<uint32>(std::stoul(firstTok)); } catch (...) { tab = 1; }
+                item = remTok;
+            }
+            std::string msg;
+            bool const ok = AzerothFriendProfessions::StartGuildBankErrand(issuer, bot, action, item, tab, msg);
+            errand.kind = AutopilotErrandKind::Service;
+            errand.active = ok && AzerothFriendProfessions::HasActiveErrand(bot->GetObjectGuid().GetCounter());
+            return msg;
+        }
+
+        if (head == "mail")
+        {
+            std::string action;
+            std::string afterAction;
+            splitFirstWord(rest, action, afterAction);
+            std::string itemOrMoney = afterAction;
+            std::string recipient;
+            if (action == "send")
+            {
+                size_t const lastSp = afterAction.rfind(' ');
+                if (lastSp != std::string::npos)
+                {
+                    itemOrMoney = Trim(afterAction.substr(0, lastSp));
+                    recipient = Trim(afterAction.substr(lastSp + 1));
+                }
+            }
+            std::string msg;
+            bool const ok = AzerothFriendProfessions::StartMailErrand(issuer, bot, action, itemOrMoney, recipient, msg);
+            errand.kind = AutopilotErrandKind::Mailbox;
+            errand.active = ok && AzerothFriendProfessions::HasActiveErrand(bot->GetObjectGuid().GetCounter());
+            return msg;
+        }
+
+        if (head == "auction" || head == "ah")
+        {
+            std::string action;
+            std::string afterAction;
+            splitFirstWord(rest, action, afterAction);
+            std::string itemQuery = afterAction;
+            std::string priceStr;
+            size_t const lastSp = afterAction.rfind(' ');
+            if (lastSp != std::string::npos)
+            {
+                itemQuery = Trim(afterAction.substr(0, lastSp));
+                priceStr = Trim(afterAction.substr(lastSp + 1));
+            }
+            std::string msg;
+            bool const ok = AzerothFriendProfessions::StartAuctionErrand(issuer, bot, action, itemQuery, priceStr, msg);
+            errand.kind = AutopilotErrandKind::Service;
+            errand.active = ok && AzerothFriendProfessions::HasActiveErrand(bot->GetObjectGuid().GetCounter());
+            return msg;
         }
 
         errand.active = false;
@@ -139,15 +282,7 @@ namespace AzerothFriendErrands
         out.note = "TortoiseBots support not compiled.";
         return out;
 #else
-        std::string denyReason;
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
-        {
-            StopErrand(ai, errand);
-            out.finished = true;
-            out.note = denyReason;
-            return out;
-        }
-
+        // Caller (Autopilot_Update) already verified ownership on this world tick.
         if (errand.trip.active)
         {
             std::string note;
@@ -161,6 +296,29 @@ namespace AzerothFriendErrands
             return out;
         }
 
+        if (errand.kind == AutopilotErrandKind::Craft)
+        {
+            if (!AzerothFriendProfessions::HasActiveCraft(bot->GetObjectGuid().GetCounter()))
+            {
+                errand.active = false;
+                out.finished = true;
+                out.note = "Crafting errand completed.";
+            }
+            return out;
+        }
+
+        if ((errand.kind == AutopilotErrandKind::Service || errand.kind == AutopilotErrandKind::Mailbox) &&
+            !errand.trip.active)
+        {
+            if (!AzerothFriendProfessions::HasActiveErrand(bot->GetObjectGuid().GetCounter()))
+            {
+                errand.active = false;
+                out.finished = true;
+                out.note = "Economy errand completed.";
+                return out;
+            }
+        }
+
         if (errand.startedAt && (now - errand.startedAt) > g_errandTimeoutSeconds)
         {
             StopErrand(ai, errand);
@@ -171,9 +329,9 @@ namespace AzerothFriendErrands
 #endif
     }
 
-    std::string DescribeCraftable(Player* /*bot*/)
+    std::string DescribeCraftable(Player* bot)
     {
-        return "";
+        return AzerothFriendProfessions::DescribeCraftable(bot);
     }
 
     std::string DescribeSurroundings(Player* bot, bool /*forChat*/)
