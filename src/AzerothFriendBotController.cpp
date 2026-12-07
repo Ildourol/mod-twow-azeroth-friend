@@ -109,6 +109,49 @@ namespace AzerothFriendBotController
             template<class T> void Visit(GridRefManager<T>&) {}
         };
 
+        // Sample the companion's navmesh walk to the engagement point, falling back to a straight line
+        // if PathFinder cannot build a walkable route. Bounded to ai::kAggroWalkSamples points.
+        std::vector<ai::AggroPoint> SamplePullWalkTo(Player* bot, ai::AggroPoint const& engage, bool& outFallback)
+        {
+            outFallback = false;
+            std::vector<ai::AggroPoint> rawPath;
+            ai::AggroPoint const start{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+            rawPath.push_back(start);
+
+            float const dx = engage.x - start.x;
+            float const dy = engage.y - start.y;
+            float const dz = engage.z - start.z;
+            if ((dx * dx + dy * dy + dz * dz) <= 1.0f)
+                return ai::SampleAggroWalk(rawPath);
+
+            PathFinder finder(bot);
+            AzerothFriendRoute::Filter(bot, finder);
+            bool const calculated = finder.calculate(engage.x, engage.y, engage.z, false);
+            uint32 const ptype = static_cast<uint32>(finder.getPathType());
+            bool const walkable = calculated && (ptype & PATHFIND_NOPATH) == 0 &&
+                (ptype & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_NOT_USING_PATH)) != 0;
+
+            size_t const beforePush = rawPath.size();
+            Movement::PointsArray const& points = finder.getPath();
+            if (walkable && points.size() >= 2)
+            {
+                for (G3D::Vector3 const& pt : points)
+                {
+                    if (std::isfinite(pt.x) && std::isfinite(pt.y) && std::isfinite(pt.z))
+                        rawPath.push_back(ai::AggroPoint{pt.x, pt.y, pt.z});
+                }
+            }
+
+            if (rawPath.size() - beforePush < 2)
+            {
+                rawPath.resize(beforePush);
+                outFallback = true;
+                rawPath.push_back(engage);
+            }
+
+            return ai::SampleAggroWalk(rawPath);
+        }
+
         class AfStuckAction : public ai::MovementAction
         {
         public:
@@ -4507,15 +4550,42 @@ namespace AzerothFriendBotController
             return false;
         }
 
+        float const botToTarget = bot->GetDistance(target);
+        ai::AggroPoint const engage = ai::EngagePoint(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+            ai::AggroPoint{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()}, botToTarget);
+        bool usedFallbackPath = false;
+        std::vector<ai::AggroPoint> const walkSamples = SamplePullWalkTo(bot, engage, usedFallbackPath);
+
         constexpr float scanRadius = 45.0f;
-        constexpr size_t maxOtherCreatures = 47;
+        constexpr float scanRadiusSq = scanRadius * scanRadius;
+        float const gridScanRadius = std::min(botToTarget + scanRadius, 125.0f);
+        constexpr size_t maxOtherCreatures = 63;
         std::list<Creature*> others;
         bool truncated = false;
+        auto nearRouteOrTarget = [&](Creature* creature)
+        {
+            if (target->IsWithinDistInMap(creature, scanRadius))
+                return true;
+            float const cx = creature->GetPositionX();
+            float const cy = creature->GetPositionY();
+            float const cz = creature->GetPositionZ();
+            for (ai::AggroPoint const& pt : walkSamples)
+            {
+                float const dx = cx - pt.x;
+                float const dy = cy - pt.y;
+                float const dz = cz - pt.z;
+                if (dx * dx + dy * dy + dz * dz <= scanRadiusSq)
+                    return true;
+            }
+            return false;
+        };
         auto check = [&](Creature* creature)
         {
+            if (truncated)
+                return false;
             if (!creature || creature == target || !creature->IsAlive() || !creature->IsInWorld() ||
                 creature->IsInCombat() || !creature->IsHostileTo(bot) || !bot->IsValidAttackTarget(creature) ||
-                !target->IsWithinDistInMap(creature, scanRadius))
+                !bot->IsInMap(creature) || !nearRouteOrTarget(creature))
                 return false;
             if (others.size() >= maxOtherCreatures)
             {
@@ -4525,21 +4595,26 @@ namespace AzerothFriendBotController
             return true;
         };
         MaNGOS::CreatureListSearcher<decltype(check)> searcher(others, check);
-        Cell::VisitGridObjects(target, searcher, scanRadius);
+        Cell::VisitGridObjects(bot, searcher, gridScanRadius);
 
         ai::AggroEstimateParams params;
-        ai::AggroPoint const engage = ai::EngagePoint(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-            ai::AggroPoint{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()}, bot->GetDistance(target));
         params.engageX = engage.x;
         params.engageY = engage.y;
         params.engageZ = engage.z;
         params.lowestPartyLevel = bot->GetLevel();
         params.aggroRate = sWorld.getConfig(CONFIG_FLOAT_RATE_CREATURE_AGGRO);
         params.familyAssistYd = sWorld.getConfig(CONFIG_FLOAT_CREATURE_FAMILY_ASSISTANCE_RADIUS);
+        params.ringYd = ai::kAggroRingYd;
+        params.ringHops = ai::kAggroRingHops;
+        params.floorDz = ai::kAggroFloorDz;
+        bool isRaid = false;
         if (Group* group = bot->GetGroup())
+        {
+            isRaid = group->isRaidGroup();
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot) && member->GetDistance(bot) <= 45.0f)
                     params.lowestPartyLevel = std::min<uint32>(params.lowestPartyLevel, member->GetLevel());
+        }
 
         others.push_front(target);
         std::vector<Creature*> const creatures(others.begin(), others.end());
@@ -4548,6 +4623,7 @@ namespace AzerothFriendBotController
         for (Creature* creature : creatures)
         {
             ai::AggroMob mob;
+            mob.guid = creature->GetObjectGuid().GetRawValue();
             mob.x = creature->GetPositionX();
             mob.y = creature->GetPositionY();
             mob.z = creature->GetPositionZ();
@@ -4556,18 +4632,10 @@ namespace AzerothFriendBotController
             mob.faction = creature->GetFactionTemplateId();
             mob.noAggro = creature->HasExtraFlag(CREATURE_FLAG_EXTRA_NO_AGGRO);
             mob.noAssist = creature->HasExtraFlag(CREATURE_FLAG_EXTRA_NO_ASSIST);
+            mob.patroller = creature->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE;
             mob.normalRank = !creature->IsElite();
             if (CreatureGroup* pack = creature->GetCreatureGroup(); pack && pack->HasGroupFlag(OPTION_AGGRO_TOGETHER))
                 mob.groupId = pack->GetOriginalLeaderGuid().GetCounter();
-
-            if (creature != target)
-            {
-                float const reach = ai::AggroRadius(mob, params.lowestPartyLevel, params.aggroRate) + params.spreadYd;
-                if (creature->GetDistanceSqr(engage.x, engage.y, engage.z) <= reach * reach)
-                    mob.partySees = creature->IsWithinLOS(engage.x, engage.y, engage.z + 1.0f, true, 0.0f);
-                if (creature->GetDistance(target) <= params.familyAssistYd)
-                    mob.seen = target->IsWithinLOSInMap(creature);
-            }
             mobs.push_back(mob);
         }
 
@@ -4596,9 +4664,87 @@ namespace AzerothFriendBotController
             }
         }
 
-        ai::AggroEstimate const estimate = ai::EstimateAggro(mobs, 0, params);
-        outMessage = fmt::format("{}: approximately {} hostile(s), including {} joiner(s).{} Local estimate at engagement.",
-            target->GetName(), estimate.bodies, estimate.joiners, truncated ? " Scan capped." : "");
+        constexpr float kPartyStandSpreadYd = 3.0f;
+        constexpr float kRaidStandSpreadYd = 10.0f;
+        ai::AggroGeometry geometry;
+        geometry.walk = walkSamples;
+        geometry.walkSpreadYd = 3.0f;
+        geometry.stand = engage;
+        geometry.standSpreadYd = isRaid ? kRaidStandSpreadYd : kPartyStandSpreadYd;
+        geometry.hasFight = true;
+        geometry.fight = geometry.stand;
+
+        params.mobSees = [&](std::size_t mob, ai::AggroPoint const& point)
+        {
+            return creatures[mob]->IsWithinLOS(point.x, point.y, point.z + 1.0f, true, 0.0f);
+        };
+        params.mobsSee = [&](std::size_t from, std::size_t to)
+        {
+            return creatures[from]->IsWithinLOSInMap(creatures[to]);
+        };
+
+        ai::AggroEstimate estimate = ai::EstimateAggroRing(mobs, 0, geometry, params);
+        bool usedLocalFallback = false;
+        if (estimate.bodies == 0)
+        {
+            usedLocalFallback = true;
+            for (size_t i = 1; i < creatures.size(); ++i)
+            {
+                ai::AggroMob& mob = mobs[i];
+                float const reach = ai::AggroRadius(mob, params.lowestPartyLevel, params.aggroRate) + params.spreadYd;
+                if (creatures[i]->GetDistanceSqr(engage.x, engage.y, engage.z) <= reach * reach)
+                    mob.partySees = creatures[i]->IsWithinLOS(engage.x, engage.y, engage.z + 1.0f, true, 0.0f);
+                if (creatures[i]->GetDistance(target) <= params.familyAssistYd)
+                    mob.seen = target->IsWithinLOSInMap(creatures[i]);
+            }
+            estimate = ai::EstimateAggro(mobs, 0, params);
+        }
+
+        uint32 packCount = 0;
+        uint32 walkCount = 0;
+        uint32 standCount = 0;
+        uint32 ringCount = 0;
+        for (ai::AggroMember const& member : estimate.members)
+        {
+            if (member.index == 0)
+                continue;
+            switch (member.why)
+            {
+                case ai::AggroWhy::Pack: ++packCount; break;
+                case ai::AggroWhy::Walk:
+                case ai::AggroWhy::TankWalk: ++walkCount; break;
+                case ai::AggroWhy::Stand:
+                case ai::AggroWhy::Fight: ++standCount; break;
+                case ai::AggroWhy::Ring1:
+                case ai::AggroWhy::Ring2:
+                case ai::AggroWhy::Drag: ++ringCount; break;
+                case ai::AggroWhy::Target: break;
+            }
+        }
+
+        std::string breakdown;
+        auto appendReason = [&](uint32 count, char const* label)
+        {
+            if (!count)
+                return;
+            breakdown += breakdown.empty() ? " (" : ", ";
+            breakdown += fmt::format("{} {}", count, label);
+        };
+        appendReason(packCount, "pack");
+        appendReason(walkCount, "walk");
+        appendReason(standCount, "stand");
+        appendReason(ringCount, "ring");
+        if (!breakdown.empty())
+            breakdown += ")";
+
+        char const* modeNote = usedLocalFallback
+            ? " Local estimate at engagement."
+            : (usedFallbackPath ? " Route-aware estimate (straight-line fallback)." : " Route-aware estimate.");
+        outMessage = fmt::format("{}: approximately {} hostile(s), including {} joiner(s){}.{}{}{}",
+            target->GetName(), estimate.bodies, estimate.joiners, breakdown,
+            truncated ? " Scan capped." : "",
+            estimate.losBudgetSpent ? " LOS capped." : "",
+            modeNote);
         return true;
 #else
         (void)bot;
