@@ -494,7 +494,7 @@ PostureDecision PostureSelector::EvaluateContext(PostureContext const& ctx)
 
 void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotControlRecord const& control, time_t now)
 {
-    if (!bot)
+    if (!bot || AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
         return;
 
     uint32 const botGuid = bot->GetObjectGuid().GetCounter();

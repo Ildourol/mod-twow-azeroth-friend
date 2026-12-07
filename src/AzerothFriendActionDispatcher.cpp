@@ -431,6 +431,13 @@ namespace
             return false;
         }
 
+        if (AzerothFriendBotAdapter::HasNativeDungeonRun(outBot))
+        {
+            outOutcomeCode = "rejected_native_dungeon_run";
+            outReason = "A native dungeon run controls the companion. Stop that run before issuing queued Azeroth Friend actions.";
+            return false;
+        }
+
         if (!AzerothFriendActionRegistry::IsCurated(actionType) ||
             !AzerothFriendActionRegistry::IsAuthorized(actionType, authority, originSourceGuid, outControl.masterGuid) ||
             AzerothFriendPlayerbotActions::IsDeniedAction(actionType))

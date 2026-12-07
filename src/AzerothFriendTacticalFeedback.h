@@ -17,6 +17,8 @@ namespace AzerothFriend
     struct TacticalSignals
     {
         uint32 botGuid = 0;
+        uint32 mapId = 0;
+        uint32 instanceId = 0;
         time_t updatedAt = 0;
 
         // Ground & cast hazard awareness (world-thread surveyed)
@@ -68,16 +70,15 @@ namespace AzerothFriend
         // stand/meal state, and optionally feeds native TortoiseBots hazard values.
         void UpdateBotTacticalSignals(Player* bot, Player* verifiedOwner = nullptr);
 
-        // Thread-safe pure-value snapshot for planner workers & telemetry.
-        bool GetSignalsSnapshot(uint32 botGuid, TacticalSignals& outSignals) const;
+        // World-thread lookup; the result contains values only and can be copied to workers.
+        bool GetSignalsSnapshot(Player const* bot, TacticalSignals& outSignals) const;
 
         // Thread-safe outcome recording & backoff tracking (e.g. interrupt, eat_drink, flee, dispel, revive).
         void RecordActionFeedback(uint32 botGuid, std::string const& category, bool ok, std::string const& detail);
-        bool IsInBackoff(uint32 botGuid, std::string const& category) const;
         std::vector<TacticalFeedbackEntry> GetRecentFeedback(uint32 botGuid, size_t maxCount = 6) const;
 
         // Thread-safe JSON summary for Environment surroundings/telemetry.
-        std::string BuildTacticalJson(uint32 botGuid) const;
+        std::string BuildTacticalJson(Player const* bot) const;
 
         void ClearBot(uint32 botGuid);
 
@@ -88,7 +89,7 @@ namespace AzerothFriend
         {
             TacticalSignals signals;
             std::deque<TacticalFeedbackEntry> feedback;
-            std::unordered_map<std::string, uint64> backoffUntilMs;
+            uint64 nextHazardAssistMs = 0;
         };
 
         void TryApplyNativeTacticalAssist(Player* bot, Player* verifiedOwner, TacticalSignals const& signals, uint64 nowMs);

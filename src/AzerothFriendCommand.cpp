@@ -16,8 +16,10 @@
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendPartyOrders.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendSnapshotMemory.h"
+#include "AzerothFriendTacticalFeedback.h"
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
@@ -43,11 +45,15 @@
 #include <string>
 #include <vector>
 
+#if HAVE_TORTOISEBOTS
+#include "commands/BotCommands.h"
+#endif
+
 namespace
 {
     bool gCommandRegistered = false;
 
-    enum class FieldCommand { Readiness, Survey, GroupFinder };
+    enum class FieldCommand { Readiness, Survey, GroupFinder, Dungeon };
     struct PendingFieldCommand
     {
         ObjectGuid owner;
@@ -3966,10 +3972,10 @@ namespace
         std::string const report = ToLowerAscii(TakeWord(input));
         std::string const rest = TrimCopy(input);
         uint32 before = 0;
-        if (botName.empty() || (report != "hazards" && report != "pull" && report != "loot") ||
+        if (botName.empty() || (report != "hazards" && report != "pull" && report != "loot" && report != "tactical") ||
             (!rest.empty() && (report != "loot" || !TryParseStrictUint32(rest, before) || !before)))
         {
-            handler->SendSysMessage("Syntax: .af survey <bot> <hazards|pull|loot [before]>");
+            handler->SendSysMessage("Syntax: .af survey <bot> <hazards|pull|tactical|loot [before]>");
             return true;
         }
 
@@ -3978,6 +3984,21 @@ namespace
         if (!bot)
         {
             handler->PSendSysMessage("Azeroth Friend [Denied]: %s", message.c_str());
+            return true;
+        }
+        if (report == "tactical")
+        {
+            AzerothFriend::TacticalSignals signals;
+            if (!sAFTacticalFeedback->GetSignalsSnapshot(bot, signals))
+            {
+                handler->PSendSysMessage("No recent tactical snapshot for %s.", bot->GetName());
+                return true;
+            }
+            handler->PSendSysMessage("%s has %u attacker(s), %u nearby hazard(s), %u harmful debuff(s), and %u nearby dead party member(s).%s%s",
+                bot->GetName(), unsigned(signals.threatCount), unsigned(signals.nearbyHazardCount),
+                unsigned(signals.harmfulDebuffCount), unsigned(signals.deadPartyMemberCount),
+                signals.inHazard ? " Standing in a hazard." : "",
+                signals.isEatingOrDrinking ? " Eating or drinking." : signals.needsRecovery ? " Needs recovery." : "");
             return true;
         }
         if (report == "loot")
@@ -3997,6 +4018,58 @@ namespace
                                              : AzerothFriendBotController::PreviewPull(bot, player, message);
         handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", message.c_str());
         return true;
+    }
+
+    bool ExecuteDungeon(ChatHandler* handler, char const* args)
+    {
+        WorldSession* session = nullptr;
+        Player* owner = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend dungeon", session, owner))
+            return handler != nullptr;
+#if HAVE_TORTOISEBOTS
+        if (!IsModuleEnabled() || sScriptMgr.IsBotManaged(owner) ||
+            !AzerothFriendCompat::GetConfigBool("AzerothFriend.BotControl.Enable", false))
+        {
+            handler->SendSysMessage("Azeroth Friend bot integration is disabled for this session.");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string verb = ToLowerAscii(TakeWord(input));
+        if (verb.empty())
+            verb = "status";
+        if (verb != "start" && verb != "pause" && verb != "resume" && verb != "skip" &&
+            verb != "stop" && verb != "status" && verb != "list" && verb != "mode" && verb != "here")
+        {
+            handler->SendSysMessage("Syntax: .af dungeon <start [native run options]|pause|resume|skip|stop|status|list|mode|here>");
+            return true;
+        }
+
+        if (verb == "start")
+        {
+            for (auto const& companion : AzerothFriendBotAdapter::ListOwnedBots(owner))
+            {
+                Player* bot = sObjectAccessor.FindPlayer(companion.guid);
+                uint32 const guid = companion.guid.GetCounter();
+                if (!bot || !bot->GetGroup() || !bot->IsInSameRaidWith(owner))
+                    continue;
+                if (sAFDispatcher->HasActivePlanStep(guid) || AzerothFriendAiControl::IsLeased(bot) ||
+                    AzerothFriendHunt::HasActiveHunt(guid) || AzerothFriendBotController::HasPendingNpcInteraction(guid) ||
+                    AzerothFriendProfessions::HasActiveErrand(guid) || AzerothFriendProfessions::HasActiveFishing(guid))
+                {
+                    handler->PSendSysMessage("Let %s finish current companion work or cancel it before starting a dungeon run.", bot->GetName());
+                    return true;
+                }
+            }
+        }
+
+        std::string const nativeCommand = "bot run " + verb + " " + TrimCopy(input);
+        return TortoiseBots::BotCommands::TryHandleBotCommand(handler, nativeCommand.c_str());
+#else
+        (void)args;
+        handler->SendSysMessage("Dungeon runs require statically linked TortoiseBots.");
+        return true;
+#endif
     }
 
     bool EnqueueFieldCommand(ChatHandler* handler, char const* args, FieldCommand command)
@@ -4036,6 +4109,7 @@ namespace
     bool HandlePartyReady(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::Readiness); }
     bool HandleSurvey(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::Survey); }
     bool HandleGroupFinder(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::GroupFinder); }
+    bool HandleDungeon(ChatHandler* handler, char* args) { return EnqueueFieldCommand(handler, args, FieldCommand::Dungeon); }
 
     bool HandleQuests(ChatHandler* handler, char* args)
     {
@@ -4489,8 +4563,9 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "cancel",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend cancel <botName|@role> [all|queue|plan|fishing|errands|hunt]", nullptr, 0, "", 0, &HandleCancel },
         { "hunt",        SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", nullptr, 0, "", 0, &HandleHunt },
         { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .af quests <bot> [nearby [radius] | accept <questId> | accept_all | turnin <questId> [reward slot]]", nullptr, 0, "", 0, &HandleQuests },
-        { "survey",      SEC_PLAYER,    false, nullptr, "Syntax: .af survey <bot> <hazards|pull|loot [before]>", nullptr, 0, "", 0, &HandleSurvey },
+        { "survey",      SEC_PLAYER,    false, nullptr, "Syntax: .af survey <bot> <hazards|pull|tactical|loot [before]>", nullptr, 0, "", 0, &HandleSurvey },
         { "lft",         SEC_PLAYER,    false, nullptr, "Syntax: .af lft <status|join|role|leave>", nullptr, 0, "", 0, &HandleGroupFinder },
+        { "dungeon",     SEC_PLAYER,    false, nullptr, "Syntax: .af dungeon <start|pause|resume|skip|stop|status|list|mode|here>", nullptr, 0, "", 0, &HandleDungeon },
         { "reset",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend reset", nullptr, 0, "", 0, &HandleReset },
         { "noop",        SEC_PLAYER,    false, nullptr, "", nullptr, 0, "", 0, &HandleNoop },
         { "status",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend status", nullptr, 0, "", 0, &HandleStatus },
@@ -4576,6 +4651,7 @@ namespace AzerothFriend
                 case FieldCommand::Readiness: ExecutePartyReady(&handler, request.args.c_str()); break;
                 case FieldCommand::Survey: ExecuteSurvey(&handler, request.args.c_str()); break;
                 case FieldCommand::GroupFinder: ExecuteGroupFinder(&handler, request.args.c_str()); break;
+                case FieldCommand::Dungeon: ExecuteDungeon(&handler, request.args.c_str()); break;
             }
         }
     }

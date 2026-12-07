@@ -18,6 +18,7 @@ struct OwnedBotSummary
 };
 
 bool IsBotSupportCompiled();
+bool HasNativeDungeonRun(Player* bot); // World thread, including a paused native run.
 bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason);
 std::vector<OwnedBotSummary> ListOwnedBots(Player* issuer);
 Player* FindOwnedBotByName(Player* issuer, std::string const& name, std::string& denyReason);

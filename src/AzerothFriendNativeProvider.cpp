@@ -896,8 +896,6 @@ namespace
 
     bool ShouldBlockMovementLoop(NativeBotSnapshot const& snap, bool planHasAttackStep)
     {
-        if (snap.inHazard)
-            return false;
         if (HasRecentMoveHopWithoutIntent(snap))
             return true;
         if (planHasAttackStep || snap.correlatedOutcomes.empty())
@@ -940,9 +938,9 @@ namespace
            << "Always include at least one step in steps unless action_mode is automatic and only a posture change is needed. "
            << "Summarize the immediate action in the thought. Avoid announcing a different objective from the steps. "
            << "do not repeat failed actions or pick actions whose preconditions fail (e.g. eat_drink/mount in combat, dismount when not mounted). "
-           << "Respect tactical signals when present: if tactical.in_hazard is true, prioritize moving out of the ground hazard (flee or move_hop to safe ground) before attacking or resting; "
+           << "TortoiseBots handles immediate hazards and interrupts. When tactical.in_hazard is true, avoid starting movement or rest steps and give the native reaction room to complete. "
            << "if tactical.is_eating_or_drinking is true and not in_combat, let the companion finish its meal unless an owner_command or emergency requires action; "
-           << "if tactical.interruptible_casts > 0 and tactical.top_interrupt is set while in_combat, prefer interrupt; "
+           << "Treat tactical.top_interrupt as recent encounter context, since the cast may end before a plan dispatches. "
            << "if tactical.needs_recovery is true out of combat and not eating/drinking, prefer eat_drink or wait; "
            << "avoid repeating actions recently marked failed in recent_tactical_feedback. "
            << "When hostile_npcs is present and engagement is appropriate, use attack(guid) with an exact guid from hostile_npcs (never invent guids or use nearby_friendly_npcs guids), attack(master_target=true) when master_has_hostile_target is true, or attack(target=\"<mob name>\") for a named target. "
@@ -2062,6 +2060,8 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
         std::string denyReason;
 
         bool const claimed = bot && AzerothFriendBotController::IsBotClaimed(bot);
+        if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+            continue;
         bool const ownedOnline = bot && bot->IsInWorld() && bot->IsAlive() && owner && owner->IsInWorld() &&
                                  AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason);
 
@@ -2284,7 +2284,7 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
 
             {
                 AzerothFriend::TacticalSignals tac;
-                if (sAFTacticalFeedback->GetSignalsSnapshot(rec.botGuid, tac))
+                if (sAFTacticalFeedback->GetSignalsSnapshot(bot, tac))
                 {
                     snap.isCasting = tac.isCasting;
                     snap.isMounted = tac.isMounted;
@@ -2399,7 +2399,7 @@ void NativeProviderService::DrainResponses()
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !owner || !owner->IsInWorld())
             continue;
         if (!bot->GetMap() || bot->GetMapId() != resp.mapId || bot->GetMap()->GetInstanceId() != resp.instanceId ||
-            AzerothFriendBotController::IsBotClaimed(bot))
+            AzerothFriendBotController::IsBotClaimed(bot) || AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
             continue;
         if (!AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason))
             continue;

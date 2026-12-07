@@ -129,7 +129,8 @@ namespace AzerothFriendBotController
             bool const calculated = finder.calculate(engage.x, engage.y, engage.z, false);
             uint32 const ptype = static_cast<uint32>(finder.getPathType());
             bool const walkable = calculated && (ptype & PATHFIND_NOPATH) == 0 &&
-                (ptype & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_NOT_USING_PATH)) != 0;
+                (ptype & PATHFIND_INCOMPLETE) == 0 && (ptype & PATHFIND_NORMAL) != 0 &&
+                (ptype & PATHFIND_NOT_USING_PATH) == 0;
 
             size_t const beforePush = rawPath.size();
             Movement::PointsArray const& points = finder.getPath();

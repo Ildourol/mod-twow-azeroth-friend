@@ -463,7 +463,7 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJsonCached(Player* bot, T
 
         ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
             bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
-        std::string const tacticalJson = sAFTacticalFeedback->BuildTacticalJson(bot->GetObjectGuid().GetCounter());
+        std::string const tacticalJson = sAFTacticalFeedback->BuildTacticalJson(bot);
         if (!tacticalJson.empty() && tacticalJson != "{}")
             ss << ",\"tactical\":" << tacticalJson;
         if (sAFLiveState)
@@ -502,7 +502,7 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
     bool const isGhost = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST);
     bool const isCasting = bot->IsNonMeleeSpellCasted(false);
     AzerothFriend::TacticalSignals tacticalSig;
-    bool const hasTactical = sAFTacticalFeedback->GetSignalsSnapshot(bot->GetObjectGuid().GetCounter(), tacticalSig);
+    bool const hasTactical = sAFTacticalFeedback->GetSignalsSnapshot(bot, tacticalSig);
     bool const isMounted = hasTactical ? tacticalSig.isMounted : bot->IsMounted();
     bool const isSeated = hasTactical ? tacticalSig.isSeated : (bot->GetStandState() != UNIT_STAND_STATE_STAND);
     bool const isEatingOrDrinking = hasTactical ? tacticalSig.isEatingOrDrinking : false;

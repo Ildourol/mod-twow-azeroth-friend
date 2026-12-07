@@ -1,5 +1,6 @@
 #include "AzerothFriendTacticalFeedback.h"
 #include "AzerothFriendBotAdapter.h"
+#include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendPlayerbot.h"
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <list>
 #include <sstream>
@@ -35,9 +37,14 @@ namespace AzerothFriend
     {
         constexpr float kTacticalScanRadius = 40.0f;
         constexpr uint32 kInterruptMinLeftMs = 350;
-        constexpr uint64 kDefaultFailureBackoffMs = 3000;
         constexpr uint64 kNativeHazardAssistBackoffMs = 2000;
         constexpr size_t kMaxFeedbackEntries = 8;
+
+        uint64 NowSteadyMs()
+        {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
 
         std::string ToLowerCopy(std::string value)
         {
@@ -53,24 +60,20 @@ namespace AzerothFriend
             std::string out = ToLowerCopy(category);
             if (out == "food" || out == "drink" || out == "eat_drink")
                 return "eat_drink";
-            if (out == "flee" || out == "avoid_aoe" || out == "move_hop")
-                return out;
             return out;
         }
 
         bool IsCrowdControlMechanic(uint32 mechanic)
         {
-            // Match Turtle/vMaNGOS Mechanics: charm(1), fear(5), sleep(10), stun(12),
-            // knockout/incapacitate(14), polymorph(17), horror(24).
             switch (mechanic)
             {
-                case 1:
-                case 5:
-                case 10:
-                case 12:
-                case 14:
-                case 17:
-                case 24:
+                case MECHANIC_CHARM:
+                case MECHANIC_FEAR:
+                case MECHANIC_SLEEP:
+                case MECHANIC_STUN:
+                case MECHANIC_KNOCKOUT:
+                case MECHANIC_POLYMORPH:
+                case MECHANIC_HORROR:
                     return true;
                 default:
                     return false;
@@ -98,12 +101,10 @@ namespace AzerothFriend
 
         std::string SafeSpellName(SpellEntry const* spell)
         {
-            if (!spell || !spell->SpellName[0])
-                return "";
-            return AzerothFriendShared::SanitizeUtf8(spell->SpellName[0]);
+            return spell ? SanitizeUTF8(spell->SpellName[0]) : std::string{};
         }
 
-        uint8 RateInterruptPriority(Player* bot, Unit* caster, Spell const* activeSpell, bool isChanneled, uint32& outEndsInMs)
+        uint8 RateInterruptPriority(Player* bot, Unit* caster, Spell* activeSpell, bool isChanneled, uint32& outEndsInMs)
         {
             if (!bot || !caster || !activeSpell)
                 return 0;
@@ -115,13 +116,9 @@ namespace AzerothFriend
             if (!isChanneled && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) == 0)
                 return 0;
 
-            int32 const castTime = const_cast<Spell*>(activeSpell)->GetCastTime();
-            uint32 const castedTime = const_cast<Spell*>(activeSpell)->GetCastedTime();
-            uint32 remainingMs = 0;
-            if (castTime > 0 && static_cast<uint32>(castTime) > castedTime)
-                remainingMs = static_cast<uint32>(castTime) - castedTime;
-
-            if (!isChanneled && castTime > 0 && remainingMs < kInterruptMinLeftMs)
+            // The core's GetCastedTime returns its countdown timer.
+            uint32 const remainingMs = activeSpell->GetCastedTime();
+            if (remainingMs < kInterruptMinLeftMs)
                 return 0;
 
             outEndsInMs = remainingMs;
@@ -168,11 +165,15 @@ namespace AzerothFriend
             float nearestPosY = 0.0f;
             float nearestPosZ = 0.0f;
             float nearestRadius = 0.0f;
+            unsigned inspected = 0;
 
             void Visit(DynamicObjectMapType& objects)
             {
                 for (auto& reference : objects)
                 {
+                    if (inspected >= 96)
+                        break;
+                    ++inspected;
                     DynamicObject* object = reference.getSource();
                     if (!object || !object->IsInWorld() || object->GetType() != DYNAMIC_OBJECT_AREA_SPELL ||
                         !bot->IsWithinDistInMap(object, kTacticalScanRadius) || object->GetRadius() <= 0.0f ||
@@ -187,10 +188,9 @@ namespace AzerothFriend
                     float const radius = object->GetRadius();
                     ++hazardCount;
 
-                    if (dist <= radius + 0.5f)
-                        inHazard = true;
-
-                    if (nearestSpellId == 0 || dist < nearestDist)
+                    bool const containsBot = dist <= radius + 0.5f;
+                    if (nearestSpellId == 0 || (containsBot && !inHazard) ||
+                        (containsBot == inHazard && dist < nearestDist))
                     {
                         nearestDist = dist;
                         nearestSpellId = object->GetSpellId();
@@ -200,6 +200,7 @@ namespace AzerothFriend
                         nearestPosZ = object->GetPositionZ();
                         nearestRadius = radius;
                     }
+                    inHazard = inHazard || containsBot;
                 }
             }
 
@@ -219,13 +220,15 @@ namespace AzerothFriend
             return;
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
-        uint64 const nowMs = AzerothFriendUtilities::NowSteadyMs();
+        uint64 const nowMs = NowSteadyMs();
         TacticalSignals sig;
         sig.botGuid = botGuid;
+        sig.mapId = bot->GetMapId();
+        sig.instanceId = bot->GetInstanceId();
         sig.updatedAt = sWorld.GetGameTime();
 
         sig.isMounted = bot->IsMounted();
-        sig.isSeated = (bot->GetStandState() != UNIT_STAND_STATE_STAND);
+        sig.isSeated = bot->GetStandState() == UNIT_STAND_STATE_SIT;
         sig.isCasting = bot->IsNonMeleeSpellCasted(false);
         sig.threatCount = static_cast<uint16>(std::min<size_t>(bot->GetAttackers().size(), 0xFFFFu));
 
@@ -241,12 +244,10 @@ namespace AzerothFriend
 
             if (holder->IsPositive())
             {
-                std::string const lowerName = ToLowerCopy(SafeSpellName(proto));
-                if (lowerName == "food" || lowerName == "drink" ||
-                    lowerName.find("refreshment") != std::string::npos)
-                {
-                    sig.isEatingOrDrinking = true;
-                }
+                for (uint8 effect = 0; sig.isSeated && !sig.isEatingOrDrinking && effect < MAX_EFFECT_INDEX; ++effect)
+                    if (Aura* aura = holder->GetAuraByEffectIndex(SpellEffectIndex(effect)))
+                        sig.isEatingOrDrinking = aura->GetModifier()->m_auraname == SPELL_AURA_MOD_REGEN ||
+                            aura->GetModifier()->m_auraname == SPELL_AURA_MOD_POWER_REGEN;
             }
             else
             {
@@ -308,9 +309,21 @@ namespace AzerothFriend
 
         // Survey nearby hostile creatures for active interruptible casts.
         std::list<Creature*> creatures;
-        MaNGOS::AnyUnitInObjectRangeCheck cCheck(bot, kTacticalScanRadius);
-        MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> cSearcher(creatures, cCheck);
-        Cell::VisitGridObjects(bot, cSearcher, kTacticalScanRadius);
+        if (bot->IsInCombat() || (verifiedOwner && verifiedOwner->IsInCombat()))
+        {
+            unsigned inspected = 0;
+            auto cCheck = [&](Creature* creature)
+            {
+                if (inspected >= 96 || creatures.size() >= 24)
+                    return false;
+                ++inspected;
+                return creature &&
+                    creature->IsInCombat() && bot->IsWithinDistInMap(creature, kTacticalScanRadius) &&
+                    (creature->GetCurrentSpell(CURRENT_GENERIC_SPELL) || creature->GetCurrentSpell(CURRENT_CHANNELED_SPELL));
+            };
+            MaNGOS::CreatureListSearcher<decltype(cCheck)> cSearcher(creatures, cCheck);
+            Cell::VisitGridObjects(bot, cSearcher, kTacticalScanRadius);
+        }
 
         for (Creature* c : creatures)
         {
@@ -363,12 +376,15 @@ namespace AzerothFriend
                                                                TacticalSignals const& signals, uint64 nowMs)
     {
 #if HAVE_TORTOISEBOTS
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || AzerothFriendBotController::IsBotClaimed(bot))
             return;
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
-        if (IsInBackoff(botGuid, "native_hazard_assist"))
-            return;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (nowMs < _states[botGuid].nextHazardAssistMs)
+                return;
+        }
 
         PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
         if (!ai)
@@ -383,17 +399,14 @@ namespace AzerothFriend
         {
             if (ai::Value<ai::Hazard>* addHazard = ctx->GetValue<ai::Hazard>("add hazard"))
             {
-                float const radius = std::min(15.0f, std::max(2.0f, signals.nearestHazardRadius));
-                ai::WorldPosition pos(signals.nearestHazardX, signals.nearestHazardY, signals.nearestHazardZ, bot->GetMapId());
-                ai::Hazard hazard(pos, static_cast<uint64>(sWorld.GetGameTime() + 4), radius);
+                float const radius = signals.nearestHazardRadius;
+                ai::WorldPosition pos(bot->GetMapId(), signals.nearestHazardX, signals.nearestHazardY, signals.nearestHazardZ);
+                ai::Hazard hazard(pos, 4, radius);
                 addHazard->Set(std::move(hazard));
                 {
                     std::lock_guard<std::mutex> lock(_mutex);
-                    _states[botGuid].backoffUntilMs["native_hazard_assist"] = nowMs + kNativeHazardAssistBackoffMs;
+                    _states[botGuid].nextHazardAssistMs = nowMs + kNativeHazardAssistBackoffMs;
                 }
-                RecordActionFeedback(botGuid, "avoid_aoe", true,
-                    signals.nearestHazardSpellName.empty() ? "Registered ground hazard with native AI"
-                                                           : ("Registered hazard: " + signals.nearestHazardSpellName));
             }
         }
 #else
@@ -404,13 +417,19 @@ namespace AzerothFriend
 #endif
     }
 
-    bool TacticalFeedbackService::GetSignalsSnapshot(uint32 botGuid, TacticalSignals& outSignals) const
+    bool TacticalFeedbackService::GetSignalsSnapshot(Player const* bot, TacticalSignals& outSignals) const
     {
-        std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _states.find(botGuid);
-        if (it == _states.end() || it->second.signals.botGuid == 0)
+        if (!bot || !bot->IsInWorld() || !bot->GetMap())
             return false;
-        outSignals = it->second.signals;
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(bot->GetObjectGuid().GetCounter());
+        if (it == _states.end())
+            return false;
+        TacticalSignals const& signals = it->second.signals;
+        if (!signals.botGuid || signals.mapId != bot->GetMapId() || signals.instanceId != bot->GetInstanceId() ||
+            sWorld.GetGameTime() - signals.updatedAt > 3)
+            return false;
+        outSignals = signals;
         return true;
     }
 
@@ -421,12 +440,11 @@ namespace AzerothFriend
             return;
 
         std::string const norm = NormalizeCategory(category);
-        uint64 const nowMs = AzerothFriendUtilities::NowSteadyMs();
         TacticalFeedbackEntry entry;
         entry.timestamp = sWorld.GetGameTime();
         entry.category = norm;
         entry.ok = ok;
-        entry.detail = AzerothFriendShared::Utf8Truncate(AzerothFriendShared::SanitizeUtf8(detail), 180);
+        entry.detail = Utf8Truncate(SanitizeUTF8(detail), 180);
 
         std::lock_guard<std::mutex> lock(_mutex);
         BotTacticalState& state = _states[botGuid];
@@ -434,22 +452,6 @@ namespace AzerothFriend
         while (state.feedback.size() > kMaxFeedbackEntries)
             state.feedback.pop_front();
 
-        if (!ok)
-            state.backoffUntilMs[norm] = nowMs + kDefaultFailureBackoffMs;
-        else
-            state.backoffUntilMs.erase(norm);
-    }
-
-    bool TacticalFeedbackService::IsInBackoff(uint32 botGuid, std::string const& category) const
-    {
-        std::string const norm = NormalizeCategory(category);
-        uint64 const nowMs = AzerothFriendUtilities::NowSteadyMs();
-        std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _states.find(botGuid);
-        if (it == _states.end())
-            return false;
-        auto bIt = it->second.backoffUntilMs.find(norm);
-        return bIt != it->second.backoffUntilMs.end() && nowMs < bIt->second;
     }
 
     std::vector<TacticalFeedbackEntry> TacticalFeedbackService::GetRecentFeedback(uint32 botGuid, size_t maxCount) const
@@ -466,10 +468,10 @@ namespace AzerothFriend
         return out;
     }
 
-    std::string TacticalFeedbackService::BuildTacticalJson(uint32 botGuid) const
+    std::string TacticalFeedbackService::BuildTacticalJson(Player const* bot) const
     {
         TacticalSignals sig;
-        if (!GetSignalsSnapshot(botGuid, sig))
+        if (!GetSignalsSnapshot(bot, sig))
             return "{}";
 
         std::ostringstream ss;

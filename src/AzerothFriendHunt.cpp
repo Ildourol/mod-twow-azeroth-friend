@@ -698,6 +698,11 @@ void Update(uint32 diffMs)
         Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid));
         Player* master = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, session.masterGuid));
         std::string denyReason;
+        if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+        {
+            g_huntSessions.erase(it);
+            continue;
+        }
         if (!bot || !master || !bot->IsInWorld() || !master->IsInWorld() ||
             !AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, denyReason))
         {

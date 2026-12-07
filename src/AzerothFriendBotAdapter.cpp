@@ -29,6 +29,7 @@
 #include "runtime/BotActivityLease.h"
 #include "runtime/BotManager.h"
 #include "runtime/ClaimLifecycle.h"
+#include "runtime/CommandedGroupQuery.h"
 #include "runtime/HireLifecycle.h"
 #include "runtime/PlayerbotAIStorage.h"
 #endif
@@ -130,6 +131,16 @@ bool IsBotSupportCompiled()
 #if HAVE_TORTOISEBOTS
     return true;
 #else
+    return false;
+#endif
+}
+
+bool HasNativeDungeonRun(Player* bot)
+{
+#if HAVE_TORTOISEBOTS
+    return bot && TortoiseBots::BotCommands::BoundRunPlanMap(bot) != 0;
+#else
+    (void)bot;
     return false;
 #endif
 }
