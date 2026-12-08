@@ -298,7 +298,7 @@ namespace AzerothFriendActionRegistry
                 { "quest_summary",       "quest", "[all]",                   "Show quest log summary or list all quests with links.", "quests", false },
                 { "trainer",             "quest", "",                        "Train new class abilities at a nearby trainer.", "trainer", false },
                 { "trainer_learn",       "quest", "",                        "Learn available abilities from the selected trainer.", "trainer", false },
-                { "talents",             "quest", "",                        "Auto-assign talent points.", "auto talents", false },
+                { "talents",             "quest", "[spec|auto|reset]",       "Show, assign, reset, or switch talent specialization (spec name, talent link, auto, or reset).", "talents", false },
                 { "rpg_status",          "rpg", "state,[id]",                "Set RPG state.", "", false },
                 { "rpg_do_quest",        "rpg", "id",                        "Switch to RPG quest state on any valid quest ID or link.", "", false },
 

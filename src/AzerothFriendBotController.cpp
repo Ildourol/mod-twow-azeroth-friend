@@ -3,6 +3,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
 #include "AzerothFriendMovement.h"
 #include "AzerothFriendNeeds.h"
@@ -13,6 +14,8 @@
 #include "AzerothFriendTravel.h"
 #include "AzerothFriendWorldIndex.h"
 #include "Chat/Chat.h"
+#include "Database/DBCStores.h"
+#include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
 #include "LootMgr.h"
 #include "Maps/CellImpl.h"
@@ -60,7 +63,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <limits>
+#include <list>
 #include <mutex>
 #include <regex>
 #include <sstream>
@@ -77,6 +82,56 @@ namespace AzerothFriendBotController
         std::mutex s_travelMutex;
         std::unordered_map<uint32, AutopilotTrip> s_activeTravels;
         std::unordered_map<uint32, bool> s_stuckLateralFlip;
+        constexpr float kFreeRoamActionRange = 120.0f;
+
+#if HAVE_TORTOISEBOTS
+        constexpr float kAttackNameRange = 45.0f;
+        constexpr float kDirectiveFallbackRange = 35.0f;
+        constexpr size_t kMaxAttackPackTargets = 5;
+        constexpr auto kAttackPackIdleTimeout = std::chrono::minutes(2);
+
+        struct AttackPack
+        {
+            ObjectGuid owner;
+            uint32 mapId;
+            uint32 instanceId;
+            ObjectGuid engaged;
+            std::deque<ObjectGuid> remaining;
+            std::chrono::steady_clock::time_point expires;
+        };
+
+        // Pack orders are created, advanced and cancelled on the world thread.
+        std::unordered_map<uint32, AttackPack> s_attackPacks;
+
+        std::string NormalizeTokenLower(std::string const& input);
+#endif
+
+        struct QuestItemDropCacheEntry
+        {
+            std::vector<uint32> creatureEntries;
+            std::vector<uint32> goEntries;
+        };
+        std::mutex s_questDropCacheMutex;
+        std::unordered_map<uint32, QuestItemDropCacheEntry> s_questDropCache;
+        std::deque<uint32> s_questDropCacheOrder;
+
+        std::string ResolveSpellFocusLabel(uint32 focusId, std::string const& fallbackName)
+        {
+            switch (focusId)
+            {
+                case 1: return "Anvil";
+                case 2: return "Loom";
+                case 3: return "Forge";
+                case 4: return "Cooking Fire";
+                case 8: return "Moonwell";
+                case 9: return "Alchemy Lab";
+                default: break;
+            }
+            std::string const idxName = AzerothFriendWorldIndex::SpellFocusName(focusId);
+            if (!idxName.empty() && idxName != "a crafting station")
+                return idxName;
+            return fallbackName;
+        }
 
 #if HAVE_TORTOISEBOTS
         struct HostileAreaSurvey
@@ -92,7 +147,17 @@ namespace AzerothFriendBotController
                 {
                     DynamicObject* object = reference.getSource();
                     if (!object || !object->IsInWorld() || object->GetType() != DYNAMIC_OBJECT_AREA_SPELL ||
-                        !bot->IsWithinDistInMap(object, 60.0f) || object->GetRadius() <= 0.0f || !object->IsHostileTo(bot))
+                        !bot->IsWithinDistInMap(object, 60.0f) || object->GetRadius() <= 0.0f ||
+                        static_cast<int32>(object->GetDuration()) <= 0)
+                        continue;
+                    WorldObject* caster = object->GetCaster();
+                    if (!caster)
+                        continue;
+                    Unit* casterUnit = object->GetUnitCaster();
+                    bool const casterPlayerControlled = casterUnit && casterUnit->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+                    if (casterPlayerControlled && caster->IsFriendlyTo(bot))
+                        continue;
+                    if (object->GetEffIndex() >= MAX_EFFECT_INDEX)
                         continue;
                     SpellEntry const* spell = sSpellMgr.GetSpellEntry(object->GetSpellId());
                     if (!spell || spell->IsPositiveEffect(object->GetEffIndex()))
@@ -129,8 +194,8 @@ namespace AzerothFriendBotController
             bool const calculated = finder.calculate(engage.x, engage.y, engage.z, false);
             uint32 const ptype = static_cast<uint32>(finder.getPathType());
             bool const walkable = calculated && (ptype & PATHFIND_NOPATH) == 0 &&
-                (ptype & PATHFIND_INCOMPLETE) == 0 && (ptype & PATHFIND_NORMAL) != 0 &&
-                (ptype & PATHFIND_NOT_USING_PATH) == 0;
+                (ptype & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) != 0 &&
+                (ptype & (PATHFIND_NOT_USING_PATH | PATHFIND_SHORTCUT)) == 0;
 
             size_t const beforePush = rawPath.size();
             Movement::PointsArray const& points = finder.getPath();
@@ -315,6 +380,21 @@ namespace AzerothFriendBotController
 #endif
         }
 
+#if HAVE_TORTOISEBOTS
+        void DisableFollowForFreeRoam(PlayerbotAI* ai)
+        {
+            if (sAzerothFriendConfig->autonomyFreeRoam)
+                ai->ChangeStrategy("-follow", BotState::BOT_STATE_ALL);
+        }
+
+        float AttackEngagementRange()
+        {
+            return sAzerothFriendConfig->autonomyFreeRoam
+                ? std::max(kFreeRoamActionRange, sPlayerbotAIConfig.reactDistance)
+                : sPlayerbotAIConfig.reactDistance;
+        }
+#endif
+
         std::unordered_map<uint64, uint32> sLastEmoteTimestamps;
         std::mutex s_emoteMutex;
         constexpr uint32 MIN_EMOTE_INTERVAL_SEC = 3;
@@ -378,7 +458,8 @@ namespace AzerothFriendBotController
             entry.rewardChoice = rewardChoice;
             entry.param = param;
             entry.expiresAtMs = now + static_cast<uint64>(timeoutSec) * 1000ULL;
-            entry.nextMoveAtMs = now + 2000ULL;
+            entry.nextMoveAtMs = now + 1500ULL;
+            AzerothFriendAiControl::AcquireNpcHold(bot, timeoutSec + 12);
             std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
             s_pendingNpcInteractions[entry.botGuid] = std::move(entry);
         }
@@ -409,6 +490,9 @@ namespace AzerothFriendBotController
 
     void ClearPendingNpcInteractions()
     {
+#if HAVE_TORTOISEBOTS
+        s_attackPacks.clear();
+#endif
         {
             std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
             s_pendingNpcInteractions.clear();
@@ -439,11 +523,14 @@ namespace AzerothFriendBotController
         float const destX = x + std::cos(angle) * approachDist;
         float const destY = y + std::sin(angle) * approachDist;
 
-        if (AzerothFriendPlayerbotActions::MoveToCoords(bot, destX, destY, z, 0.0f))
+        if (MoveTo(bot, destX, destY, z, 0.0f))
             return true;
 #if HAVE_TORTOISEBOTS
-        if (PlayerbotAI* ai = GetVerifiedAi(bot))
-            return AzerothFriendMovement::MoveTo(ai, destX, destY, z, true);
+        if (PlayerbotAI* ai = GetVerifiedAi(bot); ai && AzerothFriendMovement::MoveTo(ai, destX, destY, z, true))
+        {
+            DisableFollowForFreeRoam(ai);
+            return true;
+        }
 #endif
         return false;
     }
@@ -457,7 +544,8 @@ namespace AzerothFriendBotController
 
     bool MoveTo(Player* bot, float x, float y, float z, float range)
     {
-        if (!bot || !bot->IsInWorld())
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        if (!bot || !bot->IsInWorld() || !ai)
             return false;
 
         if (std::isnan(x) || std::isnan(y) || std::isnan(z) || std::isinf(x) || std::isinf(y) || std::isinf(z))
@@ -468,10 +556,12 @@ namespace AzerothFriendBotController
         float const dz = z - bot->GetPositionZ();
         float const dist = std::sqrt(dx * dx + dy * dy + dz * dz);
 
-        if (dist <= range)
-            return true;
-
-        return AzerothFriendPlayerbotActions::MoveToCoords(bot, x, y, z, range);
+        bool const accepted = dist <= range || AzerothFriendPlayerbotActions::MoveToCoords(bot, x, y, z, range);
+#if HAVE_TORTOISEBOTS
+        if (accepted)
+            DisableFollowForFreeRoam(ai);
+#endif
+        return accepted;
     }
 
 #if HAVE_TORTOISEBOTS
@@ -505,9 +595,10 @@ namespace AzerothFriendBotController
             if (auto* wait = context->GetValue<uint8>("wait for attack time"))
                 wait->Set(0);
 
-            if (!order.Attack(owner ? owner : bot, target, sPlayerbotAIConfig.reactDistance, true))
+            if (!order.Attack(owner ? owner : bot, target, AttackEngagementRange(), true))
                 return false;
 
+            DisableFollowForFreeRoam(ai);
             ObjectGuid const guid = target->GetObjectGuid();
             bot->SetSelectionGuid(guid);
             context->GetValue<ObjectGuid>("attack target")->Set(guid);
@@ -527,6 +618,93 @@ namespace AzerothFriendBotController
             context->GetValue<bool>("has attackers")->Reset();
             return true;
         }
+
+        bool IsAttackPackTarget(Player* bot, Unit* target, float range)
+        {
+            if (!target || target == bot || !target->IsInWorld() || !target->IsAlive() ||
+                !bot->IsWithinDistInMap(target, range) || !bot->IsHostileTo(target) ||
+                !bot->IsValidAttackTarget(target) ||
+                target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_NOT_SELECTABLE))
+                return false;
+
+            if (Creature* creature = target->ToCreature())
+            {
+                if (creature->IsInEvadeMode() || creature->IsEvadeBecauseTargetNotReachable())
+                    return false;
+                if (CreatureInfo const* info = creature->GetCreatureInfo())
+                    return info->type != CREATURE_TYPE_CRITTER;
+            }
+            return true;
+        }
+
+        bool AdvanceAttackPack(Player* bot, PlayerbotAI* ai, AttackPack& pack)
+        {
+            while (!pack.remaining.empty())
+            {
+                ObjectGuid const guid = pack.remaining.front();
+                pack.remaining.pop_front();
+                Unit* target = bot->GetMap()->GetUnit(guid);
+                if (IsAttackPackTarget(bot, target, AttackEngagementRange()) &&
+                    EngageExactTarget(bot, ai, ai->GetLiveMaster(), target))
+                {
+                    pack.engaged = guid;
+                    pack.expires = std::chrono::steady_clock::now() + kAttackPackIdleTimeout;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void UpdateAttackPacks()
+        {
+            if (!sAzerothFriendConfig->enable)
+            {
+                s_attackPacks.clear();
+                return;
+            }
+
+            auto const now = std::chrono::steady_clock::now();
+            for (auto it = s_attackPacks.begin(); it != s_attackPacks.end();)
+            {
+                AttackPack& pack = it->second;
+                Player* bot = FindPlayerByCounter(it->first);
+                PlayerbotAI* ai = bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsTaxiFlying() &&
+                    bot->GetMapId() == pack.mapId && bot->GetInstanceId() == pack.instanceId &&
+                    (bot->IsInCombat() || now < pack.expires) ? GetVerifiedAi(bot) : nullptr;
+                Player* owner = ai ? ai->GetLiveMaster() : nullptr;
+                if (!owner || owner->GetObjectGuid() != pack.owner || AzerothFriendBotAdapter::HasNativeDungeonRun(bot) ||
+                    AzerothFriendAiControl::HasActiveNpcHold(it->first) ||
+                    ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) ||
+                    ai->HasStrategy("passive", BotState::BOT_STATE_COMBAT) ||
+                    (sAzerothFriendConfig->autonomyFreeRoam && ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT)))
+                {
+                    it = s_attackPacks.erase(it);
+                    continue;
+                }
+
+                ObjectGuid const ordered = ai->GetAiObjectContext()->GetValue<ObjectGuid>("explicit attack target")->Get();
+                Unit* engaged = bot->GetMap()->GetUnit(pack.engaged);
+                bool const engagedIsViable = IsAttackPackTarget(bot, engaged, AttackEngagementRange());
+                if ((ordered && ordered != pack.engaged) || (!ordered && engagedIsViable))
+                {
+                    it = s_attackPacks.erase(it);
+                    continue;
+                }
+                if (bot->IsInCombat())
+                    pack.expires = now + kAttackPackIdleTimeout;
+                if (bot->IsInCombat() || engagedIsViable || AzerothFriendAiControl::IsLeased(bot))
+                {
+                    ++it;
+                    continue;
+                }
+
+                if (AdvanceAttackPack(bot, ai, pack) && !pack.remaining.empty())
+                    ++it;
+                else
+                    it = s_attackPacks.erase(it);
+            }
+        }
+
         bool ExecuteNpcGossipWithFallback(Player* bot, PlayerbotAI* ai, Creature* targetNpc)
         {
             if (!bot || !ai || !targetNpc)
@@ -586,7 +764,7 @@ namespace AzerothFriendBotController
         Unit* target = FindPlayerByCounter(targetGuid);
         if (!target)
         {
-            float const range = sPlayerbotAIConfig.reactDistance;
+            float const range = AttackEngagementRange();
             std::list<Creature*> nearby;
             MaNGOS::AnyUnitInObjectRangeCheck check(bot, range);
             MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
@@ -603,6 +781,167 @@ namespace AzerothFriendBotController
         return EngageExactTarget(bot, ai, ai->GetLiveMaster(), target);
 #else
         return false;
+#endif
+    }
+
+    bool AttackMultipleTargets(Player* bot, std::vector<uint32> const& targetGuids,
+                               std::string const& nameQuery, std::string& outMessage)
+    {
+        return AttackMultipleTargets(bot, targetGuids, std::vector<std::string>{nameQuery}, outMessage);
+    }
+
+    bool AttackMultipleTargets(Player* bot, std::vector<uint32> const& targetGuids,
+                               std::vector<std::string> const& nameQueries, std::string& outMessage,
+                               bool allowDirectiveFallback)
+    {
+#if !HAVE_TORTOISEBOTS
+        (void)bot;
+        (void)targetGuids;
+        (void)nameQueries;
+        (void)allowDirectiveFallback;
+        outMessage = "TortoiseBots support not compiled.";
+        return false;
+#else
+        PlayerbotAI* ai = GetVerifiedAi(bot);
+        Player* owner = ai ? ai->GetLiveMaster() : nullptr;
+        if (!owner || !bot->IsAlive() || !bot->GetMap() || bot->IsTaxiFlying())
+        {
+            outMessage = "attack: bot cannot engage or has no verified owner.";
+            return false;
+        }
+        if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+        {
+            outMessage = "attack: a native dungeon run controls the companion.";
+            return false;
+        }
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        AzerothFriendAiControl::ClearNpcHold(bot, "combat_direction");
+
+        std::vector<std::string> names;
+        bool anyNearbyHostile = false;
+        for (std::string const& query : nameQueries)
+        {
+            std::string name = NormalizeTokenLower(query);
+            if (name == "*")
+            {
+                anyNearbyHostile = true;
+                continue;
+            }
+            if (name.empty())
+                continue;
+            names.push_back(name);
+            // Owner directions often refer to a type of mob in the plural.
+            if (name.size() >= 6 && name.compare(name.size() - 6, 6, "wolves") == 0)
+                names.push_back(name.substr(0, name.size() - 6) + "wolf");
+            else if (name.size() >= 4 && name.back() == 's' && name[name.size() - 2] != 's')
+                names.push_back(name.substr(0, name.size() - 1));
+        }
+
+        bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
+        float const nameRange = freeRoam ? kFreeRoamActionRange : kAttackNameRange;
+        float const fallbackRange = freeRoam ? kFreeRoamActionRange : kDirectiveFallbackRange;
+        float const engagementRange = AttackEngagementRange();
+        float const scanRange = targetGuids.empty() ? nameRange : std::max(nameRange, engagementRange);
+        std::list<Unit*> nearby;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, scanRange);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+        Cell::VisitGridObjects(bot, searcher, scanRange);
+        Cell::VisitWorldObjects(bot, searcher, scanRange);
+
+        std::vector<Unit*> matches;
+        std::unordered_set<uint32> const guidSet(targetGuids.begin(), targetGuids.end());
+        std::unordered_set<ObjectGuid> seen;
+        Unit* fallback = nullptr;
+        for (Unit* target : nearby)
+        {
+            if (!IsAttackPackTarget(bot, target, scanRange) || !seen.insert(target->GetObjectGuid()).second)
+                continue;
+
+            float const distance = bot->GetDistance(target);
+            if (distance <= fallbackRange && (!fallback || distance < bot->GetDistance(fallback)))
+                fallback = target;
+
+            bool match = distance <= engagementRange && guidSet.count(target->GetObjectGuid().GetCounter()) != 0;
+            if (!match && distance <= nameRange)
+            {
+                match = anyNearbyHostile && target->IsCreature();
+                if (!match && !names.empty())
+                {
+                    std::string const name = NormalizeTokenLower(target->GetName());
+                    match = std::any_of(names.begin(), names.end(),
+                        [&name](std::string const& query) { return name.find(query) != std::string::npos; });
+                }
+            }
+            if (match)
+                matches.push_back(target);
+        }
+
+        std::sort(matches.begin(), matches.end(), [bot](Unit* left, Unit* right)
+        {
+            return bot->GetDistance(left) < bot->GetDistance(right);
+        });
+        if (matches.size() > kMaxAttackPackTargets)
+            matches.resize(kMaxAttackPackTargets);
+
+        bool usedFallback = false;
+        if (matches.empty() && allowDirectiveFallback && fallback && sAFLiveState)
+        {
+            AzerothFriend::BotControlRecord control;
+            if (sAFLiveState->GetBotControl(botGuid, control) &&
+                (control.standingDirectiveKind == "grind" || control.standingDirectiveKind == "attack_en_route"))
+            {
+                matches.push_back(fallback);
+                usedFallback = true;
+            }
+        }
+        if (matches.empty())
+        {
+            outMessage = "attack: no matching live, attackable hostile targets in range.";
+            return false;
+        }
+
+        AttackPack pack{owner->GetObjectGuid(), bot->GetMapId(), bot->GetInstanceId(), {}, {}, {}};
+        for (Unit* target : matches)
+            pack.remaining.push_back(target->GetObjectGuid());
+
+        if (!AdvanceAttackPack(bot, ai, pack))
+        {
+            outMessage = "attack: TortoiseBots could not engage any matching target.";
+            return false;
+        }
+
+        Unit* primary = bot->GetMap()->GetUnit(pack.engaged);
+        outMessage = usedFallback ? "attack: engaging nearby fallback " : "attack: engaging ";
+        outMessage += primary ? primary->GetName() : "target";
+        if (!pack.remaining.empty())
+        {
+            outMessage += " with " + std::to_string(pack.remaining.size()) + " more queued";
+            s_attackPacks.insert_or_assign(botGuid, std::move(pack));
+        }
+        else
+            CancelAttackPack(botGuid);
+        outMessage += ".";
+        return true;
+#endif
+    }
+
+    bool HasActiveAttackPack(uint32 botGuid)
+    {
+#if HAVE_TORTOISEBOTS
+        return s_attackPacks.find(botGuid) != s_attackPacks.end();
+#else
+        (void)botGuid;
+        return false;
+#endif
+    }
+
+    void CancelAttackPack(uint32 botGuid)
+    {
+#if HAVE_TORTOISEBOTS
+        s_attackPacks.erase(botGuid);
+#else
+        (void)botGuid;
 #endif
     }
 
@@ -827,6 +1166,8 @@ namespace AzerothFriendBotController
         };
 
         uint32 const requiredFlag = npcFlagForKind(kindLower);
+        float const scanRange = sAzerothFriendConfig->autonomyFreeRoam ? kFreeRoamActionRange : 60.0f;
+        float const approachRange = sAzerothFriendConfig->autonomyFreeRoam ? kFreeRoamActionRange : 100.0f;
         Creature* targetNpc = nullptr;
 
         if (queryLower.empty() || queryLower == "target" || queryLower == "selected" || queryLower == "npc")
@@ -883,10 +1224,10 @@ namespace AzerothFriendBotController
                     if (!targetNpc)
                     {
                         std::list<Creature*> nearby;
-                        QuestRangeCreatureCheck cCheck{ bot, 60.0f };
+                        QuestRangeCreatureCheck cCheck{ bot, scanRange };
                         MaNGOS::CreatureListSearcher<QuestRangeCreatureCheck> cSearcher(nearby, cCheck);
-                        Cell::VisitGridObjects(bot, cSearcher, 60.0f);
-                        float bestDist = 61.0f;
+                        Cell::VisitGridObjects(bot, cSearcher, scanRange);
+                        float bestDist = scanRange + 1.0f;
                         for (Creature* c : nearby)
                         {
                             if (!c || !c->IsAlive() || bot->IsHostileTo(c) || c->GetInstanceId() != bot->GetInstanceId())
@@ -911,16 +1252,16 @@ namespace AzerothFriendBotController
             else
             {
                 std::list<Creature*> nearby;
-                QuestRangeCreatureCheck cCheck{ bot, 60.0f };
+                QuestRangeCreatureCheck cCheck{ bot, scanRange };
                 MaNGOS::CreatureListSearcher<QuestRangeCreatureCheck> cSearcher(nearby, cCheck);
-                Cell::VisitGridObjects(bot, cSearcher, 60.0f);
+                Cell::VisitGridObjects(bot, cSearcher, scanRange);
 
                 Creature* bestExact = nullptr;
-                float bestExactDist = 61.0f;
+                float bestExactDist = scanRange + 1.0f;
                 Creature* bestSub = nullptr;
-                float bestSubDist = 61.0f;
+                float bestSubDist = scanRange + 1.0f;
                 Creature* bestFlag = nullptr;
-                float bestFlagDist = 61.0f;
+                float bestFlagDist = scanRange + 1.0f;
                 uint32 const queryServiceFlag = npcFlagForKind(queryLower);
 
                 for (Creature* c : nearby)
@@ -983,7 +1324,7 @@ namespace AzerothFriendBotController
                              (dist <= INTERACTION_DISTANCE);
         if (!inRange)
         {
-            if (dist > 60.0f)
+            if (dist > approachRange)
             {
                 outMessage = "talk_to: " + std::string(targetNpc->GetName()) + " is out of interaction range (" +
                              std::to_string(static_cast<uint32>(std::round(dist))) + "y).";
@@ -1007,6 +1348,7 @@ namespace AzerothFriendBotController
         {
             if (kindLower == "trainer" && targetNpc->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_TRAINER))
                 AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
+            DisableFollowForFreeRoam(ai);
             AzerothFriendAiControl::AcquireNpcHold(bot);
         }
         outMessage = ok
@@ -1065,6 +1407,11 @@ namespace AzerothFriendBotController
         AzerothFriendAiControl::ClearNpcHold(bot, "follow");
 
 #if HAVE_TORTOISEBOTS
+        if (sAzerothFriendConfig->autonomyFreeRoam)
+        {
+            AzerothFriendHunt::CancelHuntForOrder(bot, "follow order", false);
+            CancelAttackPack(bot->GetObjectGuid().GetCounter());
+        }
         CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "come");
         if (ai->GetAiObjectContext())
@@ -1600,12 +1947,21 @@ namespace AzerothFriendBotController
         bool const crossMap = (bot->GetMapId() != mapId);
         float const dist = crossMap ? 999999.0f : bot->GetDistance(x, y, z);
 
-        if (!crossMap && dist <= 60.0f)
+        constexpr float kNearbyRange = 60.0f;
+        float const directRange = sAzerothFriendConfig->autonomyFreeRoam ? kFreeRoamActionRange : kNearbyRange;
+        if (!crossMap && dist <= directRange)
         {
             CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
-            bool const ok = MoveTo(bot, x, y, z, clampedRadius);
-            outMessage = ok ? "travel_to: moving to nearby destination." : "travel_to: movement failed.";
-            return ok;
+            if (MoveTo(bot, x, y, z, clampedRadius))
+            {
+                outMessage = "travel_to: moving to nearby destination.";
+                return true;
+            }
+            if (dist <= kNearbyRange)
+            {
+                outMessage = "travel_to: movement failed.";
+                return false;
+            }
         }
 
         AutopilotTrip trip;
@@ -1622,6 +1978,9 @@ namespace AzerothFriendBotController
             std::lock_guard<std::mutex> lock(s_travelMutex);
             s_activeTravels[bot->GetObjectGuid().GetCounter()] = std::move(trip);
         }
+#if HAVE_TORTOISEBOTS
+        DisableFollowForFreeRoam(ai);
+#endif
         outMessage = crossMap ? "travel_to: cross-map travel started." : "travel_to: long-range travel started.";
         return true;
     }
@@ -3991,6 +4350,263 @@ namespace AzerothFriendBotController
         return ss.str();
     }
 
+    void GetQuestItemDropSources(uint32 itemId, std::vector<uint32>& outCreatureEntries, std::vector<uint32>& outGoEntries)
+    {
+        outCreatureEntries.clear();
+        outGoEntries.clear();
+        if (itemId == 0)
+            return;
+
+        constexpr size_t kMaxCachedItems = 512;
+        constexpr size_t kMaxSourcesPerType = 128;
+
+        {
+            std::lock_guard<std::mutex> lock(s_questDropCacheMutex);
+            auto it = s_questDropCache.find(itemId);
+            if (it != s_questDropCache.end())
+            {
+                outCreatureEntries = it->second.creatureEntries;
+                outGoEntries = it->second.goEntries;
+                return;
+            }
+        }
+
+        std::unordered_set<uint32> creatureLootIds;
+        if (std::unique_ptr<QueryResult> res{ WorldDatabase.PQuery(
+            "SELECT DISTINCT entry FROM creature_loot_template WHERE item = %u LIMIT %u",
+            itemId, static_cast<uint32>(kMaxSourcesPerType)) })
+        {
+            do
+            {
+                Field* f = res->Fetch();
+                if (uint32 const lootId = f[0].GetUInt32())
+                    creatureLootIds.insert(lootId);
+            } while (res->NextRow());
+        }
+
+        std::unordered_set<uint32> goLootIds;
+        if (std::unique_ptr<QueryResult> res{ WorldDatabase.PQuery(
+            "SELECT DISTINCT entry FROM gameobject_loot_template WHERE item = %u LIMIT %u",
+            itemId, static_cast<uint32>(kMaxSourcesPerType)) })
+        {
+            do
+            {
+                Field* f = res->Fetch();
+                if (uint32 const lootId = f[0].GetUInt32())
+                    goLootIds.insert(lootId);
+            } while (res->NextRow());
+        }
+
+        std::vector<uint32> creatureEntries;
+        if (!creatureLootIds.empty())
+        {
+            for (auto const& kv : sObjectMgr.GetCreatureInfoMap())
+            {
+                if (kv.second && kv.second->loot_id != 0 && creatureLootIds.count(kv.second->loot_id))
+                {
+                    creatureEntries.push_back(kv.first);
+                    if (creatureEntries.size() >= kMaxSourcesPerType)
+                        break;
+                }
+            }
+        }
+
+        std::vector<uint32> goEntries;
+        if (!goLootIds.empty())
+        {
+            for (auto const& kv : sObjectMgr.GetGameObjectInfoMap())
+            {
+                uint32 const lootId = kv.second.GetLootId();
+                if (lootId != 0 && goLootIds.count(lootId))
+                {
+                    goEntries.push_back(kv.first);
+                    if (goEntries.size() >= kMaxSourcesPerType)
+                        break;
+                }
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(s_questDropCacheMutex);
+            auto it = s_questDropCache.find(itemId);
+            if (it == s_questDropCache.end())
+            {
+                if (s_questDropCacheOrder.size() >= kMaxCachedItems)
+                {
+                    uint32 const evictId = s_questDropCacheOrder.front();
+                    s_questDropCacheOrder.pop_front();
+                    s_questDropCache.erase(evictId);
+                }
+                s_questDropCacheOrder.push_back(itemId);
+                s_questDropCache.emplace(itemId, QuestItemDropCacheEntry{ creatureEntries, goEntries });
+            }
+            else
+            {
+                creatureEntries = it->second.creatureEntries;
+                goEntries = it->second.goEntries;
+            }
+        }
+
+        outCreatureEntries = std::move(creatureEntries);
+        outGoEntries = std::move(goEntries);
+    }
+
+    QuestItemDropSources CollectActiveQuestNeededItemSources(Player* bot)
+    {
+        QuestItemDropSources sources;
+        if (!bot || !bot->IsInWorld())
+            return sources;
+
+        for (auto const& pair : bot->getQuestStatusMap())
+        {
+            QuestStatusData const& qStatus = pair.second;
+            if (qStatus.m_rewarded || qStatus.m_status != QUEST_STATUS_INCOMPLETE)
+                continue;
+
+            Quest const* q = sObjectMgr.GetQuestTemplate(pair.first);
+            if (!q)
+                continue;
+
+            for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
+            {
+                uint32 const itemId = q->ReqItemId[j];
+                uint32 const reqCount = q->ReqItemCount[j];
+                if (itemId == 0 || reqCount == 0 || qStatus.m_itemcount[j] >= reqCount)
+                    continue;
+
+                std::vector<uint32> creatureEntries;
+                std::vector<uint32> goEntries;
+                GetQuestItemDropSources(itemId, creatureEntries, goEntries);
+
+                if (!creatureEntries.empty())
+                {
+                    sources.creatureEntries.insert(creatureEntries.begin(), creatureEntries.end());
+                    sources.itemCreatureEntries[itemId] = std::move(creatureEntries);
+                }
+                if (!goEntries.empty())
+                {
+                    sources.goEntries.insert(goEntries.begin(), goEntries.end());
+                    sources.itemGoEntries[itemId] = std::move(goEntries);
+                }
+            }
+        }
+
+        return sources;
+    }
+
+    std::vector<NearbyProfessionObject> CollectNearbyProfessionObjects(Player* bot, float radius)
+    {
+        std::vector<NearbyProfessionObject> result;
+        if (!bot || !bot->IsInWorld() || !bot->GetMap() || radius <= 0.0f)
+            return result;
+
+        struct ProfessionGoRangeCheck
+        {
+            Player const* bot;
+            float range;
+            bool operator()(GameObject* go) const
+            {
+                return go && go->IsInWorld() && go->isSpawned() && bot->IsWithinDistInMap(go, range);
+            }
+        };
+
+        std::list<GameObject*> objects;
+        ProfessionGoRangeCheck check{ bot, radius };
+        MaNGOS::GameObjectListSearcher<ProfessionGoRangeCheck> searcher(objects, check);
+        Cell::VisitGridObjects(bot, searcher, radius);
+
+        for (GameObject* go : objects)
+        {
+            if (!go || !go->IsInWorld() || !go->isSpawned())
+                continue;
+
+            GameObjectInfo const* info = go->GetGOInfo();
+            if (!info)
+                continue;
+
+            GameobjectTypes const goType = go->GetGoType();
+            if (goType != GAMEOBJECT_TYPE_CHEST &&
+                goType != GAMEOBJECT_TYPE_SPELL_FOCUS &&
+                goType != GAMEOBJECT_TYPE_GOOBER)
+                continue;
+
+            if (goType == GAMEOBJECT_TYPE_SPELL_FOCUS)
+            {
+                uint32 const focusId = info->spellFocus.focusId;
+                NearbyProfessionObject obj;
+                obj.guid = go->GetObjectGuid().GetCounter();
+                obj.entry = go->GetEntry();
+                obj.name = info->name;
+                obj.kind = "spell_focus";
+                obj.spellFocusId = focusId;
+                obj.spellFocusName = ResolveSpellFocusLabel(focusId, info->name);
+                obj.distance = bot->GetDistance(go);
+                obj.x = go->GetPositionX();
+                obj.y = go->GetPositionY();
+                obj.z = go->GetPositionZ();
+                result.push_back(std::move(obj));
+                continue;
+            }
+
+            if (goType == GAMEOBJECT_TYPE_CHEST && go->getLootState() != GO_READY)
+                continue;
+
+            uint32 const lockId = info->GetLockId();
+            if (!lockId)
+                continue;
+
+            LockEntry const* lockInfo = sLockStore.LookupEntry(lockId);
+            if (!lockInfo)
+                continue;
+
+            for (int j = 0; j < MAX_LOCK_CASE; ++j)
+            {
+                if (lockInfo->Type[j] != LOCK_KEY_SKILL)
+                    continue;
+
+                SkillType const skillId = SkillByLockType(LockType(lockInfo->Index[j]));
+                char const* kindStr = nullptr;
+                switch (skillId)
+                {
+                    case SKILL_HERBALISM:   kindStr = "herbalism"; break;
+                    case SKILL_MINING:      kindStr = "mining"; break;
+                    case SKILL_LOCKPICKING: kindStr = "lockpicking"; break;
+                    case SKILL_FISHING:     kindStr = "fishing"; break;
+                    default: break;
+                }
+                if (!kindStr)
+                    continue;
+
+                uint32 const reqSkill = lockInfo->Skill[j];
+                uint32 const skillVal = static_cast<uint32>(bot->GetSkillValue(skillId));
+                bool const canGather = (skillVal >= reqSkill) && (reqSkill > 0 || bot->HasSkill(skillId));
+
+                NearbyProfessionObject obj;
+                obj.guid = go->GetObjectGuid().GetCounter();
+                obj.entry = go->GetEntry();
+                obj.name = info->name;
+                obj.kind = kindStr;
+                obj.skillId = static_cast<uint32>(skillId);
+                obj.reqSkill = reqSkill;
+                obj.botSkill = skillVal;
+                obj.canGather = canGather;
+                obj.distance = bot->GetDistance(go);
+                obj.x = go->GetPositionX();
+                obj.y = go->GetPositionY();
+                obj.z = go->GetPositionZ();
+                result.push_back(std::move(obj));
+                break;
+            }
+        }
+
+        std::sort(result.begin(), result.end(), [](NearbyProfessionObject const& a, NearbyProfessionObject const& b)
+        {
+            return a.distance < b.distance;
+        });
+
+        return result;
+    }
+
     namespace
     {
         std::string NormalizeTokenLower(std::string const& input)
@@ -4088,6 +4704,11 @@ namespace AzerothFriendBotController
             return false;
         }
 
+        if (sAzerothFriendConfig->autonomyFreeRoam)
+        {
+            AzerothFriendHunt::CancelHuntForOrder(bot, "come order", false);
+            CancelAttackPack(bot->GetObjectGuid().GetCounter());
+        }
         CancelPendingNpcInteraction(bot->GetObjectGuid().GetCounter());
         AzerothFriendAiControl::ClearNpcHold(bot, "come");
         ai->DropQueuedMovementOrders();
@@ -4330,6 +4951,7 @@ namespace AzerothFriendBotController
             return false;
         }
 
+        CancelAttackPack(bot->GetObjectGuid().GetCounter());
         bot->CombatStopWithPets(true);
         ai->Reset(false);
         AzerothFriendMovement::Stop(ai);
@@ -4585,8 +5207,8 @@ namespace AzerothFriendBotController
             if (truncated)
                 return false;
             if (!creature || creature == target || !creature->IsAlive() || !creature->IsInWorld() ||
-                creature->IsInCombat() || !creature->IsHostileTo(bot) || !bot->IsValidAttackTarget(creature) ||
-                !bot->IsInMap(creature) || !nearRouteOrTarget(creature))
+                !creature->GetOwnerGuid().IsEmpty() || creature->IsInCombat() || !creature->IsHostileTo(bot) ||
+                !bot->IsValidAttackTarget(creature) || !bot->IsInMap(creature) || !nearRouteOrTarget(creature))
                 return false;
             if (others.size() >= maxOtherCreatures)
             {
@@ -4604,7 +5226,8 @@ namespace AzerothFriendBotController
         params.engageZ = engage.z;
         params.lowestPartyLevel = bot->GetLevel();
         params.aggroRate = sWorld.getConfig(CONFIG_FLOAT_RATE_CREATURE_AGGRO);
-        params.familyAssistYd = sWorld.getConfig(CONFIG_FLOAT_CREATURE_FAMILY_ASSISTANCE_RADIUS);
+        params.familyAssistYd = std::max(ai::kAggroFamilyAssistMinYd,
+            sWorld.getConfig(CONFIG_FLOAT_CREATURE_FAMILY_ASSISTANCE_RADIUS));
         params.ringYd = ai::kAggroRingYd;
         params.ringHops = ai::kAggroRingHops;
         params.floorDz = ai::kAggroFloorDz;
@@ -4819,21 +5442,47 @@ namespace AzerothFriendBotController
         ai->EndStayForOrder();
         bool const hadPullBack = ai->HasStrategy("pull back", BotState::BOT_STATE_COMBAT) ||
                                  ai->HasStrategy("pull back", BotState::BOT_STATE_NON_COMBAT);
+        ai::PullStrategy* strategy = ai::PullStrategy::Get(ai);
+        ai::PullStrategy::CommandState commandBefore{};
+        bool hasCommandBefore = false;
+        if (strategy)
+        {
+            commandBefore = strategy->SaveCommand();
+            hasCommandBefore = true;
+        }
         ai->ChangeStrategy(pullback ? "+pull back" : "-pull back", BotState::BOT_STATE_ALL);
 
-        if (ai::PullStrategy* strategy = ai::PullStrategy::Get(ai))
+        if (strategy)
         {
             strategy->BeginCommand(pullback, hadPullBack, joinDelaySeconds,
                                    normMode == "ranged", normMode == "body");
         }
 
+        Unit* prevPullTarget = nullptr;
         if (auto* pullTarget = ai->GetAiObjectContext()->GetValue<Unit*>("pull target"))
+        {
+            prevPullTarget = pullTarget->Get();
             pullTarget->Set(target);
+        }
         if (auto* curTarget = ai->GetAiObjectContext()->GetValue<Unit*>("current target"))
             curTarget->Set(target);
 
         ai::Event pullEvent("action pull", target->GetObjectGuid(), owner);
         bool const ok = ai->DoSpecificAction("pull my target", pullEvent, true);
+        if (!ok)
+        {
+            if (strategy)
+            {
+                if (hasCommandBefore)
+                    strategy->RestoreCommand(commandBefore);
+                else
+                    strategy->OnPullEnded();
+            }
+            if (!hadPullBack)
+                ai->ChangeStrategy("-pull back", BotState::BOT_STATE_ALL);
+            if (auto* pullTarget = ai->GetAiObjectContext()->GetValue<Unit*>("pull target"))
+                pullTarget->Set(prevPullTarget);
+        }
         outMessage = ok ? (std::string(pullback ? "pull_back: pulling " : "pull: pulling ") + target->GetName() + ".")
                         : (std::string(pullback ? "pull_back" : "pull") + ": failed to start pull.");
         return ok;
@@ -5960,6 +6609,7 @@ namespace AzerothFriendBotController
     {
 #if HAVE_TORTOISEBOTS
         UpdateActiveTravels();
+        UpdateAttackPacks();
 
         std::vector<PendingNpcInteraction> snapshot;
         {
@@ -5979,12 +6629,17 @@ namespace AzerothFriendBotController
             PlayerbotAI* ai = master ? GetVerifiedAi(bot, master) : nullptr;
             if (!bot || !bot->IsInWorld() || !bot->GetMap() || !ai || IsBotClaimed(bot))
             {
+                if (bot)
+                    AzerothFriendAiControl::ClearNpcHold(bot, "npc_approach_cancelled");
+                else
+                    AzerothFriendAiControl::ClearNpcHoldGuid(entry.botGuid);
                 CancelPendingNpcInteraction(entry.botGuid);
                 continue;
             }
             if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() || bot->IsBeingTeleported() ||
                 bot->GetMapId() != entry.mapId || bot->GetInstanceId() != entry.instanceId)
             {
+                AzerothFriendAiControl::ClearNpcHold(bot, "npc_approach_interrupted");
                 AzerothFriendShared::SendOrderFeedback(bot, master, "interrupted", "npc_interaction",
                     "Approach interrupted by combat, death or travel.");
                 CancelPendingNpcInteraction(entry.botGuid);
@@ -5994,6 +6649,7 @@ namespace AzerothFriendBotController
             if (now >= entry.expiresAtMs)
             {
                 bot->StopMoving();
+                AzerothFriendAiControl::ClearNpcHold(bot, "npc_approach_timeout");
                 AzerothFriendShared::RecordDiagnostic("warn", "npc_approach", entry.botGuid,
                     "Approach timeout waiting to reach interaction range.");
                 AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
@@ -6008,6 +6664,7 @@ namespace AzerothFriendBotController
             if (!target || !target->IsInWorld() || target->GetMap() != bot->GetMap() ||
                 target->GetInstanceId() != bot->GetInstanceId())
             {
+                AzerothFriendAiControl::ClearNpcHold(bot, "npc_target_missing");
                 AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
                     "The interaction target is no longer available.");
                 CancelPendingNpcInteraction(entry.botGuid);
@@ -6018,6 +6675,7 @@ namespace AzerothFriendBotController
             {
                 if (!c->IsAlive() || bot->IsHostileTo(c))
                 {
+                    AzerothFriendAiControl::ClearNpcHold(bot, "npc_target_hostile");
                     AzerothFriendShared::SendOrderFeedback(bot, master, "failed", "npc_interaction",
                         "The NPC is no longer alive and friendly.");
                     CancelPendingNpcInteraction(entry.botGuid);
@@ -6093,13 +6751,13 @@ namespace AzerothFriendBotController
                 continue;
             }
 
-            if (now >= entry.nextMoveAtMs && !bot->IsMoving())
+            if (now >= entry.nextMoveAtMs)
             {
                 MoveToNpcInteractRange(bot, target);
                 std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
                 auto it = s_pendingNpcInteractions.find(entry.botGuid);
                 if (it != s_pendingNpcInteractions.end())
-                    it->second.nextMoveAtMs = now + 2000ULL;
+                    it->second.nextMoveAtMs = now + 1500ULL;
             }
         }
 #endif

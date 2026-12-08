@@ -63,6 +63,14 @@ AzerothFriend.QueueMaxPerPlayer = 8
 AzerothFriend.Debug = 1
 
 #
+#   AzerothFriend.Debug.PromptTrace
+#       Keep a bounded per-bot ring buffer of recent LLM prompt/response traces
+#       for .af trace and [FRIEND_TRACE] addon telemetry.
+#       Default: 1
+#
+AzerothFriend.Debug.PromptTrace = 1
+
+#
 #   AzerothFriend.ControlledBots
 #       Comma-separated list of bot names that this module manages.
 #       If left empty, all bots registered in `azeroth_friend_bots` table are managed.
@@ -682,11 +690,20 @@ AzerothFriend.Chat.SayFallbackChannel = "party"
 #
 #   AzerothFriend.Autonomy.Enable
 #       Emit low-priority idle/loot/health events so the companion acts on its own
-#       (loot nearby corpses, rest at low health, follow the master, keep exploring)
+#       (loot nearby corpses, rest at low health, keep exploring)
 #       instead of waiting to be told.
 #       Default: 1 (enabled)
 #
 AzerothFriend.Autonomy.Enable = 1
+
+#
+#   AzerothFriend.Autonomy.FreeRoam
+#       Let companions act beyond the owner's tether and stay away after orders.
+#       Use an explicit follow or come order to call them back.
+#       Set to 0 to enable the owner distance checks and automatic follow.
+#       Default: 1 (enabled)
+#
+AzerothFriend.Autonomy.FreeRoam = 1
 
 #
 #   AzerothFriend.Autonomy.TickSeconds

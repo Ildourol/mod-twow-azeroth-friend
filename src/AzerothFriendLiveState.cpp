@@ -24,6 +24,46 @@ namespace
 {
     constexpr uint32 AF_PROTOCOL_VERSION = 1;
     constexpr size_t LENGTH_PREFIX_BYTES = 4;
+    constexpr size_t MAX_PAST_COMMANDS = 8;
+
+    std::string CompactSnippet(std::string s, size_t maxLen)
+    {
+        for (char& ch : s)
+        {
+            if (ch == '\r' || ch == '\n' || ch == '\t')
+                ch = ' ';
+        }
+        size_t start = s.find_first_not_of(' ');
+        if (start == std::string::npos)
+            return "";
+        size_t end = s.find_last_not_of(' ');
+        s = s.substr(start, end - start + 1);
+        if (s.size() > maxLen)
+        {
+            s.resize(maxLen > 3 ? maxLen - 3 : maxLen);
+            if (maxLen > 3)
+                s += "...";
+        }
+        return s;
+    }
+
+    std::string FormatPastCommandEntry(std::string const& commandText)
+    {
+        std::string const clean = CompactSnippet(commandText, 200);
+        if (clean.empty())
+            return "";
+        time_t const now = std::time(nullptr);
+        std::tm tmBuf{};
+#ifdef _WIN32
+        localtime_s(&tmBuf, &now);
+#else
+        localtime_r(&now, &tmBuf);
+#endif
+        char timeBuf[16]{};
+        if (std::strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &tmBuf) == 0)
+            return clean;
+        return std::string("[") + timeBuf + "] " + clean;
+    }
 
     bool IsLoopbackHost(std::string const& host)
     {
@@ -426,6 +466,8 @@ void LiveStateService::RefreshBotControlAsync()
         std::lock_guard<std::mutex> lock(_mutex);
         _botControl.clear();
         _ramBotEpochs.clear();
+        _standingDirectives.clear();
+        _pastCommands.clear();
         _initialControlLoaded = true;
         return;
     }
@@ -462,6 +504,8 @@ void LiveStateService::OnBotControlLoaded(QueryResult* result)
         std::lock_guard<std::mutex> lock(_mutex);
         _botControl.clear();
         _ramBotEpochs.clear();
+        _standingDirectives.clear();
+        _pastCommands.clear();
         _initialControlLoaded = true;
         return;
     }
@@ -525,7 +569,32 @@ void LiveStateService::OnBotControlLoaded(QueryResult* result)
         else
             ++it;
     }
+    for (auto& kv : loaded)
+        ApplyRuntimeStateLocked(kv.second);
     _botControl.swap(loaded);
+}
+
+void LiveStateService::ApplyRuntimeStateLocked(BotControlRecord& rec) const
+{
+    auto dirIt = _standingDirectives.find(rec.botGuid);
+    if (dirIt != _standingDirectives.end())
+    {
+        rec.standingDirectiveKind = dirIt->second.kind;
+        rec.standingDirective = dirIt->second.directive;
+        rec.standingDirectiveAt = dirIt->second.at;
+    }
+    else
+    {
+        rec.standingDirectiveKind.clear();
+        rec.standingDirective.clear();
+        rec.standingDirectiveAt = 0;
+    }
+
+    auto cmdIt = _pastCommands.find(rec.botGuid);
+    if (cmdIt != _pastCommands.end())
+        rec.pastCommands.assign(cmdIt->second.begin(), cmdIt->second.end());
+    else
+        rec.pastCommands.clear();
 }
 
 bool LiveStateService::GetBotControl(uint32 botGuid, BotControlRecord& out) const
@@ -542,6 +611,7 @@ void LiveStateService::UpsertBotControl(BotControlRecord const& rec)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     _botControl[rec.botGuid] = rec;
+    ApplyRuntimeStateLocked(_botControl[rec.botGuid]);
     _ramBotEpochs[rec.botGuid] = ++_ramMutationEpoch;
 }
 
@@ -574,27 +644,6 @@ void LiveStateService::SetLastAction(uint32 botGuid, std::string const& text)
 
 namespace
 {
-    std::string CompactMemorySnippet(std::string s, size_t maxLen)
-    {
-        for (char& ch : s)
-        {
-            if (ch == '\r' || ch == '\n' || ch == '\t')
-                ch = ' ';
-        }
-        size_t start = s.find_first_not_of(' ');
-        if (start == std::string::npos)
-            return "";
-        size_t end = s.find_last_not_of(' ');
-        s = s.substr(start, end - start + 1);
-        if (s.size() > maxLen)
-        {
-            s.resize(maxLen > 3 ? maxLen - 3 : maxLen);
-            if (maxLen > 3)
-                s += "...";
-        }
-        return s;
-    }
-
     std::string BuildUnifiedMemorySummary(std::deque<AzerothFriend::CompanionMemoryEntry> const& log)
     {
         if (log.empty())
@@ -608,7 +657,7 @@ namespace
 
         for (auto const& e : log)
         {
-            std::string snippet = CompactMemorySnippet(e.text, 96);
+            std::string snippet = CompactSnippet(e.text, 96);
             if (snippet.empty())
                 continue;
 
@@ -670,7 +719,7 @@ void LiveStateService::AppendMemoryEntry(uint32 botGuid, std::string const& kind
     if (!botGuid)
         return;
 
-    std::string cleanText = CompactMemorySnippet(text, 200);
+    std::string cleanText = CompactSnippet(text, 200);
     if (cleanText.empty())
         return;
 
@@ -715,6 +764,74 @@ void LiveStateService::ClearMemoryLog(uint32 botGuid)
     std::lock_guard<std::mutex> lock(_mutex);
     _memoryLogs.erase(botGuid);
     _memorySummaries.erase(botGuid);
+}
+
+void LiveStateService::SetStandingDirective(uint32 botGuid, std::string const& kind, std::string const& directive)
+{
+    if (!botGuid)
+        return;
+
+    std::string const cleanKind = CompactSnippet(kind, 64);
+    std::string const cleanDirective = CompactSnippet(directive, 200);
+    if (cleanKind.empty() && cleanDirective.empty())
+    {
+        ClearStandingDirective(botGuid);
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    _standingDirectives[botGuid] = StandingDirectiveState{ cleanKind, cleanDirective, std::time(nullptr) };
+    auto it = _botControl.find(botGuid);
+    if (it != _botControl.end())
+        ApplyRuntimeStateLocked(it->second);
+}
+
+void LiveStateService::ClearStandingDirective(uint32 botGuid)
+{
+    if (!botGuid)
+        return;
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    _standingDirectives.erase(botGuid);
+    auto it = _botControl.find(botGuid);
+    if (it != _botControl.end())
+        ApplyRuntimeStateLocked(it->second);
+}
+
+void LiveStateService::RecordPastCommand(uint32 botGuid, std::string const& commandText)
+{
+    if (!botGuid)
+        return;
+
+    std::string const formatted = FormatPastCommandEntry(commandText);
+    if (formatted.empty())
+        return;
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto& ring = _pastCommands[botGuid];
+    ring.push_back(formatted);
+    while (ring.size() > MAX_PAST_COMMANDS)
+        ring.pop_front();
+    auto it = _botControl.find(botGuid);
+    if (it != _botControl.end())
+        ApplyRuntimeStateLocked(it->second);
+}
+
+std::vector<std::string> LiveStateService::GetPastCommands(uint32 botGuid, size_t maxCount) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<std::string> out;
+    if (!botGuid || maxCount == 0)
+        return out;
+    auto it = _pastCommands.find(botGuid);
+    if (it == _pastCommands.end() || it->second.empty())
+        return out;
+    size_t const cap = std::min(maxCount, it->second.size());
+    size_t const start = it->second.size() - cap;
+    out.reserve(cap);
+    for (size_t i = start; i < it->second.size(); ++i)
+        out.push_back(it->second[i]);
+    return out;
 }
 
 bool LiveStateService::GetLastAction(uint32 botGuid, BotActionSummary& out) const

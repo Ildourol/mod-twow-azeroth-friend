@@ -49,7 +49,7 @@ Select the companion in the roster before targeting an NPC or enemy. Overview sh
 - `.af run <bot|@role> <action> [args]` — Dispatch validated owner-authorized actions (`follow`, `stay`, `attack`, `talk_to`, `accept_quest`, `turn_in_quest`, `repair_errand`, `sell_junk_preview`, `sell_junk`, `fish_start`, `fish_status`, `fish_cancel`, `gather_start`, `gather_status`, `gather_cancel`, `loot_sweep`, `grind`, `engage`, `cc_mark`, `spread`, `spread_reset`, `class_choice`, `blessing_assign`, `totem_preset`, `dungeon_step`, `raid_tactic`, etc.).
 - `.af hunt <bot> [start|status|cancel]` — Manage bounded hunting sessions.
 - `.af party_ready [@all|@tank|@heal|@dps|@melee|@ranged]` — Check party readiness and block reasons.
-- `.af survey <bot> <hazards|pull|loot [before]>` — Show the selected report. `.af quests <bot> turnin <quest ID> [reward slot]` hands in a completed quest.
+- `.af survey <bot> <hazards|pull|tactical|loot [before]>` — Show the selected report. `.af quests <bot> turnin <quest ID> [reward slot]` hands in a completed quest.
 - `.af cancel <bot|@role> [all|queue|plan|fishing|errands|hunt]` — Cancel active module work.
 
 ## Optional Python Bridge (`tools/`)

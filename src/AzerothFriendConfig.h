@@ -12,6 +12,7 @@ struct AzerothFriendConfig
     bool enable = false;
     bool botControlEnable = false;
     bool debug = true;
+    bool debugPromptTrace = true;
     std::vector<std::string> controlledBots;
     uint32 maxControlledBots = 1;
     uint32 tickIntervalMs = 500;
@@ -65,6 +66,7 @@ struct AzerothFriendConfig
 
     // Autonomous ambient action ticks
     bool autonomyEnable = true;
+    bool autonomyFreeRoam = true;
     uint32 autonomyTickSeconds = 5;
     std::string thinkingCadence = "medium";
     std::string autonomyModes = "companion,guard,autonomous";

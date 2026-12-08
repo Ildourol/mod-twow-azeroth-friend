@@ -45,6 +45,10 @@
 #include <string>
 #include <vector>
 
+#ifndef HAVE_TORTOISEBOTS
+#define HAVE_TORTOISEBOTS 0
+#endif
+
 #if HAVE_TORTOISEBOTS
 #include "commands/BotCommands.h"
 #endif
@@ -268,6 +272,10 @@ namespace
             return "quest_summary";
         if (lower == "learn" || lower == "train")
             return "trainer_learn";
+        if (lower == "spec" || lower == "respec")
+            return "talents";
+        if (lower == "use")
+            return "use_item";
         if (lower == "hearth" || lower == "use_hearthstone")
             return "hearthstone";
         if (lower == "leave")
@@ -362,8 +370,12 @@ namespace
             return "nearby_quests [radius 5..60]";
         if (action == "accept_all_quests")
             return "accept_all_quests";
-        if (action == "accept_quest" || action == "turn_in_quest" || action == "drop_quest")
-            return "accept_quest|turn_in_quest|drop_quest <questId>";
+        if (action == "accept_quest")
+            return "accept_quest <questId>";
+        if (action == "drop_quest")
+            return "drop_quest <questId>";
+        if (action == "turn_in_quest")
+            return "turn_in_quest <questId> [reward slot]";
         if (action == "quest_summary")
             return "quest_summary [all]";
         if (action == "quest_do")
@@ -458,6 +470,8 @@ namespace
             return "<action> <item | bag slot>";
         if (action == "unequip")
             return "unequip <item|slot>";
+        if (action == "talents")
+            return "talents [spec|auto|reset|talentLink]";
         if (action == "destroy_item" || action == "trade_item")
             return "<action> <item [count] | bag slot [count]>";
         if (action == "save_mana")
@@ -707,7 +721,7 @@ namespace
             actionName == "tavern_rest" || actionName == "healing_potion" || actionName == "mana_potion" ||
             actionName == "healthstone" || actionName == "hearthstone" ||
             actionName == "loot" || actionName == "loot_all" || actionName == "open_loot" || actionName == "gather" ||
-            actionName == "equip_upgrades" || actionName == "trainer_learn" || actionName == "talents" ||
+            actionName == "equip_upgrades" || actionName == "trainer_learn" ||
             actionName == "leave_group" || actionName == "give_leader" || actionName == "greet" || actionName == "pvp" ||
             actionName == "goto_hunt" || actionName == "goto_mailbox" ||
             actionName == "duel_accept" || actionName == "duel_decline" ||
@@ -721,6 +735,17 @@ namespace
             actionName == "sell_junk_preview" || actionName == "accept_all_quests")
         {
             return TryBuildNoArgJson(actionName, trimmed, outQueueArg, outError);
+        }
+
+        if (actionName == "talents")
+        {
+            if (trimmed.empty())
+            {
+                outQueueArg = "{}";
+                return true;
+            }
+            outQueueArg = "{\"spec\":\"" + EscapeJsonString(trimmed) + "\"}";
+            return true;
         }
 
         if (actionName == "grind")
@@ -1186,7 +1211,7 @@ namespace
             return true;
         }
 
-        if (actionName == "accept_quest" || actionName == "turn_in_quest")
+        if (actionName == "accept_quest")
         {
             uint32 questId = 0;
             if (!TryParseStrictUint32(trimmed, questId) || questId == 0)
@@ -1195,6 +1220,25 @@ namespace
                 return false;
             }
             outQueueArg = "{\"id\":" + std::to_string(questId) + "}";
+            return true;
+        }
+
+        if (actionName == "turn_in_quest")
+        {
+            std::string params = trimmed;
+            std::string const idToken = TakeWord(params);
+            std::string const choiceToken = TakeWord(params);
+            uint32 questId = 0;
+            uint32 rewardSlot = 0;
+            if (!TryParseStrictUint32(idToken, questId) || questId == 0 || !TrimCopy(params).empty() ||
+                (!choiceToken.empty() && (!TryParseStrictUint32(choiceToken, rewardSlot) || rewardSlot == 0)))
+            {
+                outError = "Usage: .azerothfriend run <botName> turn_in_quest <questId> [reward slot starting at 1]";
+                return false;
+            }
+            outQueueArg = choiceToken.empty()
+                ? ("{\"id\":" + std::to_string(questId) + "}")
+                : ("{\"id\":" + std::to_string(questId) + ",\"reward_slot\":" + std::to_string(rewardSlot) + "}");
             return true;
         }
 
@@ -1557,10 +1601,18 @@ namespace
             bool const supportsCount = (actionName == "destroy_item" || actionName == "trade_item");
             uint32 bag = 0, slot = 0, count = 1;
             bool hasCount = false;
-            if (tokens.size() >= 2 && TryParseStrictUint32(tokens[0], bag) && TryParseStrictUint32(tokens[1], slot))
+            if ((supportsCount ? (tokens.size() >= 2 && tokens.size() <= 3) : (tokens.size() == 2)) &&
+                TryParseStrictUint32(tokens[0], bag) && TryParseStrictUint32(tokens[1], slot))
             {
-                if (supportsCount && tokens.size() >= 3 && TryParseStrictUint32(tokens[2], count) && count > 0)
+                if (supportsCount && tokens.size() == 3)
+                {
+                    if (!TryParseStrictUint32(tokens[2], count) || count == 0)
+                    {
+                        outError = "Usage: .azerothfriend run <botName> " + std::string(ActionUsageText(actionName));
+                        return false;
+                    }
                     hasCount = true;
+                }
                 std::ostringstream json;
                 json << "{\"bag\":" << bag << ",\"slot\":" << slot;
                 if (hasCount)
@@ -1575,11 +1627,15 @@ namespace
                 hasCount = true;
                 --endIdx;
             }
-            std::string item;
-            for (size_t i = 0; i < endIdx; ++i)
+            std::string item = trimmed;
+            if (hasCount)
             {
-                if (i > 0) item += ' ';
-                item += tokens[i];
+                item.clear();
+                for (size_t i = 0; i < endIdx; ++i)
+                {
+                    if (i > 0) item += ' ';
+                    item += tokens[i];
+                }
             }
             std::ostringstream json;
             json << "{\"item\":\"" << EscapeJsonString(item) << "\"";
@@ -2182,6 +2238,63 @@ namespace
         return true;
     }
 
+    void RecordCommandDirectiveState(uint32 botGuid, std::string const& canonicalAction,
+                                     std::string const& actionArg, std::string const& commandText)
+    {
+        if (!sAFLiveState || !botGuid)
+            return;
+
+        sAFLiveState->RecordPastCommand(botGuid, commandText);
+
+        std::string const act = ToLowerAscii(canonicalAction);
+        if (act == "status" || act == "hunt_status")
+            return;
+
+        if (act == "grind" || act == "grind_nearby" || act == "hunt_start")
+        {
+            sAFLiveState->SetStandingDirective(botGuid, "grind", commandText);
+            return;
+        }
+        if (act == "wander" || act == "roam_nearby" || act == "free")
+        {
+            sAFLiveState->SetStandingDirective(botGuid, "explore", commandText);
+            return;
+        }
+        if (act == "quest_do" || act == "accept_all_quests" || act == "accept_quest" || act == "turn_in_quest")
+        {
+            sAFLiveState->SetStandingDirective(botGuid, "quest", commandText);
+            return;
+        }
+        if (act == "loot" || act == "loot_all" || act == "loot_sweep")
+        {
+            sAFLiveState->SetStandingDirective(botGuid, "loot", commandText);
+            return;
+        }
+        if (act == "follow" || act == "follow_target")
+        {
+            sAFLiveState->SetStandingDirective(botGuid, "follow", commandText);
+            return;
+        }
+        if (act == "stop" || act == "stay" || act == "stop_combat" || act == "hunt_cancel" ||
+            act == "flee" || act == "runaway" || act == "end_pull")
+        {
+            sAFLiveState->ClearStandingDirective(botGuid);
+            return;
+        }
+        if (act == "strategy")
+        {
+            std::string const argLower = ToLowerAscii(actionArg);
+            if (argLower.find("+passive") != std::string::npos ||
+                argLower.find("-wander") != std::string::npos ||
+                argLower.find("-rpg") != std::string::npos)
+                sAFLiveState->ClearStandingDirective(botGuid);
+            else if (argLower.find("+rpg quest") != std::string::npos)
+                sAFLiveState->SetStandingDirective(botGuid, "quest", commandText);
+            else if (argLower.find("+wander") != std::string::npos)
+                sAFLiveState->SetStandingDirective(botGuid, "explore", commandText);
+        }
+    }
+
     bool HandleBotAction(ChatHandler* handler, char* args)
     {
         WorldSession* session = nullptr;
@@ -2227,6 +2340,9 @@ namespace
             handler->PSendSysMessage("Azeroth Friend [Denied]: %s", queueErr.c_str());
             return true;
         }
+
+        std::string const cmdText = ".af bot " + botName + " " + action + (actionArg.empty() ? "" : (" " + actionArg));
+        RecordCommandDirectiveState(bot->GetObjectGuid().GetCounter(), CanonicalRunAction(action), actionArg, cmdText);
 
         handler->PSendSysMessage("Azeroth Friend [Queued]: %s -> %s", bot->GetName(), action.c_str());
         return true;
@@ -2300,6 +2416,9 @@ namespace
             if (enableAuto)
                 control.autonomyEnabled = true;
             sAFLiveState->UpsertBotControl(control);
+            sAFLiveState->RecordPastCommand(botGuid, ".af mode " + botName + " " + mode);
+            if (mode == "idle" || mode == "social")
+                sAFLiveState->ClearStandingDirective(botGuid);
         }
         AzerothFriendShared::InvalidateControl(bot, false);
         if (sAFEnvironment)
@@ -3083,7 +3202,7 @@ namespace
         handler->SendSysMessage("Movement: follow, stay, stop, come, guard, set_guard, free, wander, roam_nearby [r], flee, runaway, mount, dismount, summon, move_to <x> <y> <z> [range], formation <near|queue|chaos|circle|line|shield|arrow|melee|far|default|reset>, stance <near|tank|turnback|behind>");
         handler->SendSysMessage("Tactics: attack [guid|master], attack_my_target, stop_combat, interrupt [guid], focus_skull [guid], rti <mark|none|?>, attack_rti, pull_rti, taunt, cast <spellId|name> [guid], cast_on <spell> <target>, racial | [owner] pull/pull_back [guid] [0..60] [ranged|body], end_pull, engage, spread [2..25] [step|on|off|stop|reset], spread_reset, cc_mark [mark], aoe/auto_cc/focus_fire/kite/threat/boost/cc [on|off|toggle], strategy <spec>, dungeon_step, raid_tactic");
         handler->SendSysMessage("Recovery: eat_drink, food, drink, rebuff, cure [target], healing_potion, mana_potion, healthstone, potions [on|off|toggle], save_mana <1..5|*|?>, campfire_cook | [owner] ready, release, revive");
-        handler->SendSysMessage("Inventory & Quests [owner]: repair, sell [item], buy <item> [n], buy_back, loot, loot_all, loot_sweep [r], loot_filter <filter> [item], open_items, equip <item>, equip_upgrades, bags, mail [take], gather_start [kind] [s] [r], fish_start [s], craft <item> [n], nearby_quests, accept_quest <id>, accept_all_quests, turn_in_quest <id>, talk_to [name], quest_summary, clean_quests, trainer_learn, talents, bind_home, hearthstone");
+        handler->SendSysMessage("Inventory & Quests [owner]: repair, sell [item], buy <item> [n], buy_back, loot, loot_all, loot_sweep [r], loot_filter <filter> [item], open_items, equip <item>, unequip <item|slot>, use_item <item>, equip_upgrades, bags, mail [take], gather_start [kind] [s] [r], fish_start [s], craft <item> [n], nearby_quests, accept_quest <id>, accept_all_quests, turn_in_quest <id>, talk_to [name], quest_summary, clean_quests, trainer_learn, talents [spec|auto|reset|link], bind_home, hearthstone");
         handler->SendSysMessage("Party & Status: invite [player], leave_group, give_leader, group_share [id], stats, who, tell_attackers, tell_target | .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args] | .azerothfriend cancel <bot|@role> [scope]");
         handler->SendSysMessage("Discover more: .azerothfriend catalog <movement|tactics|recovery|quest|loot|economy|social|strategy|autopilot|queued|owner|actionName>");
     }
@@ -3314,6 +3433,13 @@ namespace
             static_cast<unsigned>(res.failedCount));
         for (AzerothFriendPartyOrders::RoleOrderBotOutcome const& item : res.outcomes)
         {
+            if (item.queued)
+            {
+                std::string const cmdText = std::string(".af order ") +
+                    AzerothFriendPartyOrders::TargetSelectorName(selector) + " " + action +
+                    (actionArg.empty() ? "" : (" " + actionArg));
+                RecordCommandDirectiveState(item.guid.GetCounter(), action, actionArg, cmdText);
+            }
             handler->PSendSysMessage(" - %s [%s]: %s (%s)",
                 item.name.c_str(),
                 item.roleSummary.c_str(),
@@ -3484,6 +3610,12 @@ namespace
                     ++dispatched;
                     std::string msg;
                     bool const ok = TryExecuteRetinueDirectCommand(player, targetBot, canonical, actionArg, msg);
+                    if (ok)
+                    {
+                        std::string const cmdText = ".af run " + botName + " " + action +
+                            (actionArg.empty() ? "" : (" " + actionArg));
+                        RecordCommandDirectiveState(targetBot->GetObjectGuid().GetCounter(), canonical, actionArg, cmdText);
+                    }
                     handler->PSendSysMessage("Azeroth Friend [%s -> %s]: %s",
                         targetBot->GetName(), ok ? "OK" : "Denied", msg.c_str());
                 }
@@ -3505,6 +3637,12 @@ namespace
         {
             std::string msg;
             bool const ok = TryExecuteRetinueDirectCommand(player, bot, directAction, actionArg, msg);
+            if (ok)
+            {
+                std::string const cmdText = ".af run " + botName + " " + action +
+                    (actionArg.empty() ? "" : (" " + actionArg));
+                RecordCommandDirectiveState(bot->GetObjectGuid().GetCounter(), directAction, actionArg, cmdText);
+            }
             handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", msg.c_str());
             return true;
         }
@@ -3525,6 +3663,9 @@ namespace
             handler->PSendSysMessage("Azeroth Friend [Denied]: %s", queueErr.c_str());
             return true;
         }
+
+        std::string const cmdText = ".af run " + botName + " " + action + (actionArg.empty() ? "" : (" " + actionArg));
+        RecordCommandDirectiveState(bot->GetObjectGuid().GetCounter(), action, actionArg, cmdText);
 
         AzerothFriendShared::InvalidateControl(bot);
         sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "Owner run command", false);
@@ -3723,6 +3864,18 @@ namespace
             static_cast<unsigned>(res.botsAffected));
         for (AzerothFriendPartyOrders::CancelBotOutcome const& item : res.outcomes)
         {
+            if (!item.denied && sAFLiveState)
+            {
+                uint32 const botGuid = item.guid.GetCounter();
+                std::string const cmdText = ".af cancel " + targetSpec + (rawScope.empty() ? "" : (" " + rawScope));
+                sAFLiveState->RecordPastCommand(botGuid, cmdText);
+                if (scope == AzerothFriendPartyOrders::CancelScope::All ||
+                    scope == AzerothFriendPartyOrders::CancelScope::Plan ||
+                    scope == AzerothFriendPartyOrders::CancelScope::Hunt)
+                {
+                    sAFLiveState->ClearStandingDirective(botGuid);
+                }
+            }
             handler->PSendSysMessage(" - %s: %s",
                 item.name.c_str(),
                 item.denied ? ("denied (" + item.detail + ")").c_str() : item.detail.c_str());
@@ -3787,6 +3940,12 @@ namespace
                 return true;
             }
             ok = AzerothFriendHunt::CancelHunt(player, bot, msg);
+            if (ok && sAFLiveState)
+            {
+                uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+                sAFLiveState->RecordPastCommand(botGuid, ".af hunt " + botName + " " + sub);
+                sAFLiveState->ClearStandingDirective(botGuid);
+            }
         }
         else
         {
@@ -3841,6 +4000,13 @@ namespace
 
             sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner started hunt", false);
             ok = AzerothFriendHunt::StartHunt(player, bot, duration, hasDuration, radius, hasRadius, maxKills, hasMaxKills, msg);
+            if (ok && sAFLiveState)
+            {
+                uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+                std::string const cmdText = ".af hunt " + botName + (argStr.empty() ? "" : (" " + argStr));
+                sAFLiveState->RecordPastCommand(botGuid, cmdText);
+                sAFLiveState->SetStandingDirective(botGuid, "grind", cmdText);
+            }
         }
 
         handler->PSendSysMessage("Azeroth Friend [%s]: %s", ok ? "OK" : "Denied", msg.c_str());
@@ -4051,11 +4217,20 @@ namespace
             {
                 Player* bot = sObjectAccessor.FindPlayer(companion.guid);
                 uint32 const guid = companion.guid.GetCounter();
-                if (!bot || !bot->GetGroup() || !bot->IsInSameRaidWith(owner))
+                if (!bot)
                     continue;
-                if (sAFDispatcher->HasActivePlanStep(guid) || AzerothFriendAiControl::IsLeased(bot) ||
-                    AzerothFriendHunt::HasActiveHunt(guid) || AzerothFriendBotController::HasPendingNpcInteraction(guid) ||
-                    AzerothFriendProfessions::HasActiveErrand(guid) || AzerothFriendProfessions::HasActiveFishing(guid))
+                bool const inRunScope = (bot->GetGroup() && bot->IsInSameRaidWith(owner)) ||
+                    TortoiseBots::BotCommands::IsCommandedBy(owner, bot);
+                if (!inRunScope)
+                    continue;
+                if ((sAFDispatcher && sAFDispatcher->HasActiveOrPendingPlan(guid)) ||
+                    AzerothFriendBotController::IsBotClaimed(bot) ||
+                    AzerothFriendAiControl::IsLeased(bot) ||
+                    AzerothFriendAiControl::HasActiveNpcHold(guid) ||
+                    AzerothFriendHunt::HasActiveHunt(guid) ||
+                    AzerothFriendBotController::HasPendingNpcInteraction(guid) ||
+                    AzerothFriendProfessions::HasActiveErrand(guid) ||
+                    AzerothFriendProfessions::HasActiveFishing(guid))
                 {
                     handler->PSendSysMessage("Let %s finish current companion work or cancel it before starting a dungeon run.", bot->GetName());
                     return true;
@@ -4134,7 +4309,7 @@ namespace
         std::string const botName = TakeWord(input);
         if (botName.empty())
         {
-            handler->SendSysMessage("Syntax: .azerothfriend quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all]");
+            handler->SendSysMessage("Syntax: .af quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all | turnin <questId> [reward slot]]");
             return true;
         }
 
@@ -4172,7 +4347,13 @@ namespace
                 handler->SendSysMessage("Syntax: .azerothfriend quests <botName> accept <questId>");
                 return true;
             }
-            sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest accept", false);
+            if (AzerothFriendBotController::IsBotClaimed(bot))
+            {
+                handler->SendSysMessage("Azeroth Friend [Denied]: Companion is under manual control.");
+                return true;
+            }
+            if (sAFDispatcher)
+                sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest accept", false);
             ok = AzerothFriendBotController::AcceptQuest(bot, questId, msg, player);
         }
         else if (sub == "turnin")
@@ -4196,7 +4377,8 @@ namespace
             std::optional<uint32> rewardChoice;
             if (oneBasedChoice)
                 rewardChoice = oneBasedChoice - 1;
-            sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest turn-in", false);
+            if (sAFDispatcher)
+                sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest turn-in", false);
             ok = AzerothFriendBotController::TurnInQuest(bot, questId, msg, rewardChoice, player);
             AzerothFriendShared::SendOrderFeedback(bot, player, ok ? "accepted" : "declined", "turn_in_quest", msg);
         }
@@ -4207,12 +4389,18 @@ namespace
                 handler->SendSysMessage("Syntax: .azerothfriend quests <botName> accept_all");
                 return true;
             }
-            sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest accept_all", false);
+            if (AzerothFriendBotController::IsBotClaimed(bot))
+            {
+                handler->SendSysMessage("Azeroth Friend [Denied]: Companion is under manual control.");
+                return true;
+            }
+            if (sAFDispatcher)
+                sAFDispatcher->InterruptBotPlan(bot->GetObjectGuid().GetCounter(), "owner quest accept_all", false);
             ok = AzerothFriendBotController::AcceptNearbyEligibleQuests(bot, player, msg);
         }
         else
         {
-            handler->SendSysMessage("Syntax: .azerothfriend quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all]");
+            handler->SendSysMessage("Syntax: .af quests <botName> [nearby [radius 5..60] | accept <questId> | accept_all | turnin <questId> [reward slot]]");
             return true;
         }
 
@@ -4308,6 +4496,145 @@ namespace
             handler->SendSysMessage(line.c_str());
 
         AzerothFriendInspector::BroadcastPlannerDiagnostics(bot, player, denyReason);
+        return true;
+    }
+
+    bool HandleTrace(ChatHandler* handler, char* args)
+    {
+        WorldSession* session = nullptr;
+        Player* player = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend trace", session, player))
+            return handler != nullptr;
+
+        if (!IsModuleEnabled())
+        {
+            handler->SendSysMessage("Azeroth Friend is disabled (AzerothFriend.Enable = 0).");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string botName = TakeWord(input);
+        if (!TrimCopy(input).empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend trace [botName]");
+            return true;
+        }
+        if (botName.empty())
+        {
+            if (Unit* selected = player->GetSelectedUnit())
+            {
+                if (selected->IsPlayer() && selected != player)
+                    botName = selected->GetName();
+            }
+            if (botName.empty())
+            {
+                auto const ownedBots = AzerothFriendBotAdapter::ListOwnedBots(player);
+                if (ownedBots.size() == 1)
+                    botName = ownedBots.front().name;
+            }
+        }
+        if (botName.empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend trace [botName] (or target your companion).");
+            return true;
+        }
+
+        std::string denyReason;
+        Player* bot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+        if (!bot)
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+            return true;
+        }
+
+        auto const lines = sAFNativeProvider->FormatPromptTraceLines(bot->GetObjectGuid().GetCounter());
+        if (lines.empty())
+            handler->PSendSysMessage("Azeroth Friend: No prompt trace recorded for %s.", bot->GetName());
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line.c_str());
+        return true;
+    }
+
+    bool HandleBrain(ChatHandler* handler, char* args)
+    {
+        WorldSession* session = nullptr;
+        Player* player = nullptr;
+        if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend brain", session, player))
+            return handler != nullptr;
+
+        if (!IsModuleEnabled())
+        {
+            handler->SendSysMessage("Azeroth Friend is disabled (AzerothFriend.Enable = 0).");
+            return true;
+        }
+
+        std::string input = args ? args : "";
+        std::string botName = TakeWord(input);
+        if (!TrimCopy(input).empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend brain [botName]");
+            return true;
+        }
+        if (botName.empty())
+        {
+            if (Unit* selected = player->GetSelectedUnit())
+            {
+                if (selected->IsPlayer() && selected != player)
+                    botName = selected->GetName();
+            }
+        }
+        if (botName.empty())
+        {
+            handler->SendSysMessage("Syntax: .azerothfriend brain <botName> (or target your companion).");
+            return true;
+        }
+
+        std::string denyReason;
+        Player* bot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+        if (!bot)
+        {
+            handler->PSendSysMessage("Azeroth Friend [Denied]: %s", denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+            return true;
+        }
+
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        AzerothFriend::AFBrainStatusSnapshot const snap = sAFTacticalFeedback->GetBrainStatusSnapshot(botGuid);
+        handler->PSendSysMessage("Azeroth Friend [Brain %s]: Owner=%s (%s) | Ticks=%llu | Actions=%llu | NoMove=%s",
+                                 bot->GetName(),
+                                 snap.ownerName.empty() ? "None" : snap.ownerName.c_str(),
+                                 snap.ownerReason.empty() ? "-" : snap.ownerReason.c_str(),
+                                 static_cast<unsigned long long>(snap.ticks),
+                                 static_cast<unsigned long long>(snap.actionsTriggered),
+                                 snap.noMove ? "YES" : "NO");
+        handler->PSendSysMessage("Azeroth Friend [Brain %s]: LastBand=%s | Action=%s | Outcome=%s | Reason=%s",
+                                 bot->GetName(),
+                                 snap.lastBandName.empty() ? "Idle(0)" : snap.lastBandName.c_str(),
+                                 snap.lastAction.empty() ? "none" : snap.lastAction.c_str(),
+                                 snap.lastOutcome.empty() ? "idle" : snap.lastOutcome.c_str(),
+                                 snap.lastReason.empty() ? "-" : snap.lastReason.c_str());
+        std::string combat, nonCombat, reaction;
+        if (AzerothFriendBotAdapter::GetActiveStrategiesSummary(bot, combat, nonCombat, reaction))
+        {
+            handler->PSendSysMessage("Azeroth Friend [Strategies %s] co: %s", bot->GetName(), combat.empty() ? "none" : combat.c_str());
+            handler->PSendSysMessage("Azeroth Friend [Strategies %s] nc: %s", bot->GetName(), nonCombat.empty() ? "none" : nonCombat.c_str());
+            handler->PSendSysMessage("Azeroth Friend [Strategies %s] react: %s", bot->GetName(), reaction.empty() ? "none" : reaction.c_str());
+        }
+        if (snap.activeHolds.empty())
+        {
+            handler->PSendSysMessage("Azeroth Friend [Brain %s]: Holds=none", bot->GetName());
+        }
+        else
+        {
+            for (AzerothFriend::AFActionHoldEntry const& hold : snap.activeHolds)
+            {
+                handler->PSendSysMessage("Azeroth Friend [Brain %s Hold]: %s(%u) -> %s (%us)",
+                                         bot->GetName(),
+                                         hold.action.c_str(),
+                                         hold.targetGuid,
+                                         hold.reason.c_str(),
+                                         hold.remainingSeconds);
+            }
+        }
         return true;
     }
 
@@ -4549,6 +4876,8 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         { "inspect",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend inspect <botName>", nullptr, 0, "", 0, &HandleInspect },
         { "sync",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend sync <botName>", nullptr, 0, "", 0, &HandleInspect },
         { "results",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend results <botName>", nullptr, 0, "", 0, &HandleResults },
+        { "trace",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend trace [botName]", nullptr, 0, "", 0, &HandleTrace },
+        { "brain",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend brain [botName]", nullptr, 0, "", 0, &HandleBrain },
         { "gear",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend gear <botName>", nullptr, 0, "", 0, &HandleGear },
         { "bags",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend bags <botName> [page]", nullptr, 0, "", 0, &HandleBags },
         { "craftlist", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend craftlist <botName>", nullptr, 0, "", 0, &HandleCraftList },
@@ -4591,7 +4920,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
             SEC_PLAYER,
             false,
             nullptr,
-            "Syntax: .azerothfriend <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
+            "Syntax: .azerothfriend <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|brain|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
             azerothFriendSubCommandTable,
             0,
             "",
@@ -4603,7 +4932,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
             SEC_PLAYER,
             false,
             nullptr,
-            "Syntax: .af <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
+            "Syntax: .af <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|brain|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
             afSubCommandTable.data(),
             0,
             "",

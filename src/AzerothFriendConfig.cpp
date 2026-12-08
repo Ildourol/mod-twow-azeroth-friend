@@ -53,6 +53,7 @@ void AzerothFriendConfig::Load()
     enable = GetConfigBool("AzerothFriend.Enable", false);
     botControlEnable = GetConfigBool("AzerothFriend.BotControl.Enable", false);
     debug = GetConfigBool("AzerothFriend.Debug", true);
+    debugPromptTrace = GetConfigBool("AzerothFriend.Debug.PromptTrace", true);
     tickIntervalMs = GetConfigUInt32("AzerothFriend.TickIntervalMs", 500);
 
     maxControlledBots = GetConfigUInt32("AzerothFriend.ControlledBots.MaxCount", 1);
@@ -109,6 +110,7 @@ void AzerothFriendConfig::Load()
     sayFallbackChannel = TrimConfigValue(GetConfigString("AzerothFriend.Chat.SayFallbackChannel", "party"));
 
     autonomyEnable = GetConfigBool("AzerothFriend.Autonomy.Enable", true);
+    autonomyFreeRoam = GetConfigBool("AzerothFriend.Autonomy.FreeRoam", true);
     autonomyTickSeconds = std::max<uint32>(3, GetConfigUInt32("AzerothFriend.Autonomy.TickSeconds", 5));
     thinkingCadence = TrimConfigValue(GetConfigString("AzerothFriend.Autonomy.ThinkingCadence", "medium"));
     std::transform(thinkingCadence.begin(), thinkingCadence.end(), thinkingCadence.begin(), ::tolower);
@@ -232,7 +234,7 @@ void AzerothFriendConfig::Load()
     {
         out.bracket = def.bracket;
         out.cadenceSeconds = std::max<uint32>(2, GetConfigUInt32((std::string(prefix) + ".CadenceSeconds").c_str(), def.cadenceSeconds));
-        out.planIntervalSeconds = std::max<uint32>(4, GetConfigUInt32((std::string(prefix) + ".PlanIntervalSeconds").c_str(), def.planIntervalSeconds));
+        out.planIntervalSeconds = std::max<uint32>(1, GetConfigUInt32((std::string(prefix) + ".PlanIntervalSeconds").c_str(), def.planIntervalSeconds));
         out.autonomyTickSeconds = std::max<uint32>(2, GetConfigUInt32((std::string(prefix) + ".AutonomyTickSeconds").c_str(), def.autonomyTickSeconds));
         out.telemetryIntervalSeconds = std::max<uint32>(1, GetConfigUInt32((std::string(prefix) + ".TelemetryIntervalSeconds").c_str(), def.telemetryIntervalSeconds));
         out.maxTokens = std::min<uint32>(4096, std::max<uint32>(128, GetConfigUInt32((std::string(prefix) + ".MaxTokens").c_str(), def.maxTokens)));
@@ -247,11 +249,11 @@ void AzerothFriendConfig::Load()
     };
 
     loadBracket("AzerothFriend.Thinking.Low", thinkingLow,
-        ThinkingBracketProfile{ "low", 24, 45, 12, 6, 320, 2, 8, 3, 6, 180, 60, "low" });
+        ThinkingBracketProfile{ "low", 24, 12, 12, 6, 320, 2, 8, 3, 6, 180, 60, "low" });
     loadBracket("AzerothFriend.Thinking.Medium", thinkingMedium,
-        ThinkingBracketProfile{ "medium", 10, 20, 6, 3, 650, 4, 16, 6, 12, 90, 25, "medium" });
+        ThinkingBracketProfile{ "medium", 10, 6, 6, 3, 650, 4, 16, 6, 12, 90, 25, "medium" });
     loadBracket("AzerothFriend.Thinking.High", thinkingHigh,
-        ThinkingBracketProfile{ "high", 4, 8, 3, 2, 1200, 5, 24, 8, 16, 45, 12, "high" });
+        ThinkingBracketProfile{ "high", 4, 3, 3, 2, 1200, 5, 24, 8, 16, 45, 12, "high" });
 
     npcInteractApproachDistance = std::min(3.0f, std::max(1.0f, GetConfigFloat("AzerothFriend.NpcInteract.ApproachDistance", 2.2f)));
     npcInteractHoldSeconds = std::min<uint32>(60, GetConfigUInt32("AzerothFriend.NpcInteract.HoldSeconds", 12));

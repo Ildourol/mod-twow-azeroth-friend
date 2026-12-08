@@ -38,6 +38,9 @@ namespace AzerothFriendInspector
     // AF-B03: Broadcast structured [FRIEND_GEAR] telemetry via [AF1] to an owner-verified viewer.
     bool BroadcastGearTelemetry(Player* bot, Player* targetPlayer, std::string& denyReason);
 
+    // Compare usable bag items to equipped gear on the world thread.
+    std::vector<std::string> CollectBagUpgradeSummary(Player* bot);
+
     // AF-B03: Build human-readable read-only paginated bag lines for an owner-verified companion.
     bool BuildBagPageLines(Player* viewer, Player* bot,
                            uint32 requestedPage, uint32 requestedPageSize,

@@ -63,6 +63,23 @@ namespace AzerothFriend
         bool elite = false;
         bool isMasterTarget = false;
         bool viable = true;
+        bool questTarget = false;
+        uint32 questId = 0;
+    };
+
+    struct NativeNearbyObject
+    {
+        uint32 guid = 0;
+        uint32 entry = 0;
+        std::string name;
+        std::string kind;
+        uint32 skillId = 0;
+        uint32 reqSkill = 0;
+        uint32 botSkill = 0;
+        bool canGather = false;
+        uint32 spellFocusId = 0;
+        std::string spellFocusName;
+        float dist = 0.0f;
     };
 
     struct NativeChatMessage
@@ -111,15 +128,24 @@ namespace AzerothFriend
         std::string modeReason = "explicit";
         std::string personality;
         std::string memorySummary;
+        std::string standingDirective;
+        std::string standingDirectiveKind;
         std::string scenario = "idle";
         std::vector<std::string> recentThoughts;
         std::vector<std::string> recentOutcomes;
+        std::vector<std::string> pastCommands;
         std::vector<NativeStepCorrelation> correlatedOutcomes;
         std::vector<NativeChatMessage> recentChat;
         std::vector<NativeHostileNpc> hostileNpcs;
         std::vector<NativeFriendlyNpc> nearbyFriendlyNpcs;
+        std::vector<NativeNearbyObject> nearbyObjects;
         std::string navJson = "{}";
         std::string activeQuestsJson = "[]";
+        bool hasActiveStrategies = false;
+        std::string activeStrategiesCombat;
+        std::string activeStrategiesNonCombat;
+        std::string activeStrategiesReact;
+        std::vector<std::string> upgradeCandidates;
         uint16 freeBagSlots = 0;
         uint16 grayItemCount = 0;
         uint8 lowestDurabilityPct = 100;
@@ -145,6 +171,11 @@ namespace AzerothFriend
         uint8 topInterruptPriority = 0;
         uint16 deadPartyMemberCount = 0;
         std::vector<std::string> recentTacticalFeedback;
+        std::vector<std::string> activeHolds;
+        std::string brainOwner;
+        std::string brainOwnerReason;
+        std::string brainLastDecision;
+        bool brainNoMove = false;
     };
 
     struct NativePlannedStep
@@ -168,7 +199,21 @@ namespace AzerothFriend
         std::string thought;
         std::string tokenUsage;
         std::string error;
+        uint32 repairedStepsCount = 0;
+        std::string thinkingBracket;
+        uint32 promptTokensEst = 0;
+        std::string rawResponse;
         std::vector<NativePlannedStep> steps;
+    };
+
+    struct PromptTraceEntry
+    {
+        time_t timestamp = 0;
+        std::string thinkingBracket;
+        uint32 promptTokensEst = 0;
+        std::string rawResponse;
+        std::string acceptedSteps;
+        std::string rejectedReason;
     };
 
     class NativeProviderService
@@ -180,6 +225,7 @@ namespace AzerothFriend
             uint64 requestsScheduled = 0;
             uint64 validResponses = 0;
             uint64 failedResponses = 0;
+            uint64 stepsRepaired = 0;
         };
 
         static NativeProviderService* instance();
@@ -194,6 +240,8 @@ namespace AzerothFriend
 
         std::string DescribeCompanion(Player* bot, Player* owner);
         bool HasCommittedPlan(uint32 botGuid, time_t now) const;
+        std::string GetLatestPromptTraceTelemetry(uint32 botGuid) const;
+        std::vector<std::string> FormatPromptTraceLines(uint32 botGuid) const;
         void NotifyChatHeard(uint32 botGuid, std::string const& channel, std::string const& speaker,
                              std::string const& text, bool isCommand);
 
@@ -227,6 +275,7 @@ namespace AzerothFriend
             std::vector<std::string> recentOutcomes;
             std::vector<NativeStepCorrelation> correlatedOutcomes;
             std::vector<NativeChatMessage> recentChat;
+            std::deque<PromptTraceEntry> promptTraces;
         };
 
         Diagnostics _diagnostics;

@@ -2,6 +2,7 @@
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
+#include "AzerothFriendConfig.h"
 #include "AzerothFriendLiveState.h"
 #include "AzerothFriendMovement.h"
 #include "AzerothFriendPlayerbot.h"
@@ -686,10 +687,13 @@ namespace
             if (!session.hadFishStrategy && ai->HasStrategy("fish", BotState::BOT_STATE_NON_COMBAT))
                 ai->ChangeStrategy("-fish", BotState::BOT_STATE_NON_COMBAT);
 
-            if (session.hadFollowStrategy && !ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT))
-                ai->ChangeStrategy("+follow", BotState::BOT_STATE_NON_COMBAT);
-            else if (!session.hadFollowStrategy && ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT))
-                ai->ChangeStrategy("-follow", BotState::BOT_STATE_NON_COMBAT);
+            if (!sAzerothFriendConfig->autonomyFreeRoam)
+            {
+                if (session.hadFollowStrategy && !ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT))
+                    ai->ChangeStrategy("+follow", BotState::BOT_STATE_NON_COMBAT);
+                else if (!session.hadFollowStrategy && ai->HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT))
+                    ai->ChangeStrategy("-follow", BotState::BOT_STATE_NON_COMBAT);
+            }
 
             if (session.hadStayStrategy && !ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT))
                 ai->ChangeStrategy("+stay", BotState::BOT_STATE_NON_COMBAT);

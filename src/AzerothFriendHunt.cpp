@@ -235,7 +235,8 @@ namespace
         if (std::fabs(bot->GetPositionZ() - c->GetPositionZ()) > kMaxTargetZDiffYards)
             return false;
 
-        if (master->GetDistance(c) > session.searchRadius || bot->GetDistance(c) > session.leashRadius)
+        Player* searchCenter = sAzerothFriendConfig->autonomyFreeRoam ? bot : master;
+        if (searchCenter->GetDistance(c) > session.searchRadius || bot->GetDistance(c) > session.leashRadius)
             return false;
 
         auto igIt = session.ignoredTargets.find(c->GetObjectGuid().GetRawValue());
@@ -259,9 +260,10 @@ namespace
         }
 
         std::list<Creature*> nearby;
-        HuntRangeCreatureCheck check{ master, session.searchRadius };
+        Player* searchCenter = sAzerothFriendConfig->autonomyFreeRoam ? bot : master;
+        HuntRangeCreatureCheck check{ searchCenter, session.searchRadius };
         MaNGOS::CreatureListSearcher<HuntRangeCreatureCheck> searcher(nearby, check);
-        Cell::VisitGridObjects(master, searcher, session.searchRadius);
+        Cell::VisitGridObjects(searchCenter, searcher, session.searchRadius);
 
         struct Candidate
         {
@@ -433,7 +435,7 @@ namespace
             }
         }
 
-        if (restoreFollow && bot->IsAlive() && master && master->IsInWorld() &&
+        if (restoreFollow && !sAzerothFriendConfig->autonomyFreeRoam && bot->IsAlive() && master && master->IsInWorld() &&
             bot->GetMap() == master->GetMap() && bot->GetInstanceId() == master->GetInstanceId())
         {
             AzerothFriendBotController::Follow(bot, master);
@@ -480,6 +482,12 @@ bool StartHunt(Player* issuer, Player* bot,
     if (AzerothFriendBotController::IsBotClaimed(bot))
     {
         outMessage = std::string(bot->GetName()) + ": hunt rejected (bot is claimed by owner).";
+        return false;
+    }
+
+    if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+    {
+        outMessage = std::string(bot->GetName()) + ": hunt rejected (native dungeon run active).";
         return false;
     }
 
@@ -546,6 +554,8 @@ bool StartHunt(Player* issuer, Player* bot,
     {
         ai->DropQueuedMovementOrders();
         ai->EndStayForOrder();
+        if (sAzerothFriendConfig->autonomyFreeRoam)
+            ai->ChangeStrategy("-follow", BotState::BOT_STATE_ALL);
     }
 
     g_huntSessions[botGuid] = std::move(session);
@@ -553,8 +563,12 @@ bool StartHunt(Player* issuer, Player* bot,
     std::ostringstream oss;
     oss << bot->GetName() << ": hunt started (duration=" << boundedDuration
         << "s, radius=" << static_cast<uint32>(boundedRadius)
-        << "y, leash=" << static_cast<uint32>(boundedLeash)
-        << "y, max_kills=" << boundedKills << ").";
+        << "y, leash=";
+    if (sAzerothFriendConfig->autonomyFreeRoam)
+        oss << "off";
+    else
+        oss << static_cast<uint32>(boundedLeash) << "y";
+    oss << ", max_kills=" << boundedKills << ").";
     outMessage = oss.str();
     return true;
 #endif
@@ -586,7 +600,11 @@ bool HuntStatus(Player* issuer, Player* bot, std::string& outMessage)
     oss << bot->GetName() << ": hunt status = active (remaining=" << remainingSec
         << "s, kills=" << session.kills << "/" << session.maxKills
         << ", radius=" << static_cast<uint32>(session.searchRadius)
-        << "y, leash=" << static_cast<uint32>(session.leashRadius) << "y";
+        << "y, leash=";
+    if (sAzerothFriendConfig->autonomyFreeRoam)
+        oss << "off";
+    else
+        oss << static_cast<uint32>(session.leashRadius) << "y";
     if (!session.currentTargetName.empty())
         oss << ", target=" << session.currentTargetName;
     if (session.returningToMaster)
@@ -683,6 +701,7 @@ void Update(uint32 diffMs)
     g_tickElapsedMs = 0;
 
     uint64 const now = NowSteadyMs();
+    bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
     std::vector<uint32> botGuids;
     botGuids.reserve(g_huntSessions.size());
     for (auto const& kv : g_huntSessions)
@@ -701,8 +720,11 @@ void Update(uint32 diffMs)
         if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
         {
             g_huntSessions.erase(it);
+            CleanupHuntHandoff(bot, master, false, false);
             continue;
         }
+        if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot); ai && ai->HasPullWindow())
+            continue;
         if (!bot || !master || !bot->IsInWorld() || !master->IsInWorld() ||
             !AzerothFriendBotAdapter::VerifyOwnedBot(master, bot, denyReason))
         {
@@ -737,8 +759,7 @@ void Update(uint32 diffMs)
             continue;
         }
 
-        // Enforce hard leash around master.
-        if (bot->GetDistance(master) > session.leashRadius)
+        if (!freeRoam && bot->GetDistance(master) > session.leashRadius)
         {
             ClearTarget(session);
             session.pendingLootGuid.Clear();
@@ -750,7 +771,7 @@ void Update(uint32 diffMs)
 
         if (session.returningToMaster)
         {
-            if (bot->GetDistance(master) <= session.searchRadius * 0.75f)
+            if (freeRoam || bot->GetDistance(master) <= session.searchRadius * 0.75f)
             {
                 session.returningToMaster = false;
             }
@@ -782,7 +803,7 @@ void Update(uint32 diffMs)
                     continue;
                 }
                 if (target && target->IsInWorld() && target->IsDead() &&
-                    master->GetDistance(target) <= session.leashRadius)
+                    (freeRoam || master->GetDistance(target) <= session.leashRadius))
                 {
                     ai::LootObject corpseLoot(bot, target->GetObjectGuid(), false);
                     if (!corpseLoot.IsEmpty() && corpseLoot.IsLootPossible(bot))
@@ -796,11 +817,10 @@ void Update(uint32 diffMs)
                 continue;
             }
 
+            bool const overLeash = !freeRoam && master->GetDistance(target) > session.leashRadius;
             if (target->IsInEvadeMode() || target->IsEvadeBecauseTargetNotReachable() ||
-                !bot->IsValidAttackTarget(target) || bot->IsFriendlyTo(target) ||
-                master->GetDistance(target) > session.leashRadius)
+                !bot->IsValidAttackTarget(target) || bot->IsFriendlyTo(target) || overLeash)
             {
-                bool const overLeash = (master->GetDistance(target) > session.leashRadius);
                 session.ignoredTargets[session.currentTargetGuid.GetRawValue()] = now + kIgnoredTargetCooldownMs;
                 ClearTarget(session);
                 if (overLeash)
@@ -869,7 +889,7 @@ void Update(uint32 diffMs)
             {
                 if (Creature* cVictim = victim->ToCreature())
                 {
-                    if (cVictim->IsAlive() && master->GetDistance(cVictim) <= session.leashRadius &&
+                    if (cVictim->IsAlive() && (freeRoam || master->GetDistance(cVictim) <= session.leashRadius) &&
                         bot->IsValidAttackTarget(cVictim) && !bot->IsFriendlyTo(cVictim))
                         combatTarget = cVictim;
                 }
@@ -904,7 +924,7 @@ void Update(uint32 diffMs)
             {
                 Creature* corpse = bot->GetMap() ? bot->GetMap()->GetCreature(session.pendingLootGuid) : nullptr;
                 if (!corpse || !corpse->IsInWorld() || corpse->IsAlive() ||
-                    master->GetDistance(corpse) > session.leashRadius)
+                    (!freeRoam && master->GetDistance(corpse) > session.leashRadius))
                 {
                     session.pendingLootGuid.Clear();
                     session.hasLastMovePos = false;
@@ -1021,8 +1041,8 @@ void Update(uint32 diffMs)
             continue;
         }
 
-        // No valid creature in range right now: follow master if far, otherwise stay idle.
-        if (bot->GetDistance(master) > 15.0f)
+        // Stay in the search area when free roaming and wait for the next scan.
+        if (!freeRoam && bot->GetDistance(master) > 15.0f)
         {
             if (bot->IsStopped())
                 AzerothFriendBotController::Follow(bot, master);

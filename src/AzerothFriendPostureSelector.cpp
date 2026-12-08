@@ -9,6 +9,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendPlayerbot.h"
 #include "AzerothFriendPlayerbotActions.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
@@ -115,7 +116,8 @@ namespace
                 continue;
 
             scan.hasTownServiceNpc = true;
-            if (owner && owner->IsInWorld() && owner->GetMap() == c->GetMap() && owner->GetDistance(c) > radius)
+            if (!sAzerothFriendConfig->autonomyFreeRoam && owner && owner->IsInWorld() &&
+                owner->GetMap() == c->GetMap() && owner->GetDistance(c) > radius)
                 continue;
 
             float const d = bot->GetDistance(c);
@@ -241,7 +243,7 @@ namespace
             return BotScenario::Dungeon;
         if (ctx.isResting || hasTownServiceNpc)
             return BotScenario::Town;
-        if (!ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
+        if (!ctx.sameMap || (!sAzerothFriendConfig->autonomyFreeRoam && ctx.ownerDistance >= kTravelEnterDistance) ||
             (bot && (bot->IsTaxiFlying() || bot->IsMounted())))
             return BotScenario::Travel;
         if (HasActiveQuests(bot))
@@ -271,7 +273,7 @@ namespace
     {
         float const maxDist = ctx.isResting ? kTownTetherRadius : kTravelExitDistance;
         return !ctx.botInCombat && !ctx.ownerInCombat && ctx.sameMap &&
-               ctx.ownerDistance <= maxDist &&
+               (sAzerothFriendConfig->autonomyFreeRoam || ctx.ownerDistance <= maxDist) &&
                ctx.healthPct >= kLowHealthExitPct &&
                (!ctx.usesMana || ctx.powerPct >= kLowManaExitPct);
     }
@@ -405,18 +407,14 @@ PostureDecision PostureSelector::EvaluateContext(PostureContext const& ctx)
     }
     else
     {
-        if (ctx.isResting && ctx.sameMap && ctx.ownerDistance <= kTownTetherRadius)
-        {
-            state.catchingUp = false;
-        }
-        else
-        {
-            state.catchingUp = !ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
-                (state.catchingUp && ctx.ownerDistance > kTravelExitDistance);
-        }
+        bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
+        bool const nearOwnerInTown = ctx.isResting && ctx.sameMap && ctx.ownerDistance <= kTownTetherRadius;
+        state.catchingUp = !freeRoam && !nearOwnerInTown &&
+            (!ctx.sameMap || ctx.ownerDistance >= kTravelEnterDistance ||
+             (state.catchingUp && ctx.ownerDistance > kTravelExitDistance));
 
         if (fallbackEffective == "combat" && ctx.now < state.combatHoldUntil &&
-            ctx.sameMap && ctx.ownerDistance < kCombatDropFollowDistance)
+            ctx.sameMap && (freeRoam || ctx.ownerDistance < kCombatDropFollowDistance))
         {
             desired = "combat";
             reason = "combat_hysteresis";
@@ -455,7 +453,7 @@ PostureDecision PostureSelector::EvaluateContext(PostureContext const& ctx)
         {
             std::string safeTarget = "travel";
             std::string safeReason = "safe_context_travel";
-            if (ctx.isResting && ctx.sameMap && ctx.ownerDistance <= kTravelExitDistance)
+            if (ctx.isResting && ctx.sameMap && (freeRoam || ctx.ownerDistance <= kTravelExitDistance))
             {
                 safeTarget = "social";
                 safeReason = "safe_context_social";
@@ -547,7 +545,7 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
     {
         if (ctx.botInCombat || ctx.ownerInCombat)
             AzerothFriendAiControl::ClearNpcHold(bot, "combat_preemption");
-        else
+        else if (!sAzerothFriendConfig->autonomyFreeRoam)
             AzerothFriendAiControl::CheckOwnerTether(bot, ctx.isResting ? kTownTetherRadius : 35.0f);
     }
 
@@ -561,6 +559,24 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
 
     auto const previous = GetCurrentDisplayState(botGuid, ctx.configuredMode);
     PostureDecision decision = EvaluateContext(ctx);
+    if (IsAutomaticMode(ctx.configuredMode) && !control.standingDirectiveKind.empty())
+    {
+        if ((control.standingDirectiveKind == "grind" || control.standingDirectiveKind == "attack_en_route") &&
+            decision.modeReason != "owner_distant_travel" && !ctx.botInCombat && !ctx.ownerInCombat)
+        {
+            decision.effectiveMode = "combat";
+            decision.modeReason = "directive:" + control.standingDirectiveKind;
+        }
+        else if (decision.modeReason == "automatic_pending" || decision.modeReason == "idle_standby" ||
+                 decision.modeReason == "travel_default")
+        {
+            decision.modeReason = "directive:" + control.standingDirectiveKind;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto& state = _states[botGuid];
+        state.lastEffectiveMode = decision.effectiveMode;
+        state.lastModeReason = decision.modeReason;
+    }
     BotNeedArbitration arb;
     if (IsAutomaticMode(ctx.configuredMode) && ctx.owned && !ctx.claimed && !ctx.leased && ctx.alive &&
         !ctx.botInCombat && !ctx.ownerInCombat && !ctx.actionInProgress &&
@@ -581,16 +597,9 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
             state.lastSwitchAt = now;
         }
     }
-    if (decision.shouldApplyToAi && ctx.owned && !ctx.claimed && !ctx.leased && ctx.alive &&
-        !AzerothFriendAiControl::ApplyOwnerMode(bot, decision.effectiveMode))
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        auto& state = _states[botGuid];
-        state.hasAppliedForRevision = false;
-        state.lastAppliedMode.clear();
-        state.lastEffectiveMode = previous.effectiveMode;
-        state.lastModeReason = "posture_apply_failed";
-    }
+    // Posture stances no longer override TortoiseBots' default co/nc strategies;
+    // automation runs with normal AI reset defaults unless the mindset/owner explicitly adjusts co/nc.
+    (void)previous;
 
     // Scenario Detection & Free Town Discovery (Full Automation)
     if (ctx.botOnline)
@@ -630,7 +639,7 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
             !AzerothFriendAiControl::HasActiveNpcHold(botGuid) &&
             !ctx.botInCombat && !ctx.ownerInCombat && !ctx.actionInProgress &&
             !bot->IsTaxiFlying() && !bot->IsBeingTeleported() &&
-            ctx.sameMap && ctx.ownerDistance <= kTownTetherRadius)
+            ctx.sameMap && (sAzerothFriendConfig->autonomyFreeRoam || ctx.ownerDistance <= kTownTetherRadius))
         {
             bool dispatched = false;
             std::string msg;
@@ -697,7 +706,7 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
                 }
             }
 
-            // d) Nearby questgivers or nearby profession nodes within town tether.
+            // d) Questgivers or profession nodes near the bot.
             if (!dispatched)
             {
                 if (AzerothFriendBotController::AcceptNearbyEligibleQuests(bot, owner, msg))
@@ -721,7 +730,31 @@ void PostureSelector::EvaluateAndApplyWorldTick(Player* bot, Player* owner, BotC
         !ctx.botInCombat && !ctx.actionInProgress && ctx.ownerInCombat &&
         decision.effectiveMode == "combat")
     {
+        bool aiAllowsAssist = true;
+#if HAVE_TORTOISEBOTS
+        if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))
+        {
+            if (ai->HasPullWindow() ||
+                ai->HasStrategy("stay", BotState::BOT_STATE_COMBAT) ||
+                ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT) ||
+                ai->HasStrategy("passive", BotState::BOT_STATE_COMBAT) ||
+                ai->HasStrategy("passive", BotState::BOT_STATE_NON_COMBAT) ||
+                ai->HasStrategy("wait for attack", BotState::BOT_STATE_COMBAT))
+            {
+                aiAllowsAssist = false;
+            }
+            else if (ai::AiObjectContext* aiCtx = ai->GetAiObjectContext())
+            {
+                if (auto* explicitVal = aiCtx->GetValue<ObjectGuid>("explicit attack target"))
+                {
+                    if (!explicitVal->Get().IsEmpty())
+                        aiAllowsAssist = false;
+                }
+            }
+        }
+#endif
         bool canAssist = false;
+        if (aiAllowsAssist)
         {
             std::lock_guard<std::mutex> lock(_mutex);
             time_t& last = _lastAssistAt[botGuid];
@@ -801,17 +834,32 @@ PostureDecision PostureSelector::GetCurrentDisplayState(uint32 botGuid, std::str
     if (!IsAutomaticMode(normalized))
         return PostureDecision{ normalized, normalized, "explicit", false };
 
-    std::lock_guard<std::mutex> lock(_mutex);
-    auto it = _states.find(botGuid);
-    if (it == _states.end() || it->second.lastModeReason == "explicit" ||
-        !IsValidConcretePosture(it->second.lastEffectiveMode))
-        return PostureDecision{ "automatic", "travel", "automatic_pending", false };
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(botGuid);
+        if (it != _states.end() && it->second.lastModeReason != "explicit" &&
+            IsValidConcretePosture(it->second.lastEffectiveMode))
+        {
+            return PostureDecision{
+                "automatic",
+                it->second.lastEffectiveMode,
+                it->second.lastModeReason.empty() ? "automatic_pending" : it->second.lastModeReason,
+                false
+            };
+        }
+    }
 
-    return PostureDecision{
-        "automatic",
-        it->second.lastEffectiveMode,
-        it->second.lastModeReason.empty() ? "automatic_pending" : it->second.lastModeReason,
-        false
-    };
+    if (sAFLiveState)
+    {
+        BotControlRecord ctrl;
+        if (sAFLiveState->GetBotControl(botGuid, ctrl) && !ctrl.standingDirectiveKind.empty())
+        {
+            std::string const eff = (ctrl.standingDirectiveKind == "grind" || ctrl.standingDirectiveKind == "attack_en_route")
+                ? "combat"
+                : "travel";
+            return PostureDecision{ "automatic", eff, "directive:" + ctrl.standingDirectiveKind, false };
+        }
+    }
+    return PostureDecision{ "automatic", "travel", "automatic_pending", false };
 }
 }

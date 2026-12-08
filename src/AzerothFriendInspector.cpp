@@ -18,7 +18,9 @@
 #include "ai/playerbot/strategy/shaman/ShamanTotemCommandPolicy.h"
 #endif
 #include <algorithm>
+#include <array>
 #include <sstream>
+#include <tuple>
 
 namespace AzerothFriendInspector
 {
@@ -59,6 +61,32 @@ namespace
             case EQUIPMENT_SLOT_TABARD:    return "Tabard";
             default:                       return "Slot";
         }
+    }
+
+    using GearRank = std::tuple<uint32, uint32, float, int32>;
+
+    GearRank RankGear(ItemPrototype const& proto)
+    {
+        float dps = 0.0f;
+        if (proto.Class == ITEM_CLASS_WEAPON && proto.Delay > 0)
+        {
+            for (auto const& damage : proto.Damage)
+                dps += (damage.DamageMin + damage.DamageMax) * 500.0f / proto.Delay;
+        }
+        return { proto.ItemLevel, proto.Quality, dps, proto.Armor };
+    }
+
+    std::string DescribeGearUpgrade(GearRank const& candidate, GearRank const& equipped)
+    {
+        auto const& [level, quality, dps, armor] = candidate;
+        auto const& [oldLevel, oldQuality, oldDps, oldArmor] = equipped;
+        if (level != oldLevel)
+            return SafeFormat("ilvl {} > {}", level, oldLevel);
+        if (quality != oldQuality)
+            return SafeFormat("quality {} > {}", quality, oldQuality);
+        if (dps != oldDps)
+            return SafeFormat("DPS {:.2f} > {:.2f}", dps, oldDps);
+        return SafeFormat("armor {} > {}", armor, oldArmor);
     }
 
     std::string ItemBindLabel(Item const* item, ItemPrototype const* proto)
@@ -501,6 +529,90 @@ bool BroadcastPlannerDiagnostics(Player* bot, Player* targetPlayer, std::string&
     return true;
 }
 
+std::vector<std::string> CollectBagUpgradeSummary(Player* bot)
+{
+    std::vector<std::string> lines;
+    if (!bot || !bot->IsInWorld() || !bot->IsAlive())
+        return lines;
+
+    struct Candidate
+    {
+        Item* item;
+        GearRank rank;
+    };
+    std::vector<Candidate> candidates;
+    auto consider = [&](Item* item)
+    {
+        ItemPrototype const* proto = item ? item->GetProto() : nullptr;
+        if (!proto || item->IsBroken() || item->IsInTrade() ||
+            (proto->Class != ITEM_CLASS_ARMOR && proto->Class != ITEM_CLASS_WEAPON) ||
+            (proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE) ||
+            bot->CanUseItem(proto) != EQUIP_ERR_OK)
+            return;
+        candidates.push_back({ item, RankGear(*proto) });
+    };
+
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+    {
+        Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+        {
+            for (uint32 index = 0; index < bag->GetBagSize(); ++index)
+                consider(bag->GetItemByPos(static_cast<uint8>(index)));
+        }
+    }
+
+    std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& left, Candidate const& right)
+    {
+        return left.rank > right.rank;
+    });
+
+    std::array<ItemPrototype const*, EQUIPMENT_SLOT_END> equipped{};
+    std::array<GearRank, EQUIPMENT_SLOT_END> equippedRanks{};
+    std::array<bool, EQUIPMENT_SLOT_END> suggested{};
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+        {
+            equipped[slot] = item->GetProto();
+            if (equipped[slot])
+                equippedRanks[slot] = RankGear(*equipped[slot]);
+        }
+    }
+
+    for (Candidate const& candidate : candidates)
+    {
+        ItemPrototype const* proto = candidate.item->GetProto();
+        uint8 bestSlot = NULL_SLOT;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            if (suggested[slot] || slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD ||
+                (equipped[slot] && candidate.rank <= equippedRanks[slot]) ||
+                (bestSlot != NULL_SLOT && equippedRanks[slot] >= equippedRanks[bestSlot]) ||
+                bot->FindEquipSlot(proto, slot, true) != slot)
+                continue;
+
+            if (slot == EQUIPMENT_SLOT_OFFHAND && proto->InventoryType == INVTYPE_WEAPON && !bot->CanDualWield())
+                continue;
+            bestSlot = slot;
+        }
+        if (bestSlot == NULL_SLOT)
+            continue;
+
+        suggested[bestSlot] = true;
+        std::string const comparison = equipped[bestSlot]
+            ? DescribeGearUpgrade(candidate.rank, equippedRanks[bestSlot])
+            : SafeFormat("empty slot, ilvl {}", proto->ItemLevel);
+        lines.push_back(SafeFormat("{}: [{}] ({})", EquipmentSlotLabel(bestSlot),
+                                   SanitizeField(proto->Name1, 64), comparison));
+    }
+
+    return lines;
+}
+
 bool BuildGearLines(Player* viewer, Player* bot,
                     std::vector<std::string>& outLines,
                     std::string& denyReason)
@@ -530,6 +642,13 @@ bool BuildGearLines(Player* viewer, Player* bot,
         outLines.push_back(SafeFormat(
             "{}: {} [id={} q={} ilvl={}{}]",
             slot.label, slot.name, slot.entry, slot.quality, slot.itemLevel, durStr));
+    }
+
+    std::vector<std::string> const upgrades = CollectBagUpgradeSummary(bot);
+    if (!upgrades.empty())
+    {
+        outLines.push_back("Upgrades:");
+        outLines.insert(outLines.end(), upgrades.begin(), upgrades.end());
     }
 
     return true;
@@ -563,6 +682,14 @@ bool BroadcastGearTelemetry(Player* bot, Player* targetPlayer, std::string& deny
                 << "|dur=" << slot.durability
                 << "|maxdur=" << slot.maxDurability
                 << "|bind=" << slot.bind;
+    }
+
+    std::vector<std::string> const upgrades = CollectBagUpgradeSummary(bot);
+    if (!upgrades.empty())
+    {
+        payload << "\nUpgrades:";
+        for (std::string const& upgrade : upgrades)
+            payload << "\nUPGRADE|summary=" << upgrade;
     }
 
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_GEAR", payload.str(), targetPlayer);

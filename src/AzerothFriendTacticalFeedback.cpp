@@ -1,9 +1,15 @@
 #include "AzerothFriendTacticalFeedback.h"
+#include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendHunt.h"
+#include "AzerothFriendLiveState.h"
+#include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendPlayerbot.h"
+#include "AzerothFriendPlayerbotActions.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendUtilities.h"
 #include "Group/Group.h"
@@ -11,6 +17,7 @@
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
+#include "ObjectAccessor.h"
 #include "Objects/Creature.h"
 #include "Objects/DynamicObject.h"
 #include "Objects/Player.h"
@@ -20,6 +27,8 @@
 #include "World.h"
 
 #if HAVE_TORTOISEBOTS
+    #include "ai/playerbot/AvoidAoePolicy.h"
+    #include "ai/playerbot/LootObjectStack.h"
     #include "ai/playerbot/WorldPosition.h"
     #include "ai/playerbot/strategy/values/HazardsValue.h"
 #endif
@@ -39,6 +48,10 @@ namespace AzerothFriend
         constexpr uint32 kInterruptMinLeftMs = 350;
         constexpr uint64 kNativeHazardAssistBackoffMs = 2000;
         constexpr size_t kMaxFeedbackEntries = 8;
+        constexpr uint32 kFastBrainTickMs = 200;
+        constexpr uint64 kFastBrainDispatchCooldownMs = 4000;
+        constexpr float kFastBrainAttackRange = 30.0f;
+        constexpr size_t kMaxHoldEntriesPerBot = 32;
 
         uint64 NowSteadyMs()
         {
@@ -53,6 +66,181 @@ namespace AzerothFriend
                 return static_cast<char>(std::tolower(c));
             });
             return value;
+        }
+
+        std::string TrimCopy(std::string const& value)
+        {
+            size_t const start = value.find_first_not_of(" \t\r\n");
+            if (start == std::string::npos)
+                return {};
+            size_t const end = value.find_last_not_of(" \t\r\n");
+            return value.substr(start, end - start + 1);
+        }
+
+        std::string NormalizeActionToken(std::string const& action)
+        {
+            return ToLowerCopy(TrimCopy(action));
+        }
+
+        std::string SanitizeTelemetryValue(std::string value, size_t maxLen = 120)
+        {
+            value = Utf8Truncate(SanitizeUTF8(value), maxLen);
+            std::replace(value.begin(), value.end(), '|', ' ');
+            std::replace(value.begin(), value.end(), '\r', ' ');
+            std::replace(value.begin(), value.end(), '\n', ' ');
+            return TrimCopy(value);
+        }
+
+        uint32 ComputeHoldDurationSeconds(std::string const& reason)
+        {
+            std::string const lower = ToLowerCopy(reason);
+            if (lower.find("out_of_range") != std::string::npos ||
+                lower.find("range") != std::string::npos)
+                return 2u;
+            if (lower.find("no_power") != std::string::npos ||
+                lower.find("mana") != std::string::npos ||
+                lower.find("energy") != std::string::npos ||
+                lower.find("rage") != std::string::npos)
+                return 3u;
+            if (lower.find("no_los") != std::string::npos ||
+                lower.find("line_of_sight") != std::string::npos ||
+                lower.find("line of sight") != std::string::npos)
+                return 3u;
+            if (lower.find("missing_reagent") != std::string::npos ||
+                lower.find("reagent") != std::string::npos)
+                return 30u;
+            if (lower.find("target_dead") != std::string::npos ||
+                lower.find("invalid") != std::string::npos ||
+                lower.find("unavailable") != std::string::npos ||
+                lower.find("no matching") != std::string::npos ||
+                lower.find("no_matching") != std::string::npos)
+                return 4u;
+            return 8u;
+        }
+
+        char const* BrainOwnerName(AFBrainOwner owner)
+        {
+            switch (owner)
+            {
+                case AFBrainOwner::ManualClaim: return "ManualClaim";
+                case AFBrainOwner::DungeonRun:  return "DungeonRun";
+                case AFBrainOwner::ActiveOrder: return "ActiveOrder";
+                case AFBrainOwner::LLMPlan:     return "LLMPlan";
+                case AFBrainOwner::FastBrain:   return "FastBrain";
+                case AFBrainOwner::None:
+                default:                        return "None";
+            }
+        }
+
+        char const* BrainBandName(AFRelevanceBand band)
+        {
+            switch (band)
+            {
+                case AFRelevanceBand::Critical:  return "Critical";
+                case AFRelevanceBand::Dispel:    return "Dispel";
+                case AFRelevanceBand::Interrupt: return "Interrupt";
+                case AFRelevanceBand::Movement:  return "Movement";
+                case AFRelevanceBand::High:      return "High";
+                case AFRelevanceBand::Normal:    return "Normal";
+                case AFRelevanceBand::Default:   return "Default";
+                case AFRelevanceBand::Idle:
+                default:                         return "Idle";
+            }
+        }
+
+        void PruneExpiredHoldsLocked(std::vector<AFActionHoldEntry>& holds, time_t now)
+        {
+            holds.erase(
+                std::remove_if(holds.begin(), holds.end(), [now](AFActionHoldEntry const& entry)
+                {
+                    return entry.expiresAt <= now;
+                }),
+                holds.end());
+            for (AFActionHoldEntry& entry : holds)
+                entry.remainingSeconds = static_cast<uint32>(entry.expiresAt - now);
+        }
+
+        bool IsActionOnHoldLocked(std::vector<AFActionHoldEntry>& holds, std::string const& normAction,
+                                  uint32 targetGuid, time_t now)
+        {
+            PruneExpiredHoldsLocked(holds, now);
+            for (AFActionHoldEntry const& entry : holds)
+            {
+                if (entry.action == normAction && (entry.targetGuid == targetGuid || entry.targetGuid == 0))
+                    return true;
+            }
+            return false;
+        }
+
+        struct FastBrainHostileCheck
+        {
+            Player const* bot = nullptr;
+            float range = kFastBrainAttackRange;
+            bool operator()(Creature* c) const
+            {
+                return c && c->IsInWorld() && c->IsAlive() &&
+                       c->GetObjectGuid().GetHigh() == HIGHGUID_UNIT &&
+                       bot->IsWithinDistInMap(c, range);
+            }
+        };
+
+        bool IsValidHostileAttackTarget(Player const* bot, Unit const* target)
+        {
+            if (!bot || !target || !bot->IsInWorld() || !target->IsInWorld() ||
+                !bot->GetMap() || target->GetMap() != bot->GetMap() ||
+                target->GetInstanceId() != bot->GetInstanceId() || !target->IsAlive())
+                return false;
+            if (target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_NOT_SELECTABLE))
+                return false;
+            if (!bot->IsValidAttackTarget(target) || bot->IsFriendlyTo(target))
+                return false;
+            if (Creature const* c = target->ToCreature())
+            {
+                if (CreatureInfo const* info = c->GetCreatureInfo())
+                {
+                    if (info->type == CREATURE_TYPE_CRITTER)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        void PopulateLiveAuraSignals(Player* bot, TacticalSignals& sig)
+        {
+            if (!bot)
+                return;
+            sig.isMounted = bot->IsMounted();
+            sig.isSeated = bot->GetStandState() == UNIT_STAND_STATE_SIT;
+            sig.isCasting = bot->IsNonMeleeSpellCasted(false);
+            sig.isEatingOrDrinking = false;
+            sig.harmfulDebuffCount = 0;
+            sig.hasDispellableDebuff = false;
+
+            for (auto const& pair : bot->GetSpellAuraHolderMap())
+            {
+                SpellAuraHolder* holder = pair.second;
+                if (!holder || holder->IsPassive())
+                    continue;
+                SpellEntry const* proto = holder->GetSpellProto();
+                if (!proto)
+                    continue;
+
+                if (holder->IsPositive())
+                {
+                    for (uint8 effect = 0; sig.isSeated && !sig.isEatingOrDrinking && effect < MAX_EFFECT_INDEX; ++effect)
+                    {
+                        if (Aura* aura = holder->GetAuraByEffectIndex(SpellEffectIndex(effect)))
+                        {
+                            sig.isEatingOrDrinking = aura->GetModifier()->m_auraname == SPELL_AURA_MOD_REGEN ||
+                                aura->GetModifier()->m_auraname == SPELL_AURA_MOD_POWER_REGEN;
+                        }
+                    }
+                }
+                else
+                {
+                    ++sig.harmfulDebuffCount;
+                }
+            }
         }
 
         std::string NormalizeCategory(std::string const& category)
@@ -104,12 +292,12 @@ namespace AzerothFriend
             return spell ? SanitizeUTF8(spell->SpellName[0]) : std::string{};
         }
 
-        uint8 RateInterruptPriority(Player* bot, Unit* caster, Spell* activeSpell, bool isChanneled, uint32& outEndsInMs)
+        uint8 RateInterruptPriority(Player* bot, Player* verifiedOwner, Unit* caster, Spell* activeSpell, bool isChanneled, uint32& outEndsInMs)
         {
             if (!bot || !caster || !activeSpell)
                 return 0;
 
-            SpellEntry const* spellInfo = activeSpell->GetSpellInfo();
+            SpellEntry const* spellInfo = activeSpell->m_spellInfo;
             if (!spellInfo)
                 return 0;
 
@@ -136,7 +324,8 @@ namespace AzerothFriend
             }
 
             ObjectGuid const targetGuid = activeSpell->m_targets.getUnitTargetGuid();
-            bool targetsFriendlyOrParty = (targetGuid == bot->GetObjectGuid());
+            bool targetsFriendlyOrParty = (targetGuid == bot->GetObjectGuid()) ||
+                (verifiedOwner && targetGuid == verifiedOwner->GetObjectGuid());
             if (!targetsFriendlyOrParty && !targetGuid.IsEmpty())
             {
                 if (Group* group = bot->GetGroup())
@@ -160,6 +349,7 @@ namespace AzerothFriend
             uint16 hazardCount = 0;
             float nearestDist = 0.0f;
             uint32 nearestSpellId = 0;
+            uint32 nearestDurationMs = 0;
             std::string nearestSpellName;
             float nearestPosX = 0.0f;
             float nearestPosY = 0.0f;
@@ -177,9 +367,19 @@ namespace AzerothFriend
                     DynamicObject* object = reference.getSource();
                     if (!object || !object->IsInWorld() || object->GetType() != DYNAMIC_OBJECT_AREA_SPELL ||
                         !bot->IsWithinDistInMap(object, kTacticalScanRadius) || object->GetRadius() <= 0.0f ||
-                        !object->IsHostileTo(bot))
+                        static_cast<int32>(object->GetDuration()) <= 0)
                         continue;
 
+                    WorldObject* caster = object->GetCaster();
+                    if (!caster)
+                        continue;
+                    Unit* casterUnit = object->GetUnitCaster();
+                    bool const casterPlayerControlled = casterUnit && casterUnit->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+                    if (casterPlayerControlled && caster->IsFriendlyTo(bot))
+                        continue;
+
+                    if (object->GetEffIndex() >= MAX_EFFECT_INDEX)
+                        continue;
                     SpellEntry const* spell = sSpellMgr.GetSpellEntry(object->GetSpellId());
                     if (!spell || spell->IsPositiveEffect(object->GetEffIndex()))
                         continue;
@@ -194,6 +394,7 @@ namespace AzerothFriend
                     {
                         nearestDist = dist;
                         nearestSpellId = object->GetSpellId();
+                        nearestDurationMs = static_cast<uint32>(object->GetDuration());
                         nearestSpellName = SafeSpellName(spell);
                         nearestPosX = object->GetPositionX();
                         nearestPosY = object->GetPositionY();
@@ -236,7 +437,7 @@ namespace AzerothFriend
         for (auto const& pair : bot->GetSpellAuraHolderMap())
         {
             SpellAuraHolder* holder = pair.second;
-            if (!holder)
+            if (!holder || holder->IsPassive())
                 continue;
             SpellEntry const* proto = holder->GetSpellProto();
             if (!proto)
@@ -305,6 +506,7 @@ namespace AzerothFriend
         sig.nearestHazardY = hazardSurvey.nearestPosY;
         sig.nearestHazardZ = hazardSurvey.nearestPosZ;
         sig.nearestHazardSpellId = hazardSurvey.nearestSpellId;
+        sig.nearestHazardDurationMs = hazardSurvey.nearestDurationMs;
         sig.nearestHazardSpellName = hazardSurvey.nearestSpellName;
 
         // Survey nearby hostile creatures for active interruptible casts.
@@ -317,7 +519,7 @@ namespace AzerothFriend
                 if (inspected >= 96 || creatures.size() >= 24)
                     return false;
                 ++inspected;
-                return creature &&
+                return creature && creature->IsInWorld() &&
                     creature->IsInCombat() && bot->IsWithinDistInMap(creature, kTacticalScanRadius) &&
                     (creature->GetCurrentSpell(CURRENT_GENERIC_SPELL) || creature->GetCurrentSpell(CURRENT_CHANNELED_SPELL));
             };
@@ -341,7 +543,7 @@ namespace AzerothFriend
                 continue;
 
             uint32 endsInMs = 0;
-            uint8 const pri = RateInterruptPriority(bot, c, activeSpell, isChanneled, endsInMs);
+            uint8 const pri = RateInterruptPriority(bot, verifiedOwner, c, activeSpell, isChanneled, endsInMs);
             if (pri == 0)
                 continue;
 
@@ -352,7 +554,7 @@ namespace AzerothFriend
                 sig.topInterruptPriority = pri;
                 sig.topInterruptTargetGuid = c->GetObjectGuid().GetCounter();
                 sig.topInterruptEndsInMs = endsInMs;
-                if (SpellEntry const* info = activeSpell->GetSpellInfo())
+                if (SpellEntry const* info = activeSpell->m_spellInfo)
                 {
                     sig.topInterruptSpellId = info->Id;
                     sig.topInterruptSpellName = SafeSpellName(info);
@@ -376,7 +578,12 @@ namespace AzerothFriend
                                                                TacticalSignals const& signals, uint64 nowMs)
     {
 #if HAVE_TORTOISEBOTS
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || AzerothFriendBotController::IsBotClaimed(bot))
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || AzerothFriendBotController::IsBotClaimed(bot) ||
+            AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+            return;
+
+        if (signals.nearestHazardRadius <= 0.0f || signals.nearestHazardRadius > ai::kMaxAoeAvoidRadiusYd ||
+            signals.nearestHazardDurationMs == 0)
             return;
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
@@ -400,8 +607,10 @@ namespace AzerothFriend
             if (ai::Value<ai::Hazard>* addHazard = ctx->GetValue<ai::Hazard>("add hazard"))
             {
                 float const radius = signals.nearestHazardRadius;
+                uint64 const remainingSec = std::clamp<uint64>(
+                    (static_cast<uint64>(signals.nearestHazardDurationMs) + 999ULL) / 1000ULL, 1ULL, 30ULL);
                 ai::WorldPosition pos(bot->GetMapId(), signals.nearestHazardX, signals.nearestHazardY, signals.nearestHazardZ);
-                ai::Hazard hazard(pos, 4, radius);
+                ai::Hazard hazard(pos, remainingSec, radius);
                 addHazard->Set(std::move(hazard));
                 {
                     std::lock_guard<std::mutex> lock(_mutex);
@@ -498,6 +707,560 @@ namespace AzerothFriend
         }
         ss << "}";
         return ss.str();
+    }
+
+    void TacticalFeedbackService::RecordActionFailureHold(uint32 botGuid, std::string const& action,
+                                                          uint32 targetGuid, std::string const& reason)
+    {
+        if (botGuid == 0 || action.empty())
+            return;
+
+        std::string const normAction = NormalizeActionToken(action);
+        if (normAction.empty())
+            return;
+
+        uint32 const durationSec = ComputeHoldDurationSeconds(reason);
+        time_t const now = sWorld.GetGameTime();
+        time_t const expiresAt = now + static_cast<time_t>(durationSec);
+        std::string const cleanReason = SanitizeTelemetryValue(reason.empty() ? std::string("failed") : reason, 120);
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto& holds = _states[botGuid].holds;
+        PruneExpiredHoldsLocked(holds, now);
+
+        for (AFActionHoldEntry& entry : holds)
+        {
+            if (entry.action == normAction && entry.targetGuid == targetGuid)
+            {
+                entry.reason = cleanReason;
+                entry.expiresAt = expiresAt;
+                entry.remainingSeconds = durationSec;
+                return;
+            }
+        }
+
+        if (holds.size() >= kMaxHoldEntriesPerBot)
+            holds.erase(holds.begin());
+
+        AFActionHoldEntry entry;
+        entry.action = normAction;
+        entry.targetGuid = targetGuid;
+        entry.reason = cleanReason;
+        entry.expiresAt = expiresAt;
+        entry.remainingSeconds = durationSec;
+        holds.push_back(std::move(entry));
+    }
+
+    void TacticalFeedbackService::ClearActionHold(uint32 botGuid, std::string const& action, uint32 targetGuid)
+    {
+        if (botGuid == 0)
+            return;
+
+        std::string const normAction = NormalizeActionToken(action);
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(botGuid);
+        if (it == _states.end())
+            return;
+
+        auto& holds = it->second.holds;
+        holds.erase(
+            std::remove_if(holds.begin(), holds.end(), [&](AFActionHoldEntry const& entry)
+            {
+                bool const actionMatch = normAction.empty() || entry.action == normAction;
+                bool const targetMatch = (targetGuid == 0) || (entry.targetGuid == targetGuid);
+                return actionMatch && targetMatch;
+            }),
+            holds.end());
+    }
+
+    bool TacticalFeedbackService::IsActionOnHold(uint32 botGuid, std::string const& action, uint32 targetGuid) const
+    {
+        if (botGuid == 0 || action.empty())
+            return false;
+
+        std::string const normAction = NormalizeActionToken(action);
+        if (normAction.empty())
+            return false;
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(botGuid);
+        if (it == _states.end())
+            return false;
+
+        return IsActionOnHoldLocked(it->second.holds, normAction, targetGuid, sWorld.GetGameTime());
+    }
+
+    std::vector<AFActionHoldEntry> TacticalFeedbackService::GetActiveHolds(uint32 botGuid) const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(botGuid);
+        if (it == _states.end())
+            return {};
+
+        PruneExpiredHoldsLocked(it->second.holds, sWorld.GetGameTime());
+        return it->second.holds;
+    }
+
+    AFBrainStatusSnapshot TacticalFeedbackService::GetBrainStatusSnapshot(uint32 botGuid) const
+    {
+        AFBrainStatusSnapshot snap;
+        snap.ownerName = BrainOwnerName(AFBrainOwner::None);
+        snap.ownerReason = "none";
+        snap.lastBandName = BrainBandName(AFRelevanceBand::Idle);
+        snap.lastAction = "none";
+        snap.lastOutcome = "none";
+        snap.lastReason = "none";
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _states.find(botGuid);
+        if (it == _states.end())
+            return snap;
+
+        PruneExpiredHoldsLocked(it->second.holds, sWorld.GetGameTime());
+        snap = it->second.brain;
+        if (snap.ownerName.empty())
+            snap.ownerName = BrainOwnerName(snap.owner);
+        if (snap.ownerReason.empty())
+            snap.ownerReason = "none";
+        if (snap.lastBandName.empty())
+            snap.lastBandName = BrainBandName(snap.lastBand);
+        if (snap.lastAction.empty())
+            snap.lastAction = "none";
+        if (snap.lastOutcome.empty())
+            snap.lastOutcome = "none";
+        if (snap.lastReason.empty())
+            snap.lastReason = "none";
+        snap.activeHolds = it->second.holds;
+        return snap;
+    }
+
+    std::string TacticalFeedbackService::FormatBrainTelemetry(uint32 botGuid) const
+    {
+        AFBrainStatusSnapshot const snap = GetBrainStatusSnapshot(botGuid);
+        std::string holdsSummary = "none";
+        if (!snap.activeHolds.empty())
+        {
+            std::ostringstream hs;
+            size_t const shown = std::min<size_t>(snap.activeHolds.size(), 4);
+            for (size_t i = 0; i < shown; ++i)
+            {
+                AFActionHoldEntry const& h = snap.activeHolds[i];
+                if (i > 0)
+                    hs << ", ";
+                hs << SanitizeTelemetryValue(h.action, 32);
+                if (h.targetGuid != 0)
+                    hs << "#" << h.targetGuid;
+                hs << "(" << h.remainingSeconds << "s)";
+            }
+            if (snap.activeHolds.size() > shown)
+                hs << ", +" << (snap.activeHolds.size() - shown);
+            holdsSummary = hs.str();
+        }
+
+        std::ostringstream ss;
+        ss << "Owner: " << SanitizeTelemetryValue(snap.ownerName, 32)
+           << "|OwnerReason: " << SanitizeTelemetryValue(snap.ownerReason, 64)
+           << "|Ticks: " << snap.ticks
+           << "|Actions: " << snap.actionsTriggered
+           << "|NoMove: " << (snap.noMove ? 1 : 0)
+           << "|LastBand: " << SanitizeTelemetryValue(snap.lastBandName, 24)
+           << "(" << static_cast<uint32>(snap.lastBand) << ")"
+           << "|LastAction: " << SanitizeTelemetryValue(snap.lastAction, 48)
+           << "|LastOutcome: " << SanitizeTelemetryValue(snap.lastOutcome, 32)
+           << "|LastReason: " << SanitizeTelemetryValue(snap.lastReason, 96)
+           << "|Holds: " << holdsSummary;
+        return ss.str();
+    }
+
+    void TacticalFeedbackService::UpdateFastBrain(uint32 diffMs)
+    {
+        if (!sAzerothFriendConfig->enable || !sAzerothFriendConfig->autonomyEnable || !sAFLiveState)
+        {
+            _fastBrainElapsedMs = 0;
+            return;
+        }
+
+        _fastBrainElapsedMs += diffMs;
+        if (_fastBrainElapsedMs < kFastBrainTickMs)
+            return;
+        _fastBrainElapsedMs %= kFastBrainTickMs;
+
+        time_t const now = sWorld.GetGameTime();
+        uint64 const nowMs = NowSteadyMs();
+        std::vector<BotControlRecord> const controls = sAFLiveState->GetControlledBots();
+
+        for (BotControlRecord const& rec : controls)
+        {
+            if (!rec.enabled || !rec.autonomyEnabled || rec.masterGuid == 0 || rec.botGuid == 0)
+                continue;
+
+            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.botGuid));
+            Player* owner = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, rec.masterGuid));
+            if (!bot || !owner || !bot->IsInWorld() || !owner->IsInWorld() || !bot->IsAlive())
+                continue;
+
+            std::string denyReason;
+            if (!AzerothFriendBotAdapter::VerifyOwnedBot(owner, bot, denyReason))
+                continue;
+
+            AFBrainOwner ownerKind = AFBrainOwner::FastBrain;
+            std::string ownerReason = "deterministic_tick";
+            if (AzerothFriendBotController::IsBotClaimed(bot))
+            {
+                ownerKind = AFBrainOwner::ManualClaim;
+                ownerReason = "manual_claim";
+            }
+            else if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+            {
+                ownerKind = AFBrainOwner::DungeonRun;
+                ownerReason = "native_dungeon_run";
+            }
+            else if (AzerothFriendProfessions::HasActiveFishing(rec.botGuid))
+            {
+                ownerKind = AFBrainOwner::ActiveOrder;
+                ownerReason = "fishing";
+            }
+            else if (AzerothFriendProfessions::HasActiveErrand(rec.botGuid))
+            {
+                ownerKind = AFBrainOwner::ActiveOrder;
+                ownerReason = "errand";
+            }
+            else if (AzerothFriendHunt::HasActiveHunt(rec.botGuid))
+            {
+                ownerKind = AFBrainOwner::ActiveOrder;
+                ownerReason = "hunt";
+            }
+            else if (AzerothFriendBotController::HasPendingNpcInteraction(rec.botGuid))
+            {
+                ownerKind = AFBrainOwner::ActiveOrder;
+                ownerReason = "npc_interaction";
+            }
+            else if (sAFDispatcher && sAFDispatcher->HasActivePlanStep(rec.botGuid))
+            {
+                ownerKind = AFBrainOwner::LLMPlan;
+                ownerReason = "active_plan_step";
+            }
+            else if (sAFNativeProvider && sAFNativeProvider->HasCommittedPlan(rec.botGuid, now))
+            {
+                ownerKind = AFBrainOwner::LLMPlan;
+                ownerReason = "committed_plan";
+            }
+
+            bool const noMove = (rec.standingDirectiveKind == "stay" || rec.actionMode == "idle");
+            bool canDispatch = false;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                BotTacticalState& state = _states[rec.botGuid];
+                state.brain.owner = ownerKind;
+                state.brain.ownerName = BrainOwnerName(ownerKind);
+                state.brain.ownerReason = ownerReason;
+                state.brain.noMove = noMove;
+                ++state.brain.ticks;
+                canDispatch = (ownerKind == AFBrainOwner::FastBrain &&
+                               nowMs >= state.nextFastDispatchMs &&
+                               !bot->IsTaxiFlying() &&
+                               !bot->IsBeingTeleported());
+            }
+
+            if (!canDispatch)
+                continue;
+
+            TacticalSignals tac;
+            if (!GetSignalsSnapshot(bot, tac))
+                PopulateLiveAuraSignals(bot, tac);
+
+            float const rawHpPct = bot->GetHealthPercent();
+            uint8 const hpPct = std::isfinite(rawHpPct)
+                ? static_cast<uint8>(std::clamp(rawHpPct, 0.0f, 100.0f))
+                : 100;
+            bool const usesMana = (bot->GetPowerType() == POWER_MANA);
+            float const rawPwrPct = usesMana ? bot->GetPowerPercent(POWER_MANA) : 100.0f;
+            uint8 const pwrPct = std::isfinite(rawPwrPct)
+                ? static_cast<uint8>(std::clamp(rawPwrPct, 0.0f, 100.0f))
+                : 100;
+            bool const inCombat = bot->IsInCombat();
+            bool const sameMap = bot->GetMap() && owner->GetMap() &&
+                bot->GetMap() == owner->GetMap() &&
+                bot->GetInstanceId() == owner->GetInstanceId();
+            bool const useOwnerTether = sameMap && !sAzerothFriendConfig->autonomyFreeRoam;
+            float const masterDist = useOwnerTether ? bot->GetDistance(owner) : 0.0f;
+            bool const ownerInCombat = sameMap && owner->IsInCombat();
+
+            bool ownerHasHostileTarget = false;
+            uint32 ownerTargetGuid = 0;
+            if (sameMap)
+            {
+                if (Unit* ownerTarget = owner->GetSelectedUnit())
+                {
+                    if (IsValidHostileAttackTarget(bot, ownerTarget))
+                    {
+                        ownerHasHostileTarget = true;
+                        ownerTargetGuid = ownerTarget->GetObjectGuid().GetCounter();
+                    }
+                }
+            }
+
+            AFRelevanceBand chosenBand = AFRelevanceBand::Idle;
+            std::string chosenAction;
+            uint32 chosenTargetGuid = 0;
+            std::string chosenReason;
+            Creature* chosenCreature = nullptr;
+
+            // Band 60: Critical survival in combat
+            if (inCombat && hpPct < 25 && !IsActionOnHold(rec.botGuid, "healing_potion", 0))
+            {
+                chosenBand = AFRelevanceBand::Critical;
+                chosenAction = "healing_potion";
+                chosenReason = "critical_hp";
+            }
+            // Band 50: Harmful debuff dispel in combat
+            else if (inCombat && tac.harmfulDebuffCount > 0 &&
+                     !IsActionOnHold(rec.botGuid, "cure", 0) &&
+                     !IsActionOnHold(rec.botGuid, "dispel", 0))
+            {
+                chosenBand = AFRelevanceBand::Dispel;
+                chosenAction = "cure";
+                chosenReason = "harmful_debuff";
+            }
+            // Band 40: Combat vitals recovery
+            else if (inCombat && hpPct < 35 && !IsActionOnHold(rec.botGuid, "healing_potion", 0))
+            {
+                chosenBand = AFRelevanceBand::Interrupt;
+                chosenAction = "healing_potion";
+                chosenReason = "low_hp_combat";
+            }
+            else if (inCombat && usesMana && pwrPct < 20 && !IsActionOnHold(rec.botGuid, "mana_potion", 0))
+            {
+                chosenBand = AFRelevanceBand::Interrupt;
+                chosenAction = "mana_potion";
+                chosenReason = "low_mana_combat";
+            }
+            // Out-of-combat casting guard for lower-priority movement/recovery/combat/loot bands
+            else if (!inCombat && bot->IsNonMeleeSpellCasted(false))
+            {
+                // Keep Idle on this tick while finishing a cast (e.g. resurrection/hearthstone/mount).
+            }
+            // Band 30: Long-range catch-up follow
+            else if (useOwnerTether && masterDist > 35.0f && !noMove && !inCombat &&
+                     !IsActionOnHold(rec.botGuid, "follow", 0) &&
+                     !IsActionOnHold(rec.botGuid, "follow_target", 0))
+            {
+                chosenBand = AFRelevanceBand::Movement;
+                chosenAction = "follow";
+                chosenReason = "owner_far";
+            }
+            // When the LLM planner is actively running, reserve FastBrain for urgent
+            // survival and emergency reactions, including catch-up when tethering is enabled,
+            // so FastBrain never steals normal thought-driven actions every 200ms.
+            bool const nativePlannerActive = (sAFNativeProvider && sAFNativeProvider->IsRunning() && sAzerothFriendConfig->nativeModeEnable);
+            // Band 20: Out-of-combat eat/drink or assist owner combat/target
+            if (!nativePlannerActive && chosenBand == AFRelevanceBand::Idle &&
+                !inCombat && (hpPct < 45 || (usesMana && pwrPct < 35)) && !tac.isEatingOrDrinking &&
+                     !IsActionOnHold(rec.botGuid, "eat_drink", 0))
+            {
+                chosenBand = AFRelevanceBand::High;
+                chosenAction = "eat_drink";
+                chosenReason = "recovery";
+            }
+            else if (!nativePlannerActive && !inCombat && (ownerInCombat || ownerHasHostileTarget))
+            {
+                if (ownerHasHostileTarget && !IsActionOnHold(rec.botGuid, "attack_my_target", ownerTargetGuid))
+                {
+                    chosenBand = AFRelevanceBand::High;
+                    chosenAction = "attack_my_target";
+                    chosenTargetGuid = ownerTargetGuid;
+                    chosenReason = "assist_owner_target";
+                }
+                else if (ownerInCombat)
+                {
+                    Unit* bestAttacker = nullptr;
+                    float bestAttackerDist = 60.0f;
+                    for (Unit* attacker : owner->GetAttackers())
+                    {
+                        if (!IsValidHostileAttackTarget(bot, attacker))
+                            continue;
+                        uint32 const attackerGuid = attacker->GetObjectGuid().GetCounter();
+                        if (attackerGuid == 0 || IsActionOnHold(rec.botGuid, "attack", attackerGuid))
+                            continue;
+                        float const d = bot->GetDistance(attacker);
+                        if (d < bestAttackerDist)
+                        {
+                            bestAttackerDist = d;
+                            bestAttacker = attacker;
+                        }
+                    }
+                    if (bestAttacker)
+                    {
+                        chosenBand = AFRelevanceBand::High;
+                        chosenAction = "attack";
+                        chosenTargetGuid = bestAttacker->GetObjectGuid().GetCounter();
+                        chosenCreature = bestAttacker->ToCreature();
+                        chosenReason = "assist_owner_combat";
+                    }
+                }
+            }
+
+            // Band 10: Standing grind/attack_en_route or safe loot sweep
+            if (!nativePlannerActive && chosenBand == AFRelevanceBand::Idle && !inCombat && !bot->IsNonMeleeSpellCasted(false))
+            {
+                if (!noMove && (rec.standingDirectiveKind == "grind" || rec.standingDirectiveKind == "attack_en_route"))
+                {
+                    std::list<Creature*> creatures;
+                    FastBrainHostileCheck check{ bot, kFastBrainAttackRange };
+                    MaNGOS::CreatureListSearcher<FastBrainHostileCheck> searcher(creatures, check);
+                    Cell::VisitGridObjects(bot, searcher, kFastBrainAttackRange);
+
+                    int32 const botLevel = static_cast<int32>(bot->GetLevel());
+                    float bestDist = kFastBrainAttackRange + 0.1f;
+                    for (Creature* c : creatures)
+                    {
+                        if (!IsValidHostileAttackTarget(bot, c))
+                            continue;
+                        if (sAzerothFriendConfig->snapshotLineOfSight && !bot->IsWithinLOSInMap(c))
+                            continue;
+                        int32 const levelDiff = static_cast<int32>(c->GetLevel()) - botLevel;
+                        bool const viable = c->IsInCombat() || (!c->IsElite() && levelDiff <= 3);
+                        if (!viable)
+                            continue;
+                        uint32 const targetGuid = c->GetObjectGuid().GetCounter();
+                        if (targetGuid == 0 || IsActionOnHold(rec.botGuid, "attack", targetGuid))
+                            continue;
+                        float const dist = bot->GetDistance(c);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            chosenCreature = c;
+                            chosenTargetGuid = targetGuid;
+                        }
+                    }
+                    if (chosenCreature)
+                    {
+                        chosenBand = AFRelevanceBand::Normal;
+                        chosenAction = "attack";
+                        chosenReason = "grind_hostile";
+                    }
+                }
+
+                if (chosenBand == AFRelevanceBand::Idle && !tac.inHazard && !ownerInCombat &&
+                    !ownerHasHostileTarget && hpPct >= 50 && !IsActionOnHold(rec.botGuid, "loot_sweep", 0))
+                {
+                    bool hasLootTarget = false;
+#if HAVE_TORTOISEBOTS
+                    if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))
+                    {
+                        if (ai->GetAiObjectContext())
+                        {
+                            if (auto* lootVal = ai->GetAiObjectContext()->GetValue<ai::LootObjectStack*>("available loot"))
+                            {
+                                if (ai::LootObjectStack* stack = lootVal->Get())
+                                {
+                                    ai::LootObject loot = stack->GetLoot(kFastBrainAttackRange);
+                                    hasLootTarget = !loot.IsEmpty();
+                                }
+                            }
+                        }
+                    }
+#endif
+                    if (hasLootTarget)
+                    {
+                        chosenBand = AFRelevanceBand::Normal;
+                        chosenAction = "loot_sweep";
+                        chosenReason = "loot_available";
+                    }
+                }
+            }
+
+            // Band 5: Normal follow tether
+            if (!nativePlannerActive && chosenBand == AFRelevanceBand::Idle && useOwnerTether && masterDist > 15.0f &&
+                !noMove && !inCombat && rec.actionMode != "idle" &&
+                !tac.isEatingOrDrinking && !bot->IsNonMeleeSpellCasted(false) &&
+                !IsActionOnHold(rec.botGuid, "follow", 0) &&
+                !IsActionOnHold(rec.botGuid, "follow_target", 0))
+            {
+                chosenBand = AFRelevanceBand::Default;
+                chosenAction = "follow";
+                chosenReason = "follow_owner";
+            }
+
+            if (chosenBand == AFRelevanceBand::Idle)
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                BotTacticalState& state = _states[rec.botGuid];
+                state.brain.lastBand = AFRelevanceBand::Idle;
+                state.brain.lastBandName = BrainBandName(AFRelevanceBand::Idle);
+                state.brain.lastAction = "none";
+                state.brain.lastOutcome = "idle";
+                state.brain.lastReason = "no_candidate";
+                state.brain.lastDecisionAt = now;
+                continue;
+            }
+
+            bool ok = false;
+            std::string execMsg;
+            if (chosenAction == "healing_potion" || chosenAction == "mana_potion" ||
+                chosenAction == "cure" || chosenAction == "attack_my_target")
+            {
+                ok = sAFDispatcher && sAFDispatcher->ExecuteManualAction(bot, chosenAction, "{}", execMsg);
+            }
+            else if (chosenAction == "eat_drink")
+            {
+                ok = AzerothFriendBotController::RestRecovery(bot, execMsg);
+            }
+            else if (chosenAction == "follow")
+            {
+                ok = AzerothFriendBotController::Follow(bot, owner);
+                execMsg = ok ? "follow dispatched." : "follow failed.";
+            }
+            else if (chosenAction == "attack")
+            {
+                if (chosenCreature)
+                    ok = AzerothFriendBotController::AttackCreature(bot, chosenCreature);
+                else if (chosenTargetGuid != 0)
+                    ok = AzerothFriendBotController::Attack(bot, chosenTargetGuid);
+                execMsg = ok ? "attack dispatched." : "attack failed.";
+            }
+            else if (chosenAction == "loot_sweep")
+            {
+                ok = AzerothFriendProfessions::LootSweep(owner, bot, kFastBrainAttackRange, execMsg);
+            }
+
+            bool holdCureNoDebuff = false;
+            if (ok && chosenAction == "cure" && execMsg.find("no active debuff") != std::string::npos)
+                holdCureNoDebuff = true;
+
+            std::string const outcomeStr = ok ? "ok" : "failed";
+            std::string const detailStr = ok
+                ? chosenReason
+                : (execMsg.empty() ? std::string("failed") : SanitizeTelemetryValue(execMsg, 120));
+
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                BotTacticalState& state = _states[rec.botGuid];
+                state.nextFastDispatchMs = nowMs + kFastBrainDispatchCooldownMs;
+                state.brain.lastBand = chosenBand;
+                state.brain.lastBandName = BrainBandName(chosenBand);
+                state.brain.lastAction = chosenAction;
+                state.brain.lastOutcome = outcomeStr;
+                state.brain.lastReason = detailStr;
+                state.brain.lastDecisionAt = now;
+                if (ok)
+                    ++state.brain.actionsTriggered;
+            }
+
+            if (!ok)
+            {
+                std::string holdReason = execMsg.empty() ? std::string("failed") : execMsg;
+                if (chosenAction == "mana_potion" && holdReason == "mana_potion failed.")
+                    holdReason = "failed";
+                RecordActionFailureHold(rec.botGuid, chosenAction, chosenTargetGuid, holdReason);
+            }
+            else if (holdCureNoDebuff)
+            {
+                RecordActionFailureHold(rec.botGuid, "cure", 0, "unavailable");
+            }
+
+            RecordActionFeedback(rec.botGuid, chosenAction, ok, detailStr);
+        }
     }
 
     void TacticalFeedbackService::ClearBot(uint32 botGuid)

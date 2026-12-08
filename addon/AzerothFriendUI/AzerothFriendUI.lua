@@ -127,6 +127,49 @@ local function SendChatMessage(message, channel, language, target)
     NativeSendChatMessage(out, "SAY")
 end
 
+function AF_SendQuietCommand(cmd)
+    if type(cmd) ~= "string" then return false end
+    local clean = string.gsub(cmd, "[\r\n]+", " ")
+    clean = string.gsub(string.gsub(clean, "^%s+", ""), "%s+$", "")
+    if clean == "" then return false end
+    local strippedAf = AF_Match(clean, "^%.af%s+(.+)$")
+    local strippedFull = AF_Match(clean, "^%.azerothfriend%s+(.+)$")
+    if strippedAf then
+        clean = strippedAf
+    elseif strippedFull then
+        clean = strippedFull
+    end
+    clean = string.gsub(string.gsub(clean, "^%s+", ""), "%s+$", "")
+    if clean == "" then return false end
+    if SendAddonMessage then
+        local channel = nil
+        if GetNumRaidMembers and GetNumRaidMembers() > 0 then
+            channel = "RAID"
+        elseif GetNumPartyMembers and GetNumPartyMembers() > 0 then
+            channel = "PARTY"
+        elseif IsInGuild and IsInGuild() then
+            channel = "GUILD"
+        end
+        if channel then
+            local payload = clean
+            if string.len(payload) > 250 then
+                payload = string.sub(payload, 1, 250)
+            end
+            SendAddonMessage("AFUI", payload, channel)
+            return true
+        end
+    end
+    local chatCmd = ".af " .. string.gsub(clean, "\t", " ")
+    if string.len(chatCmd) > 255 then
+        chatCmd = string.sub(chatCmd, 1, 255)
+    end
+    if NativeSendChatMessage then
+        NativeSendChatMessage(chatCmd, "SAY")
+        return true
+    end
+    return false
+end
+
 -- Color formatting constants (declared before AFRequestSuggestions for lexical scope)
 local COLORS = {
     HEADER    = "|cFFFFD700", -- Gold
@@ -375,6 +418,9 @@ BotCache = {
     lastActionError = "",
     lastActionErrorTime = "",
     errorCount = 0,
+    lastCommandNotice = "",
+    lastCommandNoticeTime = "",
+    commandHistory = {},
     lastEmoteTimes = {},
     activeAction = "None",
     actionStatus = "IDLE",
@@ -433,11 +479,36 @@ BotCache = {
     surroundings = {},
     suggestedActions = "",
     nextPrompt = "",
+    nextCommands = "",
+    standingDirective = "",
     actionSummary = "",
     longTermGoal = "",
     currentGoal = "",
     goalStatus = "paused",
     autonomyEnabled = false,
+    -- Fast Brain, Ownership & Failure Holds ([FRIEND_BRAIN])
+    brainOwner = "None",
+    brainOwnerReason = "",
+    brainTicks = 0,
+    brainActions = 0,
+    brainNoMove = false,
+    brainLastBand = "Idle(0)",
+    brainLastAction = "none",
+    brainLastOutcome = "idle",
+    brainLastReason = "",
+    brainHolds = "none",
+    -- Live Strategies & Consensus ([FRIEND_STRATS])
+    stratsCombat = "",
+    stratsNonCombat = "",
+    stratsReact = "",
+    -- Prompt & Response Trace ([FRIEND_TRACE])
+    traceBracket = "",
+    traceTokens = 0,
+    traceSteps = "",
+    traceRejected = "",
+    traceResponse = "",
+    -- Gear Upgrade Hints ([FRIEND_GEAR])
+    gearUpgrades = "",
 }
 
 -- Forward declarations used by telemetry handlers and UI callbacks.
@@ -1324,6 +1395,9 @@ local function ClearSelectedBot()
     local prevErrTime = BotCache and BotCache.lastActionErrorTime or nil
     local prevErrHist = BotCache and BotCache.errorHistory or nil
     local prevErrCount = BotCache and BotCache.errorCount or 0
+    local prevCmdNotice = BotCache and BotCache.lastCommandNotice or nil
+    local prevCmdTime = BotCache and BotCache.lastCommandNoticeTime or nil
+    local prevCmdHist = BotCache and BotCache.commandHistory or nil
     if BotCache and BotCache.name ~= "" then
         CompanionCaches[BotCache.name] = BotCache
     end
@@ -1336,6 +1410,9 @@ local function ClearSelectedBot()
     BotCache.lastActionErrorTime = prevErrTime
     BotCache.errorHistory = prevErrHist
     BotCache.errorCount = prevErrCount
+    BotCache.lastCommandNotice = prevCmdNotice
+    BotCache.lastCommandNoticeTime = prevCmdTime
+    BotCache.commandHistory = prevCmdHist
     if AFSelectGoalBot then AFSelectGoalBot(nil) end
     if AFSelectInspectorBot then AFSelectInspectorBot(nil, nil) end
     if AFSelectClassGridBot then AFSelectClassGridBot(nil, nil) end
@@ -1763,6 +1840,10 @@ local function FormatOverviewText()
         table.insert(out, COLORS.ALERT .. "[SUPPRESSED ERROR]: " .. COLORS.RESET .. COLORS.VALUE .. BotCache.lastActionError .. COLORS.RESET ..
                      COLORS.MUTED .. " (chat spam blocked)" .. COLORS.RESET)
     end
+    if BotCache and BotCache.lastCommandNotice and BotCache.lastCommandNotice ~= "" then
+        table.insert(out, COLORS.CYAN .. "[COMMAND]: " .. COLORS.RESET .. COLORS.VALUE .. BotCache.lastCommandNotice .. COLORS.RESET ..
+                     COLORS.MUTED .. " (" .. (BotCache.lastCommandNoticeTime or "recent") .. ")" .. COLORS.RESET)
+    end
 
     -- LiveState & Preflight Health (only from server-published fields)
     local hasTransport = BotCache and BotCache.transport and BotCache.transport ~= "UNKNOWN"
@@ -2135,6 +2216,125 @@ local function FormatMindsetDebugText()
     return table.concat(out, "\n")
 end
 
+-- Shared Fast Brain, Ownership & Failure Holds formatter (Lua 5.0 compatible)
+local function FormatFastBrainSection()
+    local out = {}
+    local owner = tostring((BotCache and BotCache.brainOwner) or "None")
+    local ownerReason = tostring((BotCache and BotCache.brainOwnerReason) or "")
+    local ticks = tonumber(BotCache and BotCache.brainTicks) or 0
+    local actions = tonumber(BotCache and BotCache.brainActions) or 0
+    local noMove = (BotCache and BotCache.brainNoMove) and true or false
+    local lastBand = tostring((BotCache and BotCache.brainLastBand) or "Idle(0)")
+    local lastAction = tostring((BotCache and BotCache.brainLastAction) or "none")
+    local lastOutcome = tostring((BotCache and BotCache.brainLastOutcome) or "idle")
+    local lastReason = tostring((BotCache and BotCache.brainLastReason) or "")
+    local holds = tostring((BotCache and BotCache.brainHolds) or "none")
+
+    local ownerLower = string.lower(owner)
+    local ownerColor = (ownerLower == "fastbrain" and COLORS.SUCCESS)
+        or ((ownerLower == "playerclaim" or ownerLower == "owner") and COLORS.WARNING)
+        or (ownerLower == "planner" and COLORS.CYAN)
+        or ((ownerLower == "none" or ownerLower == "") and COLORS.MUTED)
+        or COLORS.VALUE
+    local outcomeLower = string.lower(lastOutcome)
+    local outcomeColor = ((string.find(outcomeLower, "fail") or string.find(outcomeLower, "hold") or string.find(outcomeLower, "block")) and COLORS.ALERT)
+        or ((outcomeLower == "ok" or string.find(outcomeLower, "acted") or string.find(outcomeLower, "success")) and COLORS.SUCCESS)
+        or COLORS.VALUE
+    local holdsColor = (holds ~= "" and string.lower(holds) ~= "none") and COLORS.ALERT or COLORS.MUTED
+
+    table.insert(out, COLORS.SUBHEADER .. "Fast Brain, Ownership & Failure Holds:" .. COLORS.RESET)
+    local ownerLine = COLORS.LABEL .. "Brain Owner: " .. COLORS.RESET .. ownerColor .. owner .. COLORS.RESET
+    if ownerReason ~= "" then
+        ownerLine = ownerLine .. COLORS.MUTED .. " (" .. COLORS.VALUE .. ownerReason .. COLORS.MUTED .. ")" .. COLORS.RESET
+    end
+    ownerLine = ownerLine .. COLORS.MUTED .. " | NoMove: " .. COLORS.RESET ..
+        (noMove and (COLORS.ALERT .. "true" .. COLORS.RESET) or (COLORS.SUCCESS .. "false" .. COLORS.RESET))
+    table.insert(out, ownerLine)
+
+    table.insert(out, COLORS.LABEL .. "Fast Ticks / Actions: " .. COLORS.RESET .. COLORS.VALUE .. tostring(ticks) ..
+                 " ticks" .. COLORS.RESET .. COLORS.MUTED .. " / " .. COLORS.RESET .. COLORS.CYAN ..
+                 tostring(actions) .. " actions" .. COLORS.RESET)
+
+    local decisionLine = COLORS.LABEL .. "Last Decision: " .. COLORS.RESET .. COLORS.GOLD .. lastBand .. COLORS.RESET ..
+        COLORS.MUTED .. " -> " .. COLORS.RESET .. COLORS.VALUE .. lastAction .. COLORS.RESET ..
+        COLORS.MUTED .. " [" .. COLORS.RESET .. outcomeColor .. lastOutcome .. COLORS.RESET .. COLORS.MUTED .. "]" .. COLORS.RESET
+    if lastReason ~= "" then
+        decisionLine = decisionLine .. COLORS.MUTED .. " - " .. COLORS.VALUE .. lastReason .. COLORS.RESET
+    end
+    table.insert(out, decisionLine)
+
+    table.insert(out, COLORS.LABEL .. "Failure Holds: " .. COLORS.RESET .. holdsColor .. holds .. COLORS.RESET)
+    return table.concat(out, "\n")
+end
+
+local function HasStrategyToken(stratList, needle, prefixMatch)
+    if type(stratList) ~= "string" or stratList == "" then return false end
+    local target = string.lower(tostring(needle or ""))
+    if target == "" then return false end
+    for tok in string.gfind(string.lower(stratList), "([^,|;]+)") do
+        local t = Trim(tok)
+        if t == target then
+            return true
+        end
+        if prefixMatch and string.sub(t, 1, string.len(target)) == target then
+            return true
+        end
+    end
+    return false
+end
+
+local function FormatStrategiesAndConsensusSection()
+    local out = {}
+    local rawCo = Trim((BotCache and BotCache.stratsCombat) or "")
+    local rawNc = Trim((BotCache and BotCache.stratsNonCombat) or "")
+    local rawReact = Trim((BotCache and BotCache.stratsReact) or "")
+    local co = (string.lower(rawCo) == "none") and "" or rawCo
+    local nc = (string.lower(rawNc) == "none") and "" or rawNc
+    local react = (string.lower(rawReact) == "none") and "" or rawReact
+    local upgrades = tostring((BotCache and BotCache.gearUpgrades) or "")
+
+    local hasStrats = (co ~= "" or nc ~= "" or react ~= "")
+    local aoeOn = false
+    if co ~= "" then
+        if HasStrategyToken(co, "no aoe", false) then
+            aoeOn = false
+        elseif HasStrategyToken(co, "aoe", false) or hasStrats then
+            aoeOn = true
+        end
+    end
+    local lootOn = HasStrategyToken(nc, "loot", false) or HasStrategyToken(nc, "all loot", false) or
+                   HasStrategyToken(nc, "gathering loot", false) or HasStrategyToken(co, "loot", false) or
+                   HasStrategyToken(react, "loot", false)
+    local potionsOn = HasStrategyToken(react, "potions", false) or HasStrategyToken(co, "potions", false) or
+                      HasStrategyToken(nc, "potions", false)
+    local threatOn = HasStrategyToken(co, "threat", false) or HasStrategyToken(nc, "threat", false) or
+                     HasStrategyToken(react, "threat", false)
+    local rpgOn = HasStrategyToken(nc, "rpg", true) or HasStrategyToken(co, "rpg", true) or
+                  HasStrategyToken(react, "rpg", true)
+
+    local function FormatLamp(label, isOn)
+        local col = isOn and COLORS.SUCCESS or COLORS.MUTED
+        return col .. "[" .. label .. ":" .. (isOn and "ON" or "OFF") .. "]" .. COLORS.RESET
+    end
+
+    table.insert(out, COLORS.SUBHEADER .. "Live Strategies & Consensus:" .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "  co: " .. COLORS.RESET .. COLORS.VALUE .. (co ~= "" and co or "none") .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "  nc: " .. COLORS.RESET .. COLORS.VALUE .. (nc ~= "" and nc or "none") .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "  react: " .. COLORS.RESET .. COLORS.VALUE .. (react ~= "" and react or "none") .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "  Consensus Lamps: " .. COLORS.RESET ..
+                 FormatLamp("aoe", aoeOn) .. " " ..
+                 FormatLamp("loot", lootOn) .. " " ..
+                 FormatLamp("potions", potionsOn) .. " " ..
+                 FormatLamp("threat", threatOn) .. " " ..
+                 FormatLamp("rpg", rpgOn))
+    if upgrades ~= "" then
+        table.insert(out, COLORS.LABEL .. "  Gear Upgrades: " .. COLORS.RESET .. COLORS.WARNING .. upgrades .. COLORS.RESET)
+    else
+        table.insert(out, COLORS.LABEL .. "  Gear Upgrades: " .. COLORS.RESET .. COLORS.MUTED .. "none" .. COLORS.RESET)
+    end
+    return table.concat(out, "\n")
+end
+
 -- 3. Format Actions & Execution Pipeline
 local function FormatActionsText()
     local out = {}
@@ -2152,6 +2352,10 @@ local function FormatActionsText()
         table.insert(out, COLORS.LABEL .. "Action Diagnostic: " .. COLORS.RESET .. COLORS.ALERT .. "[SUPPRESSED ERROR] " .. BotCache.lastActionError .. COLORS.RESET)
         table.insert(out, COLORS.MUTED .. "  Logged at " .. (BotCache.lastActionErrorTime or "recent") .. " | Blocked from chat (" .. (BotCache.errorCount or 1) .. " times)" .. COLORS.RESET)
     end
+    if BotCache.lastCommandNotice and BotCache.lastCommandNotice ~= "" then
+        table.insert(out, COLORS.LABEL .. "Latest Command: " .. COLORS.RESET .. COLORS.CYAN .. BotCache.lastCommandNotice .. COLORS.RESET ..
+                     COLORS.MUTED .. " (" .. (BotCache.lastCommandNoticeTime or "recent") .. ")" .. COLORS.RESET)
+    end
 
     -- Dynamic Subsumption & Autonomy Tier
     local combatState = (BotCache.combat == "In Combat" or string.find(BotCache.masterCombat, "Combat"))
@@ -2165,6 +2369,9 @@ local function FormatActionsText()
     table.insert(out, COLORS.LABEL .. "Plan Step: " .. COLORS.RESET .. COLORS.ORANGE .. BotCache.actionStep .. COLORS.RESET)
     table.insert(out, COLORS.LABEL .. "Movement Target: " .. COLORS.RESET .. COLORS.VALUE .. BotCache.movementTarget .. COLORS.RESET)
     table.insert(out, COLORS.LABEL .. "Next Queued Step: " .. COLORS.RESET .. COLORS.SUBHEADER .. BotCache.nextAction .. COLORS.RESET)
+
+    table.insert(out, "\n" .. FormatFastBrainSection())
+    table.insert(out, "\n" .. FormatStrategiesAndConsensusSection())
 
     -- Multi-Stance Configuration (Mix & Match)
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Multi-Stance Composition (Mix & Match):" .. COLORS.RESET)
@@ -2405,15 +2612,61 @@ local function FormatSurroundingsText()
     return table.concat(out, "\n")
 end
 
+local function GetMindsetColor(mindset)
+    local m = string.upper(tostring(mindset or "IDLE"))
+    if m == "COMBAT" then return COLORS.ALERT
+    elseif m == "SOCIAL" or m == "FOLLOWING" then return COLORS.SUCCESS
+    elseif m == "RESTING" then return COLORS.CYAN
+    elseif m == "LOOTING" then return COLORS.ORANGE
+    end
+    return COLORS.WARNING
+end
+
+local function FormatStandingDirectiveValue()
+    local sd = BotCache and BotCache.standingDirective or ""
+    if sd ~= "" and string.lower(sd) ~= "none" then
+        return sd, true
+    end
+    return "None", false
+end
+
+local function FormatNextCommandsValue()
+    local nc = BotCache and BotCache.nextCommands or ""
+    if nc ~= "" and string.lower(nc) ~= "none" then
+        return nc, true
+    end
+    local qa = BotCache and BotCache.lastQueuedActions or ""
+    if qa ~= "" and string.lower(qa) ~= "none" then
+        return qa, true
+    end
+    return "None queued", false
+end
+
+local function AppendDirectionContextLines(out)
+    local curMindset = string.upper(tostring((BotCache and BotCache.mindset) or "IDLE"))
+    table.insert(out, COLORS.LABEL .. "Active Mindset: " .. COLORS.RESET .. GetMindsetColor(curMindset) .. curMindset .. COLORS.RESET)
+    local sdVal, sdActive = FormatStandingDirectiveValue()
+    table.insert(out, COLORS.LABEL .. "Standing Directive: " .. COLORS.RESET .. (sdActive and COLORS.GOLD or COLORS.MUTED) .. tostring(sdVal) .. COLORS.RESET)
+end
+
+local function AppendExecutionHandoffLines(out)
+    local nextCmdVal, nextCmdActive = FormatNextCommandsValue()
+    table.insert(out, COLORS.SUBHEADER .. "Thinking Direction -> TortoiseBots Execution:" .. COLORS.RESET)
+    table.insert(out, COLORS.LABEL .. "Next Commands: " .. COLORS.RESET .. (nextCmdActive and COLORS.CYAN or COLORS.MUTED) .. tostring(nextCmdVal) .. COLORS.RESET)
+end
+
 -- 5. Format Thoughts, Speech & Overheard Dialogue Stream
 local function FormatThoughtsText()
     local out = {}
     table.insert(out, COLORS.HEADER .. "Cognitive Reasoning, Memory & Dialogue Stream" .. COLORS.RESET)
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
 
+    AppendDirectionContextLines(out)
+
     -- Real-Time Inner Thought Reasoning
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Current Cognitive Reasoning / Thought]:" .. COLORS.RESET)
     table.insert(out, COLORS.VALUE .. "\"" .. tostring(BotCache.thought or "Awaiting companion guidance...") .. "\"" .. COLORS.RESET)
+    AppendExecutionHandoffLines(out)
     if (BotCache.model and BotCache.model ~= "" and BotCache.model ~= "Default") or (BotCache.tokenUsage and BotCache.tokenUsage ~= "") then
         table.insert(out, COLORS.LABEL .. "LLM Engine: " .. COLORS.RESET .. COLORS.CYAN .. tostring(BotCache.model or "Default") .. COLORS.RESET ..
                      COLORS.MUTED .. " | Tokens: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.tokenUsage or "Unavailable") .. COLORS.RESET)
@@ -2530,7 +2783,9 @@ local function FormatThoughtsText()
                     local repeatTag = (h.count and h.count > 1) and (" " .. COLORS.GOLD .. "(x" .. h.count .. ")" .. COLORS.RESET) or ""
                     table.insert(out, COLORS.MUTED .. "[" .. timeRange .. "] " .. badgeTag .. " " .. COLORS.VALUE .. tostring(h.thought or "") .. repeatTag .. COLORS.RESET)
                 end
-                if h.queued_actions and h.queued_actions ~= "" then
+                if h.next_commands and h.next_commands ~= "" and string.lower(h.next_commands) ~= "none" then
+                    table.insert(out, "    " .. COLORS.LABEL .. "Next Commands: " .. COLORS.RESET .. COLORS.CYAN .. tostring(h.next_commands) .. COLORS.RESET)
+                elseif h.queued_actions and h.queued_actions ~= "" then
                     table.insert(out, "    " .. COLORS.LABEL .. "Queued: " .. COLORS.RESET .. COLORS.CYAN .. tostring(h.queued_actions) .. COLORS.RESET)
                 end
                 local matchedResult = false
@@ -2586,18 +2841,56 @@ local function FormatAutopilotText()
     table.insert(out, COLORS.CYAN .. "2-Pass Navmesh Routing, Multi-Modal Transit & Errand Execution" .. COLORS.RESET)
     table.insert(out, COLORS.MUTED .. string.rep("-", 50) .. COLORS.RESET)
 
-    -- Bot Profile & Autopilot Status
-    local autoActive = BotCache.autopilotEnabled or "INACTIVE"
-    local statusCol = (autoActive == "ACTIVE" or autoActive == "ON") and COLORS.SUCCESS or COLORS.ALERT
-    table.insert(out, COLORS.LABEL .. "Companion: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring(BotCache.name or "Companion") .. COLORS.RESET ..
+    local selected = SelectedBot and SelectedBot() or nil
+    local selTier = selected and selected.tier and string.lower(tostring(selected.tier)) or ""
+    local selState = selected and selected.state and string.lower(tostring(selected.state)) or ""
+    local selDoing = selected and selected.doing and tostring(selected.doing) or ""
+
+    -- Bot Profile & Autopilot Status (derive live fallback when [FRIEND_STATE] omits Autopilot:)
+    local autoActive
+    if BotCache and BotCache.autopilotEnabled and BotCache.autopilotEnabled ~= "" then
+        autoActive = string.upper(tostring(BotCache.autopilotEnabled))
+    elseif selTier == "enrolled" then
+        autoActive = (M and M.active == false) and "STANDBY" or "ACTIVE"
+    elseif BotCache and BotCache.autonomyEnabled then
+        autoActive = "ACTIVE"
+    elseif M and M.active then
+        if selTier == "owned" then
+            autoActive = "STANDBY"
+        else
+            autoActive = "ACTIVE"
+        end
+    else
+        autoActive = "INACTIVE"
+    end
+    local statusCol = (autoActive == "ACTIVE" or autoActive == "ON") and COLORS.SUCCESS
+        or (autoActive == "STANDBY" and COLORS.WARNING or COLORS.ALERT)
+    table.insert(out, COLORS.LABEL .. "Companion: " .. COLORS.RESET .. COLORS.SUCCESS .. tostring((BotCache and BotCache.name and BotCache.name ~= "" and BotCache.name) or (selected and selected.name) or "Companion") .. COLORS.RESET ..
                  COLORS.MUTED .. " | Autopilot: " .. COLORS.RESET .. statusCol .. tostring(autoActive) .. COLORS.RESET)
+    local goalState = AFGetGoalState and AFGetGoalState() or nil
+    local isAutonomyActive = (goalState and goalState.enabled) or (BotCache and BotCache.autonomyEnabled) or (autoActive == "ACTIVE" or autoActive == "ON")
+    if isAutonomyActive then
+        table.insert(out, COLORS.SUCCESS .. "Autonomy Mode: FREE-ROAM (Autonomous until recalled)" .. COLORS.RESET)
+    end
 
-    local tier = tostring(BotCache.autopilotTier or "foreground")
-    local tierCol = tier == "foreground" and COLORS.SUCCESS or (tier == "background" and COLORS.CYAN or COLORS.MUTED)
+    local tier = tostring((BotCache and BotCache.autopilotTier and BotCache.autopilotTier ~= "" and BotCache.autopilotTier)
+        or (selTier ~= "" and selTier)
+        or "foreground")
+    local tierCol = (tier == "foreground" or tier == "enrolled") and COLORS.SUCCESS
+        or ((tier == "background" or tier == "companion") and COLORS.CYAN or COLORS.MUTED)
+    local autoState = tostring((BotCache and BotCache.autopilotState and BotCache.autopilotState ~= "" and BotCache.autopilotState)
+        or (selState ~= "" and selState)
+        or ((BotCache and (BotCache.combat == "IN COMBAT" or BotCache.combat == "In Combat")) and "fighting")
+        or ((BotCache and BotCache.autonomyEnabled) and "active")
+        or "idle")
     table.insert(out, COLORS.LABEL .. "Tier: " .. COLORS.RESET .. tierCol .. string.upper(tier) .. COLORS.RESET ..
-                 COLORS.MUTED .. " | State: " .. COLORS.RESET .. COLORS.WARNING .. tostring(BotCache.autopilotState or "idle") .. COLORS.RESET)
+                 COLORS.MUTED .. " | State: " .. COLORS.RESET .. COLORS.WARNING .. autoState .. COLORS.RESET)
 
-    table.insert(out, COLORS.LABEL .. "Current Task: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache.doing or "Normal companion play") .. COLORS.RESET)
+    local doing = tostring((BotCache and BotCache.doing and BotCache.doing ~= "" and BotCache.doing)
+        or (selDoing ~= "" and selDoing)
+        or (BotCache and BotCache.activeAction and BotCache.activeAction ~= "" and BotCache.activeAction ~= "None" and BotCache.activeAction)
+        or "Normal companion play")
+    table.insert(out, COLORS.LABEL .. "Current Task: " .. COLORS.RESET .. COLORS.VALUE .. doing .. COLORS.RESET)
 
     -- Travel & Routing Telemetry
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "[Multi-Modal Travel & Navmesh Routing]:" .. COLORS.RESET)
@@ -2658,10 +2951,15 @@ local function FormatPlannerText()
                  COLORS.MUTED .. " (" .. (BotCache and BotCache.activityReason or "Normal activity rate") .. ")" .. COLORS.RESET)
 
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Active Plan Context:" .. COLORS.RESET)
+    AppendDirectionContextLines(out)
+    AppendExecutionHandoffLines(out)
     table.insert(out, COLORS.LABEL .. "Plan ID: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.planId or "None") .. COLORS.RESET ..
                  COLORS.MUTED .. " | Trigger Event: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.triggerEvent or "None") .. COLORS.RESET)
     table.insert(out, COLORS.LABEL .. "Authority: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.actionAuthority or "unknown") .. COLORS.RESET ..
                  COLORS.MUTED .. " | Binding: " .. COLORS.RESET .. COLORS.VALUE .. tostring(BotCache and BotCache.actionBinding or "unknown") .. COLORS.RESET)
+
+    table.insert(out, "\n" .. FormatFastBrainSection())
+    table.insert(out, "\n" .. FormatStrategiesAndConsensusSection())
 
     table.insert(out, "\n" .. FormatAutopilotText())
 
@@ -2714,6 +3012,20 @@ local function FormatEventsText()
         table.insert(out, COLORS.MUTED .. "  No plan step lifecycle events received yet." .. COLORS.RESET)
     end
 
+    -- Command & System Responses (captured from chat into addon)
+    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Command & System Responses (Addon-Only):" .. COLORS.RESET)
+    if BotCache and BotCache.commandHistory and table.getn(BotCache.commandHistory) > 0 then
+        for i = table.getn(BotCache.commandHistory), 1, -1 do
+            local cmd = BotCache.commandHistory[i]
+            local tagCol = (string.lower(cmd.tag or "") == "denied") and COLORS.ALERT or COLORS.CYAN
+            table.insert(out, COLORS.MUTED .. "  [" .. (cmd.time or "recent") .. "] " .. COLORS.RESET ..
+                tagCol .. "[" .. tostring(cmd.tag or "Command") .. "] " .. COLORS.RESET ..
+                COLORS.VALUE .. tostring(cmd.text or "") .. COLORS.RESET)
+        end
+    else
+        table.insert(out, COLORS.MUTED .. "  No command responses captured yet." .. COLORS.RESET)
+    end
+
     -- Intercepted Errors
     table.insert(out, "\n" .. COLORS.SUBHEADER .. "Suppressed Action Errors (Protected from Chat Spam):" .. COLORS.RESET)
     if BotCache and BotCache.errorHistory and table.getn(BotCache.errorHistory) > 0 then
@@ -2731,6 +3043,25 @@ local function FormatEventsText()
     if M.pageData and M.pageData["events"] then
         table.insert(out, "\n" .. COLORS.SUBHEADER .. "Server Progress Diary:" .. COLORS.RESET)
         table.insert(out, M.pageData["events"])
+    end
+
+    -- Prompt & Response Trace ([FRIEND_TRACE])
+    table.insert(out, "\n" .. COLORS.SUBHEADER .. "Prompt & Response Trace:" .. COLORS.RESET)
+    local tBracket = tostring((BotCache and BotCache.traceBracket) or "")
+    local tTokens = tonumber(BotCache and BotCache.traceTokens) or 0
+    local tSteps = tostring((BotCache and BotCache.traceSteps) or "")
+    local tRejected = tostring((BotCache and BotCache.traceRejected) or "")
+    local tResponse = tostring((BotCache and BotCache.traceResponse) or "")
+    if tBracket == "" and tTokens == 0 and tSteps == "" and tRejected == "" and tResponse == "" then
+        table.insert(out, COLORS.MUTED .. "  No prompt/response trace received yet." .. COLORS.RESET)
+    else
+        table.insert(out, COLORS.LABEL .. "  Bracket: " .. COLORS.RESET .. COLORS.VALUE .. (tBracket ~= "" and tBracket or "unknown") .. COLORS.RESET ..
+                     COLORS.MUTED .. " | Tokens: " .. COLORS.RESET .. COLORS.CYAN .. tostring(tTokens) .. COLORS.RESET)
+        table.insert(out, COLORS.LABEL .. "  Steps: " .. COLORS.RESET .. COLORS.VALUE .. (tSteps ~= "" and tSteps or "none") .. COLORS.RESET)
+        local rejLower = string.lower(tRejected)
+        local rejCol = (tRejected ~= "" and rejLower ~= "none" and tRejected ~= "0") and COLORS.ALERT or COLORS.MUTED
+        table.insert(out, COLORS.LABEL .. "  Rejected: " .. COLORS.RESET .. rejCol .. (tRejected ~= "" and tRejected or "none") .. COLORS.RESET)
+        table.insert(out, COLORS.LABEL .. "  Response: " .. COLORS.RESET .. COLORS.VALUE .. (tResponse ~= "" and tResponse or "none") .. COLORS.RESET)
     end
 
     return table.concat(out, "\n")
@@ -2862,6 +3193,8 @@ local function UpdateCognitiveField(key, value, countTokens)
     elseif key == "thinkingcadence" or key == "cadence" then BotCache.thinkingCadence = NormalizeThinkingBracket(value)
     elseif key == "deepreasoning" or key == "reasoning" or key == "deep" then BotCache.deepReasoning = value
     elseif key == "nextprompt" then BotCache.nextPrompt = value
+    elseif key == "nextcommands" then BotCache.nextCommands = value
+    elseif key == "standingdirective" then BotCache.standingDirective = value
     elseif key == "suggested" or key == "suggestedactions" then BotCache.suggestedActions = value
     elseif key == "next" or key == "nextaction" then BotCache.nextAction = value
     elseif key == "actions" or key == "queuedactions" then BotCache.lastQueuedActions = value
@@ -2936,6 +3269,44 @@ local function RecordPlanEvent(ev)
     end
 end
 
+local function StripColorCodes(text)
+    if type(text) ~= "string" then return "" end
+    local clean = string.gsub(text, "|c%x%x%x%x%x%x%x%x", "")
+    clean = string.gsub(clean, "|r", "")
+    clean = string.gsub(string.gsub(clean, "^%s+", ""), "%s+$", "")
+    return clean
+end
+
+local function IsAzerothFriendSystemLine(msg)
+    local clean = StripColorCodes(msg)
+    if clean == "" then return false end
+    if AF_Match(clean, "^Azeroth Friend %[.-%]:") then return true end
+    if AF_Match(clean, "^Azeroth Friend %[Memory%]%s*[^:]+:") then return true end
+    if AF_Match(clean, "^Azeroth Friend %[Personality Presets%]:") then return true end
+    if AF_Match(clean, "^Azeroth Friend Bots:") or AF_Match(clean, "^Azeroth Friend Bots %(%d+%):") then return true end
+    return false
+end
+
+local function RecordCommandNotice(tag, text)
+    if not BotCache then return end
+    local cleanTag = tostring(tag or "Command")
+    local cleanText = StripColorCodes(text or "")
+    if cleanText == "" then return end
+    local nowStr = date("%H:%M:%S")
+    local entry = "[" .. cleanTag .. "] " .. cleanText
+    BotCache.lastCommandNotice = entry
+    BotCache.lastCommandNoticeTime = nowStr
+    if not BotCache.commandHistory then BotCache.commandHistory = {} end
+    table.insert(BotCache.commandHistory, {
+        time = nowStr,
+        tag = cleanTag,
+        text = cleanText,
+    })
+    while table.getn(BotCache.commandHistory) > 20 do
+        table.remove(BotCache.commandHistory, 1)
+    end
+end
+
 local function ProcessMessage(msg)
     if type(msg) ~= "string" then return false end
     -- Shadow for the rest of this function: telemetry-driven repaints are coalesced.
@@ -2966,6 +3337,7 @@ local function ProcessMessage(msg)
         if isAuto then BotCache.actionMode = "automatic" end
         local goal = AFGetGoalState and AFGetGoalState()
         if goal then goal.enabled = isAuto end
+        RecordCommandNotice("Control", controlBot .. " -> " .. controlState)
         if UpdateBotCard then UpdateBotCard() end
         if RefreshMasterTab then RefreshMasterTab() end
         return false
@@ -2974,6 +3346,7 @@ local function ProcessMessage(msg)
     local modeBot, confirmedMode = AF_Match(msg, "^Azeroth Friend %[Mode%]: (%S+) %-> (%a+)$")
     if modeBot and BotCache.name and string.lower(modeBot) == string.lower(BotCache.name) then
         BotCache.actionMode = string.lower(confirmedMode)
+        RecordCommandNotice("Mode", modeBot .. " -> " .. confirmedMode)
         if RefreshMasterTab then RefreshMasterTab() end
         return false
     end
@@ -2981,13 +3354,32 @@ local function ProcessMessage(msg)
     if AF_Match(msg, "^Azeroth Friend %[Denied%]:") then
         M.requestedBotName = nil
         M.requestedBotUntil = 0
+        local deniedBody = AF_Match(StripColorCodes(msg), "^Azeroth Friend %[Denied%]:%s*(.+)$") or msg
+        RecordCommandNotice("Denied", deniedBody)
         if BotCache then
             BotCache.controlPending = nil
             BotCache.lastActionError = msg
             BotCache.lastActionErrorTime = date("%H:%M:%S")
         end
         if UpdateBotCard then UpdateBotCard() end
+        if RefreshMasterTab then RefreshMasterTab() end
         return false
+    end
+
+    local cleanSysMsg = StripColorCodes(msg)
+    local cmdTag, cmdBody = AF_Match(cleanSysMsg, "^Azeroth Friend %[([^%]]+)%]:%s*(.+)$")
+    if cmdTag and cmdBody then
+        RecordCommandNotice(cmdTag, cmdBody)
+        if UpdateBotCard then UpdateBotCard() end
+        if RefreshMasterTab then RefreshMasterTab() end
+        return true
+    end
+
+    local memBot, memBody = AF_Match(cleanSysMsg, "^Azeroth Friend %[Memory%]%s*([^:]+):%s*(.+)$")
+    if memBot and memBody then
+        RecordCommandNotice("Memory: " .. memBot, memBody)
+        if RefreshMasterTab then RefreshMasterTab() end
+        return true
     end
 
     local expectedBotsCount = AF_Match(msg, "^Azeroth Friend Bots %((%d+)%):")
@@ -3102,9 +3494,10 @@ local function ProcessMessage(msg)
     -- Server envelopes identify even raw surroundings/history packets. Legacy
     -- named packets remain supported while the server awaits its next rebuild.
     local guid, name, body = AF_Match(msg, "^%[AFBOT (%d+) ([^%]]+)%] (.*)$")
-    local packetName = name or AF_Match(msg, "^%[FRIEND_%u+%]%s*Bot:%s*([^|]+)") or
-        AF_Match(msg, "^%[FRIEND_STATE%]%s*Name:%s*([^|]+)") or AF_Match(msg, '"bot"%s*:%s*"([^"]+)"')
-    packetName = packetName or AF_Match(msg, "|[Bb]ot:%s*([^|]+)")
+    local packetName = name or AF_Match(msg, "^%[FRIEND_%u+%]%s*Bot:%s*([^|\r\n]+)") or
+        AF_Match(msg, "^%[FRIEND_STATE%]%s*Name:%s*([^|\r\n]+)") or AF_Match(msg, '"bot"%s*:%s*"([^"]+)"')
+    packetName = packetName or AF_Match(msg, "|[Bb]ot:%s*([^|\r\n]+)") or AF_Match(msg, "|bot=([^|\r\n]+)")
+    if packetName then packetName = Trim(packetName) end
     local innerMsg = body or msg
     local isInspectorPacket = AF_Match(innerMsg, "^%[FRIEND_GEAR%]") or
         AF_Match(innerMsg, "^%[FRIEND_BAGS%]") or
@@ -3139,7 +3532,7 @@ local function ProcessMessage(msg)
     -- thinking locks, mirrors the payload into BotCache, and calls AFProcessExtension
     -- itself for the goal panel. Letting the extension consume the frame here made that
     -- handler unreachable, so a delivered suggestion never unlocked the Suggest button.
-    if AFProcessExtension and not AF_Match(msg, "^%[FRIEND_GOAL%]") and AFProcessExtension(msg) then
+    if AFProcessExtension and not AF_Match(msg, "^%[FRIEND_GOAL%]") and not AF_Match(msg, "^%[FRIEND_GEAR%]") and AFProcessExtension(msg) then
         -- Goal/autonomy telemetry also drives the HUD switch, so repaint the master frame.
         RefreshMasterTab()
         return true
@@ -3367,6 +3760,10 @@ local function ProcessMessage(msg)
                 elseif kl == "thinkingcadence" then
                     BotCache.thinkingCadence = NormalizeThinkingBracket(v)
                     UpdateThinkingButton()
+                elseif kl == "standingdirective" or kl == "standing_directive" then
+                    BotCache.standingDirective = v
+                elseif kl == "nextcommands" or kl == "next_commands" then
+                    BotCache.nextCommands = v
                 end
             end
         end
@@ -3519,6 +3916,7 @@ local function ProcessMessage(msg)
             end
             if decoded.status then BotCache.goalStatus = decoded.status end
             if decoded.enabled ~= nil then BotCache.autonomyEnabled = decoded.enabled end
+            if decoded.standing_directive ~= nil then BotCache.standingDirective = decoded.standing_directive or "" end
         else
             for _, line in ipairs(UnflattenLines(raw)) do
                 local k, v = AF_Match(line, "^([^:]+):%s*(.+)$")
@@ -3563,7 +3961,7 @@ local function ProcessMessage(msg)
     elseif AF_Match(msg, "^%[FRIEND_THOUGHT%]") then
         local raw = string.gsub(string.sub(msg, 17), "^%s+", "")
         local newThought = nil
-        local thoughtPlanId, queuedActions
+        local thoughtPlanId, queuedActions, nextCommands
         local newMindset = nil
         local newSource = nil
         local sawKnownField = false
@@ -3579,6 +3977,8 @@ local function ProcessMessage(msg)
                         BotCache.lastThoughtPlanId = v
                     elseif kl == "actions" or kl == "queuedactions" then
                         queuedActions = v
+                    elseif kl == "nextcommands" then
+                        nextCommands = v
                     end
                     sawKnownField = true
                 elseif string.find(kl, "speech") then
@@ -3635,6 +4035,7 @@ local function ProcessMessage(msg)
                 lastH.count = (lastH.count or 1) + 1
                 lastH.lastTime = nowTime
                 if newSource then lastH.source = newSource end
+                if nextCommands and nextCommands ~= "" then lastH.next_commands = nextCommands end
             elseif not thoughtPlanId and curMindset == "COMBAT" and lastH and not lastH.plan_id and lastH.mindset == "COMBAT" and lastH.isEncounter and (BotCache.target and BotCache.target ~= "None" and lastH.target == BotCache.target) then
                 -- Same combat encounter target: group into encounter sequence
                 lastH.count = (lastH.count or 1) + 1
@@ -3657,6 +4058,7 @@ local function ProcessMessage(msg)
                     thought = newThought,
                     plan_id = thoughtPlanId,
                     queued_actions = queuedActions,
+                    next_commands = nextCommands,
                     source = newSource,
                     count = 1,
                     isEncounter = isCombat,
@@ -3851,6 +4253,152 @@ local function ProcessMessage(msg)
         end
         RefreshMasterTab()
         return true
+
+    -- 11. [FRIEND_BRAIN] (Fast Brain, Ownership & Failure Holds telemetry)
+    elseif AF_Match(msg, "^%[FRIEND_BRAIN%]") then
+        local raw = AF_Match(msg, "^%[FRIEND_BRAIN%]%s*(.*)$") or ""
+        for _, line in ipairs(UnflattenLines(raw)) do
+            local k, v = AF_Match(line, "^([^:]+):%s*(.*)$")
+            if k and v ~= nil then
+                local kl = string.lower(Trim(k))
+                local vt = Trim(v)
+                if kl == "bot" and vt ~= "" then
+                    BotCache.name = vt
+                elseif kl == "owner" then
+                    BotCache.brainOwner = (vt ~= "" and vt) or "None"
+                elseif kl == "ownerreason" or kl == "owner_reason" then
+                    BotCache.brainOwnerReason = vt
+                elseif kl == "ticks" then
+                    BotCache.brainTicks = tonumber(vt) or 0
+                elseif kl == "actions" then
+                    BotCache.brainActions = tonumber(vt) or 0
+                elseif kl == "nomove" or kl == "no_move" then
+                    local vl = string.lower(vt)
+                    BotCache.brainNoMove = (vl == "true" or vl == "1" or vl == "yes")
+                elseif kl == "lastband" or kl == "last_band" then
+                    BotCache.brainLastBand = (vt ~= "" and vt) or "Idle(0)"
+                elseif kl == "lastaction" or kl == "last_action" then
+                    BotCache.brainLastAction = (vt ~= "" and vt) or "none"
+                elseif kl == "lastoutcome" or kl == "last_outcome" then
+                    BotCache.brainLastOutcome = (vt ~= "" and vt) or "idle"
+                elseif kl == "lastreason" or kl == "last_reason" then
+                    BotCache.brainLastReason = vt
+                elseif kl == "holds" then
+                    BotCache.brainHolds = (vt ~= "" and vt) or "none"
+                end
+            end
+        end
+        RefreshMasterTab()
+        return true
+
+    -- 12. [FRIEND_STRATS] (Live Strategies & Consensus telemetry)
+    elseif AF_Match(msg, "^%[FRIEND_STRATS%]") then
+        local raw = AF_Match(msg, "^%[FRIEND_STRATS%]%s*(.*)$") or ""
+        local norm = string.gsub(raw, "[\r\n]+", "|")
+        for _, line in ipairs(UnflattenLines(norm)) do
+            local k, v = AF_Match(line, "^([^:]+):%s*(.*)$")
+            if k and v ~= nil then
+                local kl = string.gsub(string.lower(Trim(k)), "[%s_%-]", "")
+                local vt = Trim(v)
+                if kl == "bot" and vt ~= "" then
+                    BotCache.name = vt
+                elseif kl == "combat" or kl == "co" then
+                    BotCache.stratsCombat = vt
+                elseif kl == "noncombat" or kl == "nc" then
+                    BotCache.stratsNonCombat = vt
+                elseif kl == "react" or kl == "reaction" then
+                    BotCache.stratsReact = vt
+                end
+            end
+        end
+        RefreshMasterTab()
+        return true
+
+    -- 13. [FRIEND_TRACE] (Prompt & Response Trace telemetry)
+    elseif AF_Match(msg, "^%[FRIEND_TRACE%]") then
+        local raw = AF_Match(msg, "^%[FRIEND_TRACE%]%s*(.*)$") or ""
+        local norm = string.gsub(raw, "[\r\n]+", "|")
+        for _, line in ipairs(UnflattenLines(norm)) do
+            local k, v = AF_Match(line, "^([^:]+):%s*(.*)$")
+            if k and v ~= nil then
+                local kl = string.gsub(string.lower(Trim(k)), "[%s_%-]", "")
+                local vt = Trim(v)
+                if kl == "bot" and vt ~= "" then
+                    BotCache.name = vt
+                elseif kl == "bracket" then
+                    BotCache.traceBracket = vt
+                elseif kl == "tokens" then
+                    BotCache.traceTokens = tonumber(vt) or 0
+                elseif kl == "steps" then
+                    BotCache.traceSteps = vt
+                elseif kl == "rejected" then
+                    BotCache.traceRejected = vt
+                elseif kl == "response" then
+                    BotCache.traceResponse = vt
+                end
+            end
+        end
+        RefreshMasterTab()
+        return true
+
+    -- 14. [FRIEND_GEAR] (Gear upgrade hints + Inspector forwarding)
+    elseif AF_Match(msg, "^%[FRIEND_GEAR%]") then
+        local raw = AF_Match(msg, "^%[FRIEND_GEAR%]%s*(.*)$") or ""
+        local upgradeHints = {}
+        local inlineUpgrades = nil
+        local sawHeader = false
+        local sawUpgradesKey = false
+        for line in string.gfind(raw, "([^\r\n]+)") do
+            local trimmedLine = Trim(line)
+            if AF_Match(trimmedLine, "^UPGRADE|") then
+                for _, seg in ipairs(UnflattenLines(trimmedLine)) do
+                    local summary = AF_Match(seg, "^summary=(.+)$")
+                    if summary then
+                        local cleanSummary = Trim(summary)
+                        if cleanSummary ~= "" then
+                            table.insert(upgradeHints, cleanSummary)
+                        end
+                    end
+                end
+            else
+                for _, seg in ipairs(UnflattenLines(trimmedLine)) do
+                    if AF_Match(seg, "^HEADER$") then
+                        sawHeader = true
+                    else
+                        local botEq = AF_Match(seg, "^bot=(.+)$")
+                        if botEq and Trim(botEq) ~= "" and (not BotCache.name or BotCache.name == "") then
+                            BotCache.name = Trim(botEq)
+                        else
+                            local k, v = AF_Match(seg, "^([^:]+):%s*(.*)$")
+                            if k and v ~= nil then
+                                local kl = string.gsub(string.lower(Trim(k)), "[%s_%-]", "")
+                                local vt = Trim(v)
+                                if kl == "bot" and vt ~= "" then
+                                    BotCache.name = vt
+                                elseif kl == "upgrades" or kl == "upgrade" then
+                                    sawUpgradesKey = true
+                                    if vt ~= "" then
+                                        inlineUpgrades = vt
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if table.getn(upgradeHints) > 0 then
+            BotCache.gearUpgrades = table.concat(upgradeHints, "; ")
+        elseif inlineUpgrades ~= nil then
+            BotCache.gearUpgrades = inlineUpgrades
+        elseif sawUpgradesKey or sawHeader then
+            BotCache.gearUpgrades = ""
+        end
+        if AFProcessExtension then
+            pcall(AFProcessExtension, msg)
+        end
+        RefreshMasterTab()
+        return true
     end
 
     return false
@@ -3890,6 +4438,9 @@ local function HookChatFrame(frame)
     local orig = frame.AddMessage
     frame.AddMessage = function(self, text, r, g, b, id, a1, a2, a3, a4)
         if HandleInterceptedActionError(text) then
+            return
+        end
+        if GetSettings().filterChat and IsAzerothFriendSystemLine(text) then
             return
         end
         return orig(self, text, r, g, b, id, a1, a2, a3, a4)
@@ -3941,6 +4492,10 @@ local function AF_ShouldFilterChat(event, msg, sender)
            string.find(clean, "^%.%.%. %(") or string.find(clean, "^Unknown capability '") then
             return true
         end
+    end
+
+    if GetSettings().filterChat and IsAzerothFriendSystemLine(msg) then
+        return true
     end
 
     if not (AF_Match(msg, "^%[AF1%] ") or AF_Match(msg, "^%[FRIEND_%u+%] ") or AF_Match(msg, "^Azeroth Friend Monitor: ROSTER|")) then
@@ -6117,7 +6672,7 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         local fieldArg = Trim(tail)
         SendChatMessage(".af " .. string.lower(head) .. (fieldArg ~= "" and (" " .. fieldArg) or " status"))
     elseif head and (string.lower(head) == "hazards" or string.lower(head) == "pullpreview" or
-                     string.lower(head) == "lootlog" or string.lower(head) == "turnin") then
+                     string.lower(head) == "tactical" or string.lower(head) == "lootlog" or string.lower(head) == "turnin") then
         local verb = string.lower(head)
         local args = Trim(tail)
         local bot = BotCache.name
@@ -6132,7 +6687,8 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
         elseif verb == "lootlog" then
             SendChatMessage(".af survey " .. bot .. " loot" .. (args ~= "" and (" " .. args) or ""))
         elseif args == "" then
-            SendChatMessage(".af survey " .. bot .. (verb == "hazards" and " hazards" or " pull"))
+            local surveyKind = (verb == "hazards" and " hazards") or (verb == "tactical" and " tactical") or " pull"
+            SendChatMessage(".af survey " .. bot .. surveyKind)
         else
             print("Usage: /af " .. verb)
         end

@@ -30,6 +30,7 @@ namespace AzerothFriend
         float nearestHazardY = 0.0f;
         float nearestHazardZ = 0.0f;
         uint32 nearestHazardSpellId = 0;
+        uint32 nearestHazardDurationMs = 0;
         std::string nearestHazardSpellName;
 
         // Enemy cast / interruptible threat awareness
@@ -61,6 +62,54 @@ namespace AzerothFriend
         std::string detail;
     };
 
+    enum class AFBrainOwner : uint8
+    {
+        None = 0,
+        ManualClaim,
+        DungeonRun,
+        ActiveOrder,
+        LLMPlan,
+        FastBrain
+    };
+
+    enum class AFRelevanceBand : uint8
+    {
+        Idle = 0,
+        Default = 5,
+        Normal = 10,
+        High = 20,
+        Movement = 30,
+        Interrupt = 40,
+        Dispel = 50,
+        Critical = 60
+    };
+
+    struct AFActionHoldEntry
+    {
+        std::string action;
+        uint32 targetGuid = 0;
+        std::string reason;
+        time_t expiresAt = 0;
+        uint32 remainingSeconds = 0;
+    };
+
+    struct AFBrainStatusSnapshot
+    {
+        AFBrainOwner owner = AFBrainOwner::None;
+        std::string ownerName;
+        std::string ownerReason;
+        uint64 ticks = 0;
+        uint64 actionsTriggered = 0;
+        bool noMove = false;
+        AFRelevanceBand lastBand = AFRelevanceBand::Idle;
+        std::string lastBandName;
+        std::string lastAction;
+        std::string lastOutcome;
+        std::string lastReason;
+        time_t lastDecisionAt = 0;
+        std::vector<AFActionHoldEntry> activeHolds;
+    };
+
     class TacticalFeedbackService
     {
     public:
@@ -70,12 +119,24 @@ namespace AzerothFriend
         // stand/meal state, and optionally feeds native TortoiseBots hazard values.
         void UpdateBotTacticalSignals(Player* bot, Player* verifiedOwner = nullptr);
 
+        // World-thread only: 200ms deterministic fast brain tick with relevance bands
+        // and strict brain ownership arbitration.
+        void UpdateFastBrain(uint32 diffMs);
+
         // World-thread lookup; the result contains values only and can be copied to workers.
         bool GetSignalsSnapshot(Player const* bot, TacticalSignals& outSignals) const;
 
         // Thread-safe outcome recording & backoff tracking (e.g. interrupt, eat_drink, flee, dispel, revive).
         void RecordActionFeedback(uint32 botGuid, std::string const& category, bool ok, std::string const& detail);
         std::vector<TacticalFeedbackEntry> GetRecentFeedback(uint32 botGuid, size_t maxCount = 6) const;
+
+        // Thread-safe per-action/per-target failure hold timers and brain telemetry.
+        void RecordActionFailureHold(uint32 botGuid, std::string const& action, uint32 targetGuid, std::string const& reason);
+        void ClearActionHold(uint32 botGuid, std::string const& action, uint32 targetGuid = 0);
+        bool IsActionOnHold(uint32 botGuid, std::string const& action, uint32 targetGuid = 0) const;
+        std::vector<AFActionHoldEntry> GetActiveHolds(uint32 botGuid) const;
+        AFBrainStatusSnapshot GetBrainStatusSnapshot(uint32 botGuid) const;
+        std::string FormatBrainTelemetry(uint32 botGuid) const;
 
         // Thread-safe JSON summary for Environment surroundings/telemetry.
         std::string BuildTacticalJson(Player const* bot) const;
@@ -90,12 +151,16 @@ namespace AzerothFriend
             TacticalSignals signals;
             std::deque<TacticalFeedbackEntry> feedback;
             uint64 nextHazardAssistMs = 0;
+            uint64 nextFastDispatchMs = 0;
+            AFBrainStatusSnapshot brain;
+            std::vector<AFActionHoldEntry> holds;
         };
 
         void TryApplyNativeTacticalAssist(Player* bot, Player* verifiedOwner, TacticalSignals const& signals, uint64 nowMs);
 
+        uint32 _fastBrainElapsedMs = 0;
         mutable std::mutex _mutex;
-        std::unordered_map<uint32, BotTacticalState> _states;
+        mutable std::unordered_map<uint32, BotTacticalState> _states;
     };
 }
 

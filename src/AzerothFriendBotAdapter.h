@@ -18,6 +18,7 @@ struct OwnedBotSummary
 };
 
 bool IsBotSupportCompiled();
+bool GetActiveStrategiesSummary(Player* bot, std::string& outCombat, std::string& outNonCombat, std::string& outReact); // World thread.
 bool HasNativeDungeonRun(Player* bot); // World thread, including a paused native run.
 bool VerifyOwnedBot(Player* issuer, Player* bot, std::string& denyReason);
 std::vector<OwnedBotSummary> ListOwnedBots(Player* issuer);

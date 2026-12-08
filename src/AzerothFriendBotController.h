@@ -6,6 +6,8 @@
 #include "Objects/Player.h"
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ItemPrototype;
@@ -22,6 +24,13 @@ namespace AzerothFriendBotController
     void CancelPendingNpcInteraction(uint32 botGuid);
     bool Attack(Player* bot, uint32 targetGuid);
     bool AttackCreature(Player* bot, Creature* target);
+    bool AttackMultipleTargets(Player* bot, std::vector<uint32> const& targetGuids,
+                               std::string const& nameQuery, std::string& outMessage);
+    bool AttackMultipleTargets(Player* bot, std::vector<uint32> const& targetGuids,
+                               std::vector<std::string> const& nameQueries, std::string& outMessage,
+                               bool allowDirectiveFallback = true);
+    bool HasActiveAttackPack(uint32 botGuid);
+    void CancelAttackPack(uint32 botGuid);
     bool CastSpell(Player* bot, uint32 spellId, uint32 targetGuid = 0, Unit* resolvedTarget = nullptr);
     uint32 ResolveSpellId(Player* bot, std::string const& spellName, uint8 rank = 0);
     bool Interact(Player* bot, uint32 targetGuid);
@@ -119,8 +128,37 @@ namespace AzerothFriendBotController
     bool IsBotClaimed(Player* bot);
     void PurgeClaimForGuid(ObjectGuid guid);
 
+    struct QuestItemDropSources
+    {
+        std::unordered_set<uint32> creatureEntries;
+        std::unordered_set<uint32> goEntries;
+        std::unordered_map<uint32, std::vector<uint32>> itemCreatureEntries;
+        std::unordered_map<uint32, std::vector<uint32>> itemGoEntries;
+    };
+
+    struct NearbyProfessionObject
+    {
+        uint32 guid = 0;
+        uint32 entry = 0;
+        std::string name;
+        std::string kind;
+        uint32 skillId = 0;
+        uint32 reqSkill = 0;
+        uint32 botSkill = 0;
+        bool canGather = false;
+        uint32 spellFocusId = 0;
+        std::string spellFocusName;
+        float distance = 0.0f;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+    };
+
     std::string CollectSelfContext(Player* bot);
     std::string BuildBoundedActiveQuestsJson(Player* bot, uint32 maxQuests = 6);
+    void GetQuestItemDropSources(uint32 itemId, std::vector<uint32>& outCreatureEntries, std::vector<uint32>& outGoEntries);
+    QuestItemDropSources CollectActiveQuestNeededItemSources(Player* bot);
+    std::vector<NearbyProfessionObject> CollectNearbyProfessionObjects(Player* bot, float radius);
 
     bool ExecutePlayerbotCommand(Player* bot, std::string const& command, Player* senderOverride = nullptr);
 

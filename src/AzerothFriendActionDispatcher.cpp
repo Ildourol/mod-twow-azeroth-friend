@@ -14,6 +14,7 @@
 #include "AzerothFriendPlayerbotActions.h"
 #include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
+#include "AzerothFriendTacticalFeedback.h"
 #include "Database/DBCStores.h"
 #include "Database/DBCStructure.h"
 #include "Database/DatabaseEnv.h"
@@ -28,10 +29,17 @@
 #include "Objects/Item.h"
 #include "SharedDefines.h"
 #include "World.h"
+#ifndef HAVE_TORTOISEBOTS
+#define HAVE_TORTOISEBOTS 0
+#endif
+
 #if HAVE_TORTOISEBOTS
 #include "Group/Group.h"
+#include "json.hpp"
 #include "ai/playerbot/ChatHelper.h"
+#include "ai/playerbot/PlayerbotAIConfig.h"
 #include "ai/playerbot/PlayerbotDbStore.h"
+#include "ai/playerbot/strategy/actions/ServiceNpcsInReach.h"
 #include "ai/playerbot/strategy/generic/ClassChoicePolicy.h"
 #include "ai/playerbot/strategy/paladin/PaladinBlessingOrderPolicy.h"
 #include "ai/playerbot/strategy/shaman/ShamanTotemCommandPolicy.h"
@@ -44,8 +52,10 @@
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <regex>
+#include <sstream>
 
 namespace
 {
@@ -256,6 +266,280 @@ namespace
         }
         return false;
     }
+
+    bool ParseItemQueryForDispatcher(std::string const& rawQuery, uint32& outItemId, std::string& outCleanName)
+    {
+        outItemId = 0;
+        outCleanName = TrimDispatcherCopy(rawQuery);
+        if (outCleanName.empty())
+            return false;
+
+        std::regex const linkRegex(R"(\|Hitem:(\d+))");
+        std::smatch linkMatch;
+        if (std::regex_search(outCleanName, linkMatch, linkRegex) && linkMatch.size() > 1)
+        {
+            try
+            {
+                unsigned long long const parsed = std::stoull(linkMatch[1].str());
+                if (parsed > 0 && parsed <= std::numeric_limits<uint32>::max())
+                {
+                    outItemId = static_cast<uint32>(parsed);
+                    outCleanName.clear();
+                    return true;
+                }
+            }
+            catch (...) {}
+        }
+
+        if (std::all_of(outCleanName.begin(), outCleanName.end(),
+                        [](unsigned char c) { return std::isdigit(c) != 0; }))
+        {
+            try
+            {
+                size_t pos = 0;
+                unsigned long long const parsed = std::stoull(outCleanName, &pos, 10);
+                if (pos == outCleanName.size() && parsed > 0 && parsed <= std::numeric_limits<uint32>::max())
+                {
+                    outItemId = static_cast<uint32>(parsed);
+                    outCleanName.clear();
+                    return true;
+                }
+            }
+            catch (...) {}
+            return false;
+        }
+
+        if (!outCleanName.empty() && outCleanName.front() == '[')
+            outCleanName.erase(0, 1);
+        if (!outCleanName.empty() && outCleanName.back() == ']')
+            outCleanName.pop_back();
+        outCleanName = TrimDispatcherCopy(outCleanName);
+        return !outCleanName.empty();
+    }
+
+    bool TryParseBagSlotPairForDispatcher(std::string const& raw, uint32& outBag, uint32& outSlot)
+    {
+        std::string const trimmed = TrimDispatcherCopy(raw);
+        size_t const colon = trimmed.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 >= trimmed.size())
+            return false;
+        std::string const bagStr = TrimDispatcherCopy(trimmed.substr(0, colon));
+        std::string const slotStr = TrimDispatcherCopy(trimmed.substr(colon + 1));
+        if (bagStr.empty() || slotStr.empty() ||
+            !std::all_of(bagStr.begin(), bagStr.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) ||
+            !std::all_of(slotStr.begin(), slotStr.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+            return false;
+        try
+        {
+            unsigned long long const b = std::stoull(bagStr);
+            unsigned long long const s = std::stoull(slotStr);
+            if (b > std::numeric_limits<uint32>::max() || s > std::numeric_limits<uint32>::max())
+                return false;
+            outBag = static_cast<uint32>(b);
+            outSlot = static_cast<uint32>(s);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    Item* ResolveBagSlotItemForDispatcher(Player* bot, uint32 bag, uint32 slot, bool allowEquipped)
+    {
+        if (!bot)
+            return nullptr;
+        if (bag == INVENTORY_SLOT_BAG_0)
+        {
+            if ((slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END) ||
+                (allowEquipped && slot >= EQUIPMENT_SLOT_START && slot < EQUIPMENT_SLOT_END))
+                return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, static_cast<uint8>(slot));
+            return nullptr;
+        }
+        if (bag == 0)
+        {
+            if (slot >= 1 && slot <= (INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START))
+                return bot->GetItemByPos(INVENTORY_SLOT_BAG_0,
+                                         static_cast<uint8>(INVENTORY_SLOT_ITEM_START + slot - 1));
+            if (slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END)
+                return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, static_cast<uint8>(slot));
+            return nullptr;
+        }
+        if (bag >= 1 && bag <= 4)
+        {
+            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0,
+                                              static_cast<uint8>(INVENTORY_SLOT_BAG_START + bag - 1));
+            Bag* pBag = bagItem ? bagItem->ToBag() : nullptr;
+            if (!pBag)
+                return nullptr;
+            if (slot >= 1 && slot <= pBag->GetBagSize())
+                return pBag->GetItemByPos(static_cast<uint8>(slot - 1));
+            if (slot == 0 && pBag->GetBagSize() > 0)
+                return pBag->GetItemByPos(0);
+            return nullptr;
+        }
+        if (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END)
+        {
+            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, static_cast<uint8>(bag));
+            Bag* pBag = bagItem ? bagItem->ToBag() : nullptr;
+            if (!pBag || slot >= pBag->GetBagSize())
+                return nullptr;
+            return pBag->GetItemByPos(static_cast<uint8>(slot));
+        }
+        return nullptr;
+    }
+
+    Item* FindItemForDispatcher(Player* bot, std::string const& query,
+                                bool searchEquipped, bool searchBags, bool preferEquipped)
+    {
+        uint32 targetItemId = 0;
+        std::string cleanName;
+        if (!bot || !ParseItemQueryForDispatcher(query, targetItemId, cleanName))
+            return nullptr;
+
+        std::string const lowerNeedle = ToLowerDispatcherCopy(cleanName);
+        Item* best = nullptr;
+        int bestScore = -1;
+        uint32 bestIlvl = 0;
+
+        auto consider = [&](Item* cand, bool isEquipped)
+        {
+            if (!cand || !cand->GetProto())
+                return;
+            ItemPrototype const* proto = cand->GetProto();
+            int score = 0;
+            if (targetItemId != 0)
+            {
+                if (proto->ItemId != targetItemId)
+                    return;
+                score = 3;
+            }
+            else
+            {
+                std::string const lowerName = ToLowerDispatcherCopy(proto->Name1);
+                if (lowerName == lowerNeedle)
+                    score = 3;
+                else if (lowerName.rfind(lowerNeedle, 0) == 0)
+                    score = 2;
+                else if (lowerName.find(lowerNeedle) != std::string::npos)
+                    score = 1;
+                else
+                    return;
+            }
+            if (preferEquipped && isEquipped)
+                score += 4;
+            uint32 const ilvl = proto->ItemLevel;
+            if (!best || score > bestScore || (score == bestScore && ilvl > bestIlvl))
+            {
+                best = cand;
+                bestScore = score;
+                bestIlvl = ilvl;
+            }
+        };
+
+        if (searchEquipped)
+        {
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), true);
+        }
+        if (searchBags)
+        {
+            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+                consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i), false);
+            for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            {
+                Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                {
+                    for (uint32 s = 0; s < bag->GetBagSize(); ++s)
+                        consider(bag->GetItemByPos(static_cast<uint8>(s)), false);
+                }
+            }
+        }
+        return best;
+    }
+
+    bool ResolveEquipmentSlotForDispatcher(std::string const& raw, uint8& outPrimary, uint8& outSecondary)
+    {
+        outPrimary = NULL_SLOT;
+        outSecondary = NULL_SLOT;
+        std::string const lower = ToLowerDispatcherCopy(TrimDispatcherCopy(raw));
+        if (lower.empty())
+            return false;
+
+        if (std::all_of(lower.begin(), lower.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+        {
+            try
+            {
+                size_t pos = 0;
+                unsigned long long const val = std::stoull(lower, &pos, 10);
+                if (pos == lower.size() && val < EQUIPMENT_SLOT_END)
+                {
+                    outPrimary = static_cast<uint8>(val);
+                    return true;
+                }
+            }
+            catch (...) {}
+            return false;
+        }
+
+        if (lower == "head" || lower == "helm" || lower == "helmet")
+            outPrimary = EQUIPMENT_SLOT_HEAD;
+        else if (lower == "neck" || lower == "amulet" || lower == "necklace")
+            outPrimary = EQUIPMENT_SLOT_NECK;
+        else if (lower == "shoulder" || lower == "shoulders")
+            outPrimary = EQUIPMENT_SLOT_SHOULDERS;
+        else if (lower == "shirt" || lower == "body")
+            outPrimary = EQUIPMENT_SLOT_BODY;
+        else if (lower == "chest" || lower == "robe" || lower == "tunic")
+            outPrimary = EQUIPMENT_SLOT_CHEST;
+        else if (lower == "waist" || lower == "belt")
+            outPrimary = EQUIPMENT_SLOT_WAIST;
+        else if (lower == "legs" || lower == "pants" || lower == "leggings")
+            outPrimary = EQUIPMENT_SLOT_LEGS;
+        else if (lower == "feet" || lower == "boots" || lower == "shoes")
+            outPrimary = EQUIPMENT_SLOT_FEET;
+        else if (lower == "wrist" || lower == "wrists" || lower == "bracer" || lower == "bracers")
+            outPrimary = EQUIPMENT_SLOT_WRISTS;
+        else if (lower == "hands" || lower == "hand" || lower == "gloves" || lower == "gauntlets")
+            outPrimary = EQUIPMENT_SLOT_HANDS;
+        else if (lower == "finger 1" || lower == "finger1" || lower == "ring 1" || lower == "ring1")
+            outPrimary = EQUIPMENT_SLOT_FINGER1;
+        else if (lower == "finger 2" || lower == "finger2" || lower == "ring 2" || lower == "ring2")
+            outPrimary = EQUIPMENT_SLOT_FINGER2;
+        else if (lower == "ring" || lower == "finger")
+        {
+            outPrimary = EQUIPMENT_SLOT_FINGER1;
+            outSecondary = EQUIPMENT_SLOT_FINGER2;
+        }
+        else if (lower == "trinket 1" || lower == "trinket1")
+            outPrimary = EQUIPMENT_SLOT_TRINKET1;
+        else if (lower == "trinket 2" || lower == "trinket2")
+            outPrimary = EQUIPMENT_SLOT_TRINKET2;
+        else if (lower == "trinket")
+        {
+            outPrimary = EQUIPMENT_SLOT_TRINKET1;
+            outSecondary = EQUIPMENT_SLOT_TRINKET2;
+        }
+        else if (lower == "back" || lower == "cloak" || lower == "cape")
+            outPrimary = EQUIPMENT_SLOT_BACK;
+        else if (lower == "main hand" || lower == "mainhand" || lower == "mh" || lower == "main" || lower == "weapon")
+            outPrimary = EQUIPMENT_SLOT_MAINHAND;
+        else if (lower == "off hand" || lower == "offhand" || lower == "oh" || lower == "off" || lower == "shield")
+            outPrimary = EQUIPMENT_SLOT_OFFHAND;
+        else if (lower == "ranged" || lower == "bow" || lower == "gun" || lower == "wand" ||
+                 lower == "thrown" || lower == "relic")
+            outPrimary = EQUIPMENT_SLOT_RANGED;
+        else if (lower == "tabard")
+            outPrimary = EQUIPMENT_SLOT_TABARD;
+        else
+        {
+            uint32 const parsed = ai::ChatHelper::parseSlot(lower);
+            if (parsed < EQUIPMENT_SLOT_END)
+                outPrimary = static_cast<uint8>(parsed);
+        }
+        return outPrimary != NULL_SLOT;
+    }
 #endif
 
     bool TryExtractJsonUint(std::string const& json, std::string const& key, uint32& outVal, bool& outPresent)
@@ -311,7 +595,18 @@ namespace
         }
     }
 
-
+    uint32 ExtractTargetGuidFromParams(std::string const& paramsJson)
+    {
+        uint32 targetGuid = 0;
+        bool present = false;
+        if (TryExtractJsonUint(paramsJson, "guid", targetGuid, present) && present)
+            return targetGuid;
+        targetGuid = 0;
+        present = false;
+        if (TryExtractJsonUint(paramsJson, "target_guid", targetGuid, present) && present)
+            return targetGuid;
+        return 0;
+    }
 
     std::string EscapeJson(std::string const& input)
     {
@@ -615,6 +910,8 @@ void AzerothFriendActionDispatcher::InterruptAllActiveActions(std::string const&
     {
         uint32 const botGuid = kv.first;
         BotActiveAction const& active = kv.second;
+        if (active.kind == AFStepKind::AttackEngagement)
+            AzerothFriendBotController::CancelAttackPack(botGuid);
         if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid)))
         {
             CancelAzerothFriendPlanStep(bot, active);
@@ -764,6 +1061,8 @@ void AzerothFriendActionDispatcher::TickActiveActions()
             if (active.leased)
                 AzerothFriendAiControl::Release(bot, "Step completed.");
             std::string const msg = stepMessage.empty() ? (active.actionType + " completed.") : stepMessage;
+            sAFTacticalFeedback->ClearActionHold(botGuid, active.actionType,
+                                                 ExtractTargetGuidFromParams(active.paramsJson));
             WriteTokenGuardedOutcome(active.actionId, active.claimToken, true, active.actionType, "ok", msg);
             RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
                                  active.totalSteps, active.actionType, active.authority,
@@ -776,11 +1075,15 @@ void AzerothFriendActionDispatcher::TickActiveActions()
 
         if (res == AFQueuedStepResult::Failed)
         {
+            if (active.kind == AFStepKind::AttackEngagement)
+                AzerothFriendBotController::CancelAttackPack(botGuid);
             CancelAzerothFriendPlanStep(bot, active);
             if (active.leased)
                 AzerothFriendAiControl::Release(bot, "Step failed.");
             std::string const msg = stepMessage.empty() ? (active.actionType + " failed.") : stepMessage;
             std::string const failCode = active.outcomeCode.empty() ? "step_failed" : active.outcomeCode;
+            sAFTacticalFeedback->RecordActionFailureHold(
+                botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
             WriteTokenGuardedOutcome(active.actionId, active.claimToken, false, active.actionType, failCode, msg);
             RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
                                  active.totalSteps, active.actionType, active.authority,
@@ -826,9 +1129,13 @@ void AzerothFriendActionDispatcher::TickActiveActions()
         if (active.kind != AFStepKind::Wait && active.deadline > 0 && now >= active.deadline)
         {
             std::string const msg = active.actionType + " timed out.";
+            if (active.kind == AFStepKind::AttackEngagement)
+                AzerothFriendBotController::CancelAttackPack(botGuid);
             CancelAzerothFriendPlanStep(bot, active);
             if (active.leased)
                 AzerothFriendAiControl::Release(bot, "Step timed out.");
+            sAFTacticalFeedback->RecordActionFailureHold(
+                botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
             WriteTokenGuardedOutcome(active.actionId, active.claimToken, false, active.actionType, "timeout", msg);
             RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
                                  active.totalSteps, active.actionType, active.authority,
@@ -1099,6 +1406,33 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         return;
     }
 
+    uint32 const targetGuid = ExtractTargetGuidFromParams(paramsJson);
+    if (sAFTacticalFeedback->IsActionOnHold(botGuid, actionType, targetGuid))
+    {
+        if (actionType == "attack" && targetGuid != 0 &&
+            (liveControl.standingDirectiveKind == "grind" ||
+             liveControl.standingDirectiveKind == "attack_en_route"))
+        {
+            std::string const detail = "Skipped: target-specific attack on hold (advancing plan under " +
+                liveControl.standingDirectiveKind + ").";
+            WriteTokenGuardedOutcome(actionId, pending.claimToken, true, actionType,
+                                     "skipped_action_on_hold", detail);
+            RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
+                                 authority, controlRevision, "plan_step_completed",
+                                 "skipped_action_on_hold", detail);
+            AzerothFriendShared::RecordDiagnostic("info", "action_claim", botGuid,
+                                                  fmt::format("{}: {}", actionType, detail));
+            return;
+        }
+        std::string const detail = "Rejected: action is currently on failure hold.";
+        WriteTokenGuardedOutcome(actionId, pending.claimToken, false, actionType, "action_on_hold", detail);
+        RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
+                             authority, controlRevision, "plan_step_failed", "action_on_hold", detail);
+        AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
+                                              fmt::format("{}: {}", actionType, detail));
+        return;
+    }
+
     if (queuedSpec->mode == AzerothFriendActionRegistry::AFQueuedMode::Immediate)
     {
         if (actionType == "trade_set_item" || actionType == "trade_clear_item" ||
@@ -1157,7 +1491,20 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                 return;
             }
         }
-        else if (actionType == "follow" || actionType == "follow_target" || actionType == "stay" || actionType == "stop" ||
+        if (authority != "owner_command" &&
+            (actionType == "follow" || actionType == "follow_target" || actionType == "come") &&
+            (AzerothFriendAiControl::HasActiveNpcHold(botGuid) ||
+             AzerothFriendBotController::HasPendingNpcInteraction(botGuid)))
+        {
+            std::string const detail = "Preserved active NPC interaction hold.";
+            WriteTokenGuardedOutcome(actionId, pending.claimToken, true, actionType, "npc_hold_preserved", detail);
+            RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
+                                 authority, controlRevision, "plan_step_completed",
+                                 "npc_hold_preserved", detail);
+            return;
+        }
+
+        if (actionType == "follow" || actionType == "follow_target" || actionType == "stay" || actionType == "stop" ||
                  actionType == "come" || actionType == "guard" || actionType == "guard_set" ||
                  actionType == "position_reset" || actionType == "free" ||
                  actionType == "flee" || actionType == "runaway" || actionType == "go_to" ||
@@ -1376,13 +1723,19 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                              authority, controlRevision,
                              ok ? "plan_step_completed" : "plan_step_failed", code, execMessage);
-        if (!ok)
+        if (ok)
         {
+            sAFTacticalFeedback->ClearActionHold(botGuid, actionType, targetGuid);
+            if (sAFLiveState)
+                sAFLiveState->SetLastAction(botGuid, execMessage);
+        }
+        else
+        {
+            std::string const holdReason = execMessage.empty() ? code : execMessage;
+            sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, holdReason);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
                                                   fmt::format("{}: {}", actionType, execMessage));
         }
-        if (ok && sAFLiveState)
-            sAFLiveState->SetLastAction(botGuid, execMessage);
         return;
     }
 
@@ -1442,6 +1795,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                 AzerothFriendAiControl::Release(bot, "Step failed to start.");
             std::string const detail = startMessage.empty() ? (actionType + " failed to start.") : startMessage;
             std::string const startCode = active.outcomeCode.empty() ? "start_failed" : active.outcomeCode;
+            sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, detail);
             WriteTokenGuardedOutcome(actionId, pending.claimToken, false, actionType, startCode, detail);
             RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                                  authority, controlRevision, "plan_step_failed", startCode, detail);
@@ -1471,6 +1825,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
 
 void AzerothFriendActionDispatcher::InterruptBotPlan(uint32 botGuid, std::string const& reason, bool emitEvent)
 {
+    AzerothFriendBotController::CancelAttackPack(botGuid);
     std::string const detail = reason.empty() ? "Plan interrupted." : reason;
     auto const claim = _pendingClaims.find(botGuid);
     if (claim != _pendingClaims.end())
@@ -1517,7 +1872,8 @@ bool AzerothFriendActionDispatcher::HasActiveOrPendingPlan(uint32 botGuid) const
 
 bool AzerothFriendActionDispatcher::HasActivePlanStep(uint32 botGuid) const
 {
-    return _activeActions.find(botGuid) != _activeActions.end();
+    return _activeActions.find(botGuid) != _activeActions.end() ||
+        AzerothFriendBotController::HasActiveAttackPack(botGuid);
 }
 
 bool AzerothFriendActionDispatcher::CancelOwnerPlan(Player* issuer, Player* bot,
@@ -1609,6 +1965,12 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, denyReason))
     {
         outMessage = denyReason;
+        return false;
+    }
+
+    if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+    {
+        outMessage = "A native dungeon run controls the companion. Stop that run before issuing Azeroth Friend actions.";
         return false;
     }
 
@@ -1736,26 +2098,118 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "attack")
     {
+        std::string const trimmed = TrimDispatcherCopy(paramsJson);
+        nlohmann::json const params = trimmed.empty() || trimmed.front() != '{'
+            ? nlohmann::json::object()
+            : nlohmann::json::parse(trimmed, nullptr, false);
+        if (!params.is_object())
+        {
+            outMessage = "attack requires valid JSON parameters.";
+            return false;
+        }
+
+        auto readGuid = [](nlohmann::json const& item, uint32& guid)
+        {
+            if (!item.is_number_unsigned() || item.get<uint64>() > std::numeric_limits<uint32>::max())
+                return false;
+            guid = item.get<uint32>();
+            return true;
+        };
+        auto const guidParam = params.find("guid");
         uint32 targetGuid = 0;
-        bool hasGuid = false;
-        if (!TryExtractJsonUint(paramsJson, "guid", targetGuid, hasGuid))
+        if (guidParam != params.end() && !readGuid(*guidParam, targetGuid))
         {
             outMessage = "attack invalid guid parameter.";
             return false;
         }
-        bool masterTarget = false;
-        bool hasMasterTarget = false;
-        if (!TryExtractJsonBool(paramsJson, "master_target", masterTarget, hasMasterTarget))
+
+        auto const masterParam = params.find("master_target");
+        if (masterParam != params.end() && !masterParam->is_boolean())
         {
             outMessage = "attack invalid master_target parameter.";
             return false;
         }
-        if (hasGuid && targetGuid > 0)
+
+        std::vector<uint32> targetGuids;
+        auto const guidsParam = params.find("guids");
+        if (guidsParam != params.end())
+        {
+            if (!guidsParam->is_array())
+            {
+                outMessage = "attack guids must be an array of positive uint32 values.";
+                return false;
+            }
+            for (auto const& item : *guidsParam)
+            {
+                uint32 guid = 0;
+                if (!readGuid(item, guid) || guid == 0)
+                {
+                    outMessage = "attack guids must be an array of positive uint32 values.";
+                    return false;
+                }
+                targetGuids.push_back(guid);
+            }
+        }
+
+        std::string targetName;
+        for (char const* key : { "name", "target", "creature" })
+        {
+            auto const item = params.find(key);
+            if (item != params.end() && item->is_string())
+                targetName = CleanAttackTargetName(item->get<std::string>());
+            if (!targetName.empty())
+                break;
+        }
+        if (!trimmed.empty() && trimmed.front() != '{')
+            targetName = CleanAttackTargetName(trimmed);
+
+        auto const targetsParam = params.find("targets");
+        if (!targetGuids.empty() || targetsParam != params.end())
+        {
+            std::vector<std::string> targetNames;
+            if (targetsParam != params.end())
+            {
+                if (!targetsParam->is_array())
+                {
+                    outMessage = "attack targets must be an array of names.";
+                    return false;
+                }
+                for (auto const& item : *targetsParam)
+                {
+                    if (!item.is_string())
+                    {
+                        outMessage = "attack targets must be an array of names.";
+                        return false;
+                    }
+                    std::string name = CleanAttackTargetName(item.get<std::string>());
+                    if (!name.empty())
+                        targetNames.push_back(std::move(name));
+                }
+            }
+            if (targetGuid)
+                targetGuids.push_back(targetGuid);
+            if (!targetName.empty())
+                targetNames.push_back(std::move(targetName));
+            return AzerothFriendBotController::AttackMultipleTargets(bot, targetGuids, targetNames, outMessage);
+        }
+
+        auto tryDirectiveAttackFallback = [&](std::string const& reason) -> bool
+        {
+            AzerothFriend::BotControlRecord control;
+            if (sAFLiveState && sAFLiveState->GetBotControl(bot->GetObjectGuid().GetCounter(), control) &&
+                (control.standingDirectiveKind == "grind" || control.standingDirectiveKind == "attack_en_route"))
+                return AzerothFriendBotController::AttackMultipleTargets(bot, {}, std::string{}, outMessage);
+            outMessage = reason;
+            return false;
+        };
+
+        if (targetGuid)
         {
             uint32 creatureEntry = 0;
-            bool hasCreatureEntry = false;
-            if (!TryExtractJsonUint(paramsJson, "creature_entry", creatureEntry, hasCreatureEntry) ||
-                creatureEntry > 0xFFFFFFu || (hasCreatureEntry && targetGuid > 0xFFFFFFu))
+            auto const entryParam = params.find("creature_entry");
+            bool const hasCreatureEntry = entryParam != params.end();
+            if (hasCreatureEntry && (!readGuid(*entryParam, creatureEntry) ||
+                creatureEntry > 0xFFFFFFu || targetGuid > 0xFFFFFFu))
             {
                 outMessage = "attack invalid creature identity.";
                 return false;
@@ -1764,13 +2218,17 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
                 ? AzerothFriendBotController::AttackCreature(bot, bot->GetMap()->GetCreature(
                     ObjectGuid(HIGHGUID_UNIT, creatureEntry, targetGuid)))
                 : AzerothFriendBotController::Attack(bot, targetGuid);
-            outMessage = ok ? "attack dispatched." : "attack failed.";
-            return ok;
+            if (!ok)
+                return tryDirectiveAttackFallback("attack target unavailable");
+            outMessage = "attack dispatched.";
+            return true;
         }
-        if (hasMasterTarget && masterTarget)
-            return AzerothFriendBotController::AttackMyTarget(bot, ai->GetLiveMaster(), outMessage);
-        std::string targetName = CleanAttackTargetName(
-            ExtractJsonOrRawParam(paramsJson, { "name", "target", "creature" }));
+        if (masterParam != params.end() && masterParam->get<bool>())
+        {
+            if (AzerothFriendBotController::AttackMyTarget(bot, ai->GetLiveMaster(), outMessage))
+                return true;
+            return tryDirectiveAttackFallback(outMessage);
+        }
         if (!targetName.empty())
         {
             if (!bot->GetMap())
@@ -1824,7 +2282,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             outMessage = "no matching attackable target found nearby for '" + targetName + "'.";
             return false;
         }
-        outMessage = "attack requires valid positive guid, master_target=true, or target name.";
+        outMessage = "attack requires a positive guid, master_target=true, a target name, guids, or targets.";
         return false;
     }
 
@@ -2247,7 +2705,29 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             outMessage = "turn_in_quest requires valid positive id.";
             return false;
         }
-        return AzerothFriendBotController::TurnInQuest(bot, questId, outMessage);
+        uint32 rewardSlot = 0;
+        bool hasRewardSlot = false;
+        if (!TryExtractJsonUint(paramsJson, "reward_slot", rewardSlot, hasRewardSlot))
+        {
+            outMessage = "turn_in_quest reward_slot must be a positive integer starting at 1.";
+            return false;
+        }
+        if (!hasRewardSlot && !TryExtractJsonUint(paramsJson, "reward", rewardSlot, hasRewardSlot))
+        {
+            outMessage = "turn_in_quest reward must be a positive integer starting at 1.";
+            return false;
+        }
+        std::optional<uint32> rewardChoice;
+        if (hasRewardSlot)
+        {
+            if (rewardSlot == 0)
+            {
+                outMessage = "turn_in_quest reward_slot must start at 1.";
+                return false;
+            }
+            rewardChoice = rewardSlot - 1;
+        }
+        return AzerothFriendBotController::TurnInQuest(bot, questId, outMessage, rewardChoice, ai->GetLiveMaster());
     }
 
     if (actionType == "mount")
@@ -2324,17 +2804,28 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     }
 
     if (actionType == "goto_service")
-        return AzerothFriendBotController::GotoService(bot, ExtractJsonString(paramsJson, "service"), outMessage);
+        return AzerothFriendBotController::GotoService(bot, ExtractJsonOrRawParam(paramsJson, { "service" }), outMessage);
     if (actionType == "goto_npc")
         return AzerothFriendBotController::GotoNpc(bot, ExtractJsonString(paramsJson, "name"), outMessage);
     if (actionType == "goto_player")
         return AzerothFriendBotController::GotoPlayer(bot, ExtractJsonString(paramsJson, "name"), outMessage);
     if (actionType == "goto_zone")
-        return AzerothFriendBotController::GotoZone(bot, ExtractJsonString(paramsJson, "zone"), outMessage);
+        return AzerothFriendBotController::GotoZone(bot, ExtractJsonOrRawParam(paramsJson, { "zone" }), outMessage);
     if (actionType == "goto_hunt")
         return AzerothFriendBotController::GotoHunt(bot, outMessage);
     if (actionType == "goto_mailbox")
+    {
+        bool check = false;
+        bool hasCheck = false;
+        if (!TryExtractJsonBool(paramsJson, "check", check, hasCheck))
+        {
+            outMessage = "goto_mailbox: invalid check parameter.";
+            return false;
+        }
+        if (hasCheck && check)
+            return AzerothFriendProfessions::StartMailErrand(ai->GetLiveMaster(), bot, "check", "", "", outMessage);
         return AzerothFriendBotController::GotoMailbox(bot, outMessage);
+    }
     if (actionType == "quest_do")
     {
         uint32 questId = 0;
@@ -2829,20 +3320,71 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         return true;
     }
 
+    auto buildTacticalStrategySpec = [&](std::string raw, char const* defaultName, std::string& outSpec,
+                                         std::string& outErr) -> bool
+    {
+        std::string val = ToLowerDispatcherCopy(TrimDispatcherCopy(raw));
+        if (val.empty() && defaultName)
+            val = defaultName;
+        if (val.empty())
+        {
+            outErr = "strategy name is required.";
+            return false;
+        }
+        char prefix = '+';
+        if (val[0] == '+' || val[0] == '-')
+        {
+            prefix = val[0];
+            val = TrimDispatcherCopy(val.substr(1));
+        }
+        if (val.empty() || val.size() > 64)
+        {
+            outErr = "invalid strategy length.";
+            return false;
+        }
+        for (unsigned char ch : val)
+        {
+            if (!std::isalnum(ch) && ch != ' ' && ch != '_' && ch != '\'' && ch != '-')
+            {
+                outErr = "invalid strategy character.";
+                return false;
+            }
+        }
+        static char const* const kDisallowed[] = {
+            "grind", "rpg", "rpg quest", "rpg vendor", "rpg explore", "rpg maintenance",
+            "rpg guild", "rpg bg", "rpg player", "rpg craft", "travel", "travel once",
+            "explore", "wander", "pvp", "world pvp", "duel", "start duel",
+            "battleground", "warsong", "alterac", "arathi",
+            "follow", "stay", "guard", "free", "passive", "dead"
+        };
+        for (char const* blocked : kDisallowed)
+        {
+            if (val == blocked)
+            {
+                outErr = "strategy '" + val + "' is not a dungeon/raid tactic.";
+                return false;
+            }
+        }
+        outSpec = std::string(1, prefix) + val;
+        return true;
+    };
+
     if (actionType == "dungeon_step")
     {
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, outMessage))
-            return false;
         if (!bot->GetGroup())
         {
             outMessage = "dungeon_step requires bot to be in a group.";
             return false;
         }
-        std::string strat = ExtractJsonString(paramsJson, "strategy");
-        if (strat.empty())
-            strat = "dungeon";
-        std::transform(strat.begin(), strat.end(), strat.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        std::string spec = (strat[0] == '+' || strat[0] == '-') ? strat : ("+" + strat);
+        std::string spec;
+        std::string err;
+        if (!buildTacticalStrategySpec(ExtractJsonString(paramsJson, "strategy"), "dungeon", spec, err))
+        {
+            outMessage = "dungeon_step " + err;
+            return false;
+        }
+        if (!AzerothFriendBotController::IsBotClaimed(bot) && AzerothFriendAiControl::IsLeased(bot))
+            AzerothFriendAiControl::Release(bot, "dungeon_step strategy update", true);
         ai->ChangeStrategy(spec, BotState::BOT_STATE_COMBAT);
         ai->ChangeStrategy(spec, BotState::BOT_STATE_NON_COMBAT);
         outMessage = "dungeon_step applied strategy: " + spec;
@@ -2851,27 +3393,32 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "raid_tactic")
     {
-        if (!AzerothFriendBotAdapter::VerifyOwnedBot(ai->GetLiveMaster(), bot, outMessage))
-            return false;
         if (!bot->GetGroup())
         {
             outMessage = "raid_tactic requires bot to be in a group.";
             return false;
         }
-        std::string tactic = ExtractJsonString(paramsJson, "tactic");
+        std::string tactic = ToLowerDispatcherCopy(TrimDispatcherCopy(ExtractJsonString(paramsJson, "tactic")));
         if (tactic.empty())
         {
             outMessage = "raid_tactic requires a tactic name.";
             return false;
         }
-        std::transform(tactic.begin(), tactic.end(), tactic.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (tactic == "raid bomb runout" || tactic == "dragon flank" || tactic == "four horsemen rotate")
         {
             bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, tactic);
             outMessage = ok ? ("raid_tactic executed: " + tactic) : ("raid_tactic could not execute: " + tactic);
             return ok;
         }
-        std::string spec = (tactic[0] == '+' || tactic[0] == '-') ? tactic : ("+" + tactic);
+        std::string spec;
+        std::string err;
+        if (!buildTacticalStrategySpec(tactic, nullptr, spec, err))
+        {
+            outMessage = "raid_tactic " + err;
+            return false;
+        }
+        if (!AzerothFriendBotController::IsBotClaimed(bot) && AzerothFriendAiControl::IsLeased(bot))
+            AzerothFriendAiControl::Release(bot, "raid_tactic strategy update", true);
         ai->ChangeStrategy(spec, BotState::BOT_STATE_COMBAT);
         outMessage = "raid_tactic applied strategy: " + spec;
         return true;
@@ -3072,8 +3619,193 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             ai->GetLiveMaster(), bot, "sell", item, price, outMessage);
     }
 
-    if (actionType == "use_item" || actionType == "equip_item" || actionType == "equip" ||
-        actionType == "disenchant_item" || actionType == "destroy_item" || actionType == "trade_item")
+    if (actionType == "use_item")
+    {
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported())
+        {
+            outMessage = "use_item: bot must be alive and in world.";
+            return false;
+        }
+        std::string const item = TrimDispatcherCopy(ExtractJsonOrRawParam(paramsJson, { "item", "name" }));
+        std::string const slotStr = TrimDispatcherCopy(ExtractJsonString(paramsJson, "slot"));
+        uint32 bag = 0;
+        uint32 slot = 0;
+        bool hasBag = false;
+        bool hasSlot = false;
+        if (!TryExtractJsonUint(paramsJson, "bag", bag, hasBag) ||
+            (slotStr.empty() && !TryExtractJsonUint(paramsJson, "slot", slot, hasSlot)))
+        {
+            outMessage = "use_item: invalid bag or slot parameter.";
+            return false;
+        }
+        if (hasBag && !slotStr.empty())
+        {
+            outMessage = "use_item: invalid slot parameter.";
+            return false;
+        }
+
+        Item* matched = nullptr;
+        uint32 parsedBag = 0;
+        uint32 parsedSlot = 0;
+        if (hasBag && hasSlot)
+        {
+            matched = ResolveBagSlotItemForDispatcher(bot, bag, slot, true);
+        }
+        else if (!item.empty() && TryParseBagSlotPairForDispatcher(item, parsedBag, parsedSlot))
+        {
+            matched = ResolveBagSlotItemForDispatcher(bot, parsedBag, parsedSlot, true);
+        }
+        else
+        {
+            std::string const slotCandidate = !slotStr.empty() ? slotStr : item;
+            uint8 pSlot = NULL_SLOT;
+            uint8 sSlot = NULL_SLOT;
+            if (!slotCandidate.empty() &&
+                slotCandidate.find("|Hitem:") == std::string::npos &&
+                slotCandidate.front() != '[' &&
+                ResolveEquipmentSlotForDispatcher(slotCandidate, pSlot, sSlot))
+            {
+                matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, pSlot);
+                if (!matched && sSlot != NULL_SLOT)
+                    matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, sSlot);
+            }
+            if (!matched && !item.empty())
+                matched = FindItemForDispatcher(bot, item, true, true, true);
+        }
+
+        if (!matched)
+        {
+            outMessage = "use_item: matching item not found in inventory.";
+            return false;
+        }
+        std::string const itemLink = ai::ChatHelper::formatItem(matched);
+        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "use", itemLink);
+        outMessage = ok
+            ? ("use_item: used " + itemLink + ".")
+            : ("use_item: failed to use " + itemLink + ".");
+        return ok;
+    }
+
+    if (actionType == "equip_item" || actionType == "equip")
+    {
+        std::string item = TrimDispatcherCopy(ExtractJsonOrRawParam(paramsJson, { "item", "name" }));
+        std::string const slotStr = TrimDispatcherCopy(ExtractJsonString(paramsJson, "slot"));
+        uint32 bag = 0;
+        uint32 slot = 0;
+        bool hasBag = false;
+        bool hasSlot = false;
+        if (!TryExtractJsonUint(paramsJson, "bag", bag, hasBag) ||
+            (slotStr.empty() && !TryExtractJsonUint(paramsJson, "slot", slot, hasSlot)))
+        {
+            outMessage = actionType + ": invalid bag or slot parameter.";
+            return false;
+        }
+        if (hasBag && !slotStr.empty())
+        {
+            outMessage = actionType + ": invalid slot parameter.";
+            return false;
+        }
+
+        if (actionType == "equip" && item == "?" && !hasBag && !hasSlot && slotStr.empty())
+        {
+            bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "equip", "?");
+            outMessage = ok ? "equip: listed equipped items." : "equip: failed to list equipped items.";
+            return ok;
+        }
+
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported())
+        {
+            outMessage = actionType + ": bot must be alive, in world, and out of combat.";
+            return false;
+        }
+
+        uint8 targetSlot = NULL_SLOT;
+        std::string slotPrefix;
+        if (!slotStr.empty())
+        {
+            uint8 pSlot = NULL_SLOT;
+            uint8 sSlot = NULL_SLOT;
+            if (!ResolveEquipmentSlotForDispatcher(slotStr, pSlot, sSlot) ||
+                (pSlot != EQUIPMENT_SLOT_MAINHAND && pSlot != EQUIPMENT_SLOT_OFFHAND))
+            {
+                outMessage = actionType + ": slot override only supports mh/main hand or oh/off hand.";
+                return false;
+            }
+            targetSlot = pSlot;
+            slotPrefix = (pSlot == EQUIPMENT_SLOT_MAINHAND) ? "mh " : "oh ";
+        }
+        else if (!item.empty())
+        {
+            std::string const lowerItem = ToLowerDispatcherCopy(item);
+            struct SlotPrefixEntry { char const* prefix; uint8 slot; char const* canonical; };
+            static SlotPrefixEntry const kPrefixes[] = {
+                { "mh ",        EQUIPMENT_SLOT_MAINHAND, "mh " },
+                { "main hand ", EQUIPMENT_SLOT_MAINHAND, "mh " },
+                { "mainhand ",  EQUIPMENT_SLOT_MAINHAND, "mh " },
+                { "oh ",        EQUIPMENT_SLOT_OFFHAND,  "oh " },
+                { "off hand ",  EQUIPMENT_SLOT_OFFHAND,  "oh " },
+                { "offhand ",   EQUIPMENT_SLOT_OFFHAND,  "oh " },
+            };
+            for (SlotPrefixEntry const& entry : kPrefixes)
+            {
+                size_t const len = std::char_traits<char>::length(entry.prefix);
+                if (lowerItem.size() > len && lowerItem.compare(0, len, entry.prefix) == 0)
+                {
+                    targetSlot = entry.slot;
+                    slotPrefix = entry.canonical;
+                    item = TrimDispatcherCopy(item.substr(len));
+                    break;
+                }
+            }
+        }
+
+        Item* matched = nullptr;
+        uint32 parsedBag = 0;
+        uint32 parsedSlot = 0;
+        if (hasBag && hasSlot)
+            matched = ResolveBagSlotItemForDispatcher(bot, bag, slot, false);
+        else if (!item.empty() && TryParseBagSlotPairForDispatcher(item, parsedBag, parsedSlot))
+            matched = ResolveBagSlotItemForDispatcher(bot, parsedBag, parsedSlot, false);
+        else if (!item.empty())
+            matched = FindItemForDispatcher(bot, item, false, true, false);
+
+        if (!matched)
+        {
+            outMessage = actionType + ": matching item not found in bags.";
+            return false;
+        }
+
+        ItemPrototype const* proto = matched->GetProto();
+        bool const isAmmo = proto && proto->InventoryType == INVTYPE_AMMO;
+        bool const isContainer = proto &&
+            (proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER);
+        if (!isAmmo && !isContainer)
+        {
+            uint16 dest = 0;
+            InventoryResult const res = bot->CanEquipItem(targetSlot, dest, matched, true);
+            if (res != EQUIP_ERR_OK)
+            {
+                outMessage = actionType + ": cannot equip " + ai::ChatHelper::formatItem(matched) +
+                             " (err=" + std::to_string(res) + ").";
+                return false;
+            }
+            if (targetSlot != NULL_SLOT && (dest & 0xFF) != targetSlot)
+            {
+                outMessage = actionType + ": item cannot be equipped into requested slot.";
+                return false;
+            }
+        }
+
+        std::string const itemLink = ai::ChatHelper::formatItem(matched);
+        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "equip", slotPrefix + itemLink);
+        outMessage = ok
+            ? (actionType + ": equipped " + itemLink + ".")
+            : (actionType + ": failed to equip " + itemLink + ".");
+        return ok;
+    }
+
+    if (actionType == "disenchant_item" || actionType == "destroy_item" || actionType == "trade_item")
     {
         std::string item = ExtractJsonString(paramsJson, "item");
         uint32 bag = 0;
@@ -3088,10 +3820,6 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         }
         if (item.empty() && hasBag && hasSlot)
             item = std::to_string(bag) + ":" + std::to_string(slot);
-        if (actionType == "use_item")
-            return AzerothFriendBotController::UseItemOwner(bot, ai->GetLiveMaster(), item, outMessage);
-        if (actionType == "equip_item" || actionType == "equip")
-            return AzerothFriendBotController::EquipItemOwner(bot, ai->GetLiveMaster(), item, outMessage);
         if (actionType == "disenchant_item")
             return AzerothFriendBotController::DisenchantItemOwner(bot, ai->GetLiveMaster(), item, outMessage);
 
@@ -3109,22 +3837,142 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "unequip")
     {
-        std::string itemOrSlot = ExtractJsonString(paramsJson, "item");
-        if (itemOrSlot.empty())
-            itemOrSlot = ExtractJsonString(paramsJson, "slot");
-        if (itemOrSlot.empty())
+        if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported())
         {
-            uint32 slotNum = 0;
-            bool hasSlot = false;
-            if (TryExtractJsonUint(paramsJson, "slot", slotNum, hasSlot) && hasSlot)
-                itemOrSlot = std::to_string(slotNum);
+            outMessage = "unequip: bot must be alive, in world, and out of combat.";
+            return false;
         }
-        return AzerothFriendBotController::UnequipItemOwner(bot, ai->GetLiveMaster(), itemOrSlot, outMessage);
+
+        std::string const itemStr = TrimDispatcherCopy(ExtractJsonOrRawParam(paramsJson, { "item", "name" }));
+        std::string const slotStr = TrimDispatcherCopy(ExtractJsonString(paramsJson, "slot"));
+        uint32 slotNum = 0;
+        bool hasSlotNum = false;
+        if (slotStr.empty() && !TryExtractJsonUint(paramsJson, "slot", slotNum, hasSlotNum))
+        {
+            outMessage = "unequip: invalid slot parameter.";
+            return false;
+        }
+
+        Item* matched = nullptr;
+        uint8 matchedSlot = NULL_SLOT;
+        bool byExactSlot = false;
+        if (hasSlotNum)
+        {
+            if (slotNum >= EQUIPMENT_SLOT_END)
+            {
+                outMessage = "unequip: invalid equipment slot.";
+                return false;
+            }
+            matchedSlot = static_cast<uint8>(slotNum);
+            matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, matchedSlot);
+            byExactSlot = true;
+        }
+        else if (!slotStr.empty())
+        {
+            uint8 pSlot = NULL_SLOT;
+            uint8 sSlot = NULL_SLOT;
+            if (!ResolveEquipmentSlotForDispatcher(slotStr, pSlot, sSlot))
+            {
+                outMessage = "unequip: unknown equipment slot '" + slotStr + "'.";
+                return false;
+            }
+            matchedSlot = pSlot;
+            matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, pSlot);
+            if (!matched && sSlot != NULL_SLOT)
+            {
+                matchedSlot = sSlot;
+                matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, sSlot);
+            }
+            byExactSlot = true;
+        }
+        else if (!itemStr.empty())
+        {
+            uint8 pSlot = NULL_SLOT;
+            uint8 sSlot = NULL_SLOT;
+            if (itemStr.find("|Hitem:") == std::string::npos && itemStr.front() != '[' &&
+                ResolveEquipmentSlotForDispatcher(itemStr, pSlot, sSlot))
+            {
+                matchedSlot = pSlot;
+                matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, pSlot);
+                if (!matched && sSlot != NULL_SLOT)
+                {
+                    matchedSlot = sSlot;
+                    matched = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, sSlot);
+                }
+                if (matched)
+                    byExactSlot = true;
+            }
+            if (!matched)
+            {
+                matched = FindItemForDispatcher(bot, itemStr, true, false, false);
+                if (matched)
+                    matchedSlot = matched->GetSlot();
+            }
+        }
+
+        if (!matched)
+        {
+            outMessage = "unequip: matching equipped item not found.";
+            return false;
+        }
+
+        ItemPosCountVec dest;
+        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, matched, false) != EQUIP_ERR_OK)
+        {
+            outMessage = "unequip: no free bag space to unequip item.";
+            return false;
+        }
+
+        std::string const itemLink = ai::ChatHelper::formatItem(matched);
+        std::string unequipParam = itemLink;
+        if (byExactSlot && (matchedSlot == EQUIPMENT_SLOT_FINGER2 ||
+                            matchedSlot == EQUIPMENT_SLOT_TRINKET2 ||
+                            matchedSlot == EQUIPMENT_SLOT_OFFHAND))
+        {
+            std::string const slotToken = ai::ChatHelper::formatSlot(matchedSlot);
+            if (!slotToken.empty() && slotToken != "unknown")
+                unequipParam = slotToken;
+        }
+
+        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "unequip", unequipParam);
+        outMessage = ok
+            ? ("unequip: unequipped " + itemLink + ".")
+            : ("unequip: failed to unequip " + itemLink + ".");
+        return ok;
     }
 
     if (actionType == "sell")
     {
         std::string item = ExtractJsonOrRawParam(paramsJson, { "item" });
+        bool travel = false;
+        bool hasTravel = false;
+        if (!TryExtractJsonBool(paramsJson, "travel", travel, hasTravel))
+        {
+            outMessage = "sell: invalid travel parameter.";
+            return false;
+        }
+        if (hasTravel && travel)
+        {
+            if (item != "all_junk" || !bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying())
+            {
+                outMessage = "sell: vendor travel requires all_junk and a living companion out of combat and off a taxi.";
+                return false;
+            }
+
+            Player* owner = ai->GetLiveMaster();
+            if (!AzerothFriendProfessions::PreviewSellJunk(owner, bot, outMessage))
+                return false;
+
+            // The preview API returns its single-use token in the confirmation command.
+            constexpr char tokenMarker[] = " sell_junk ";
+            size_t const tokenPos = outMessage.rfind(tokenMarker);
+            if (tokenPos == std::string::npos)
+                return true; // No eligible stacks.
+
+            std::string const token = outMessage.substr(tokenPos + sizeof(tokenMarker) - 1);
+            return AzerothFriendProfessions::StartSellJunk(owner, bot, token, outMessage);
+        }
         if (item.empty() || item == "all_junk" || item == "all" || item == "junk")
             item = "*";
         bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "sell", item);
@@ -3642,9 +4490,205 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "trainer_learn")
     {
-        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "trainer", "learn");
-        outMessage = ok ? "trainer_learn dispatched." : "trainer_learn failed (ensure master selects a valid trainer in range).";
+        if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() ||
+            AzerothFriendPlayerbotActions::IsDeniedAction("trainer"))
+        {
+            outMessage = "trainer_learn: training is unavailable for this companion right now.";
+            return false;
+        }
+
+        Player* owner = ai->GetLiveMaster();
+        Creature* trainer = bot->GetNPCIfCanInteractWith(owner->GetSelectionGuid(), UNIT_NPC_FLAG_TRAINER);
+        if (!trainer || !trainer->IsTrainerOf(bot, false))
+        {
+            trainer = nullptr;
+            for (Creature* candidate : ai::ServiceCreaturesInReach(bot))
+            {
+                Creature* reachable = bot->GetNPCIfCanInteractWith(candidate->GetObjectGuid(), UNIT_NPC_FLAG_TRAINER);
+                if (!reachable || reachable->GetCreatureInfo()->trainer_type != TRAINER_TYPE_CLASS ||
+                    !reachable->IsTrainerOf(bot, false))
+                    continue;
+                if (!trainer || bot->GetDistance(reachable) < bot->GetDistance(trainer))
+                    trainer = reachable;
+            }
+        }
+        if (!trainer)
+        {
+            outMessage = "trainer_learn: no eligible trainer within interaction range.";
+            return false;
+        }
+
+        ai::Event event("rpg action", "learn", owner);
+        event.GetPacket() << trainer->GetObjectGuid();
+        bool const ok = ai->DoSpecificAction("trainer", event, true);
+        outMessage = ok ? "trainer_learn dispatched." : "trainer_learn: trainer action failed.";
         return ok;
+    }
+
+    if (actionType == "talents")
+    {
+        std::string specArg = TrimDispatcherCopy(
+            ExtractJsonOrRawParam(paramsJson, { "spec", "preset", "name", "talents", "action" }));
+        std::string lowerSpec = ToLowerDispatcherCopy(specArg);
+        if (lowerSpec == "?" || lowerSpec == "status" || lowerSpec == "show" ||
+            lowerSpec == "current" || lowerSpec == "info")
+        {
+            specArg.clear();
+            lowerSpec.clear();
+        }
+        else if (specArg.empty())
+        {
+            specArg = "auto";
+            lowerSpec = "auto";
+        }
+
+        uint8 const cls = bot->GetClass();
+        static std::vector<TalentPath> const kEmptyTalentPaths;
+        std::vector<TalentPath> const& classPaths = (cls < MAX_CLASSES)
+            ? sPlayerbotAIConfig.classSpecs[cls].talentPath
+            : kEmptyTalentPaths;
+
+        auto joinNames = [](std::vector<std::string> const& names) -> std::string
+        {
+            std::string joined;
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                if (i > 0)
+                    joined += ", ";
+                joined += names[i];
+            }
+            return joined;
+        };
+
+        std::vector<std::string> allSpecNames;
+        allSpecNames.reserve(classPaths.size());
+        for (TalentPath const& path : classPaths)
+            allSpecNames.push_back(path.name);
+
+        std::string dispatchParam = specArg;
+        std::vector<std::string> matchedSpecNames;
+        bool const isKeywordOrCommand =
+            specArg.empty() ||
+            lowerSpec == "auto" ||
+            lowerSpec == "reset" ||
+            lowerSpec == "list" ||
+            lowerSpec.rfind("list ", 0) == 0 ||
+            lowerSpec.rfind("do ", 0) == 0 ||
+            lowerSpec.rfind("shift ", 0) == 0;
+
+        if (isKeywordOrCommand)
+        {
+            if (lowerSpec.rfind("list ", 0) == 0)
+                dispatchParam = "list " + TrimDispatcherCopy(specArg.substr(5));
+            else if (lowerSpec.rfind("do ", 0) == 0)
+                dispatchParam = "do " + TrimDispatcherCopy(specArg.substr(3));
+            else if (lowerSpec.rfind("shift ", 0) == 0)
+                dispatchParam = "shift " + TrimDispatcherCopy(specArg.substr(6));
+            else
+                dispatchParam = lowerSpec;
+        }
+        else
+        {
+            TalentSpec linkProbe(bot);
+            std::ostringstream linkOut;
+            if (!linkProbe.CheckTalentLink(specArg, &linkOut))
+            {
+                std::vector<std::string> exactMatches;
+                std::vector<std::string> partialMatches;
+                for (TalentPath const& path : classPaths)
+                {
+                    std::string const pathLower = ToLowerDispatcherCopy(path.name);
+                    if (pathLower == lowerSpec)
+                        exactMatches.push_back(path.name);
+                    else if (pathLower.find(lowerSpec) != std::string::npos)
+                        partialMatches.push_back(path.name);
+                }
+                matchedSpecNames = !exactMatches.empty() ? std::move(exactMatches) : std::move(partialMatches);
+                if (matchedSpecNames.empty())
+                {
+                    outMessage = allSpecNames.empty()
+                        ? ("talents: unknown spec '" + specArg + "' (no premade specs configured for this class).")
+                        : ("talents: unknown spec '" + specArg + "' (available: " + joinNames(allSpecNames) + ").");
+                    return false;
+                }
+                dispatchParam = (matchedSpecNames.size() == 1) ? matchedSpecNames.front() : lowerSpec;
+            }
+        }
+
+        TalentSpec beforeSpec(bot);
+        std::string const beforeLink = beforeSpec.GetTalentLink();
+        uint32 const beforeFree = bot->GetFreeTalentPoints();
+
+        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "talents", dispatchParam);
+
+        TalentSpec afterSpec(bot);
+        std::string const afterLink = afterSpec.GetTalentLink();
+        uint32 const afterFree = bot->GetFreeTalentPoints();
+
+        if (!ok)
+        {
+            outMessage = "talents failed (" + (dispatchParam.empty() ? std::string("query") : dispatchParam) + ").";
+            return false;
+        }
+        if (dispatchParam.empty())
+        {
+            outMessage = "talents: " + afterSpec.formatSpec(cls) + " (" + afterLink +
+                         ", free=" + std::to_string(afterFree) + ").";
+            return true;
+        }
+        if (lowerSpec == "list" || lowerSpec.rfind("list ", 0) == 0)
+        {
+            std::string const filterLower = lowerSpec.rfind("list ", 0) == 0
+                ? ToLowerDispatcherCopy(TrimDispatcherCopy(specArg.substr(5)))
+                : std::string();
+            std::vector<std::string> listed;
+            for (TalentPath const& path : classPaths)
+            {
+                if (filterLower.empty() || ToLowerDispatcherCopy(path.name).find(filterLower) != std::string::npos)
+                    listed.push_back(path.name);
+            }
+            outMessage = listed.empty()
+                ? "talents: no predefined specs found for this class."
+                : ("talents available: " + joinNames(listed) + ".");
+            return true;
+        }
+        if (lowerSpec == "reset")
+        {
+            outMessage = "talents reset (" + afterLink + ", free=" + std::to_string(afterFree) + ").";
+            return true;
+        }
+        if (afterLink != beforeLink || afterFree != beforeFree)
+        {
+            outMessage = "talents applied (" + dispatchParam + " -> " + afterSpec.formatSpec(cls) +
+                         ", " + afterLink + ", free=" + std::to_string(afterFree) + ").";
+            return true;
+        }
+        if (bot->GetLevel() < 10)
+        {
+            outMessage = "talents: bot must be at least level 10 to spend talent points.";
+            return false;
+        }
+        if (matchedSpecNames.size() > 1 && sPlayerbotAIConfig.autoPickTalents != "full")
+        {
+            outMessage = "talents: found multiple specs matching '" + specArg + "' (" +
+                         joinNames(matchedSpecNames) + "); specify an exact spec name.";
+            return false;
+        }
+        if (lowerSpec == "auto" && afterFree > 0 && sPlayerbotAIConfig.autoPickTalents != "full")
+        {
+            outMessage = allSpecNames.empty()
+                ? "talents: no predefined specs found for this class."
+                : ("talents: found multiple specs (" + joinNames(allSpecNames) + "); specify a spec name.");
+            return false;
+        }
+        if (afterFree == 0)
+        {
+            outMessage = "talents: no free talent points (" + afterSpec.formatSpec(cls) + ", " + afterLink + ").";
+            return true;
+        }
+        outMessage = "talents: could not apply '" + dispatchParam + "' (" + afterSpec.formatSpec(cls) +
+                     ", " + afterLink + ", free=" + std::to_string(afterFree) + ").";
+        return false;
     }
 
     if (actionType == "rpg_status")
@@ -3859,8 +4903,14 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "equip_upgrades" || actionType == "autogear")
     {
-        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "equip upgrades");
-        outMessage = ok ? (actionType + " dispatched.") : (actionType + " failed (disabled or no eligible upgrades).");
+        if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying())
+        {
+            outMessage = actionType + ": bot must be alive, out of combat, and off a taxi.";
+            return false;
+        }
+        bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "equip upgrades", "", false);
+        outMessage = ok ? (actionType + ": equipped bag upgrades.")
+                        : (actionType + ": no upgrades equipped under the current gear rules.");
         return ok;
     }
 

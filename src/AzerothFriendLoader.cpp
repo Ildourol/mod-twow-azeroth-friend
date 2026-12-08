@@ -20,6 +20,7 @@
 #include "AzerothFriendNavHops.h"
 #include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
+#include "AzerothFriendTacticalFeedback.h"
 #include "AzerothFriendWorldIndex.h"
 #include "Database/DatabaseEnv.h"
 #include "ObjectAccessor.h"
@@ -106,6 +107,7 @@ public:
             AzerothFriendProfessions::Update(diff);
             AzerothFriendHunt::Update(diff);
             sAFDispatcher->Update(diff);
+            sAFTacticalFeedback->UpdateFastBrain(diff);
             Buffs_Update(diff);
             sAFLiveState->Update(diff);
             sAFNativeProvider->Update(diff);

@@ -73,6 +73,10 @@ namespace AzerothFriend
         std::string suggestedActions;
         std::string actionSummary;
         time_t refreshedAt = 0;
+        std::string standingDirective;
+        std::string standingDirectiveKind;
+        time_t standingDirectiveAt = 0;
+        std::vector<std::string> pastCommands;
     };
 
     struct TelemetryCounters
@@ -159,6 +163,11 @@ namespace AzerothFriend
         std::vector<CompanionMemoryEntry> GetMemoryEntries(uint32 botGuid, uint32 limit = 12) const;
         void ClearMemoryLog(uint32 botGuid);
 
+        void SetStandingDirective(uint32 botGuid, std::string const& kind, std::string const& directive);
+        void ClearStandingDirective(uint32 botGuid);
+        void RecordPastCommand(uint32 botGuid, std::string const& commandText);
+        std::vector<std::string> GetPastCommands(uint32 botGuid, size_t maxCount = 8) const;
+
         TelemetryCounters GetTelemetry() const;
         BridgeDiagnostics GetDiagnostics() const;
         LiveStateStatus GetStatus() const;
@@ -168,12 +177,23 @@ namespace AzerothFriend
         ~LiveStateService();
         void WorkerLoop(LiveStateConfigSnapshot cfg);
         void OnBotControlLoaded(QueryResult* result);
+        void ApplyRuntimeStateLocked(BotControlRecord& rec) const;
+
+        struct StandingDirectiveState
+        {
+            std::string kind;
+            std::string directive;
+            time_t at = 0;
+        };
+
         mutable std::mutex _mutex;
         std::unordered_map<uint32, BotControlRecord> _botControl;
         std::unordered_map<uint32, uint64> _ramBotEpochs;
         std::unordered_map<uint32, BotActionSummary> _lastActions;
         std::unordered_map<uint32, std::deque<CompanionMemoryEntry>> _memoryLogs;
         std::unordered_map<uint32, std::string> _memorySummaries;
+        std::unordered_map<uint32, StandingDirectiveState> _standingDirectives;
+        std::unordered_map<uint32, std::deque<std::string>> _pastCommands;
         std::vector<PendingPublish> _pending;
         TelemetryCounters _telemetry;
         BridgeDiagnostics _diagnostics;

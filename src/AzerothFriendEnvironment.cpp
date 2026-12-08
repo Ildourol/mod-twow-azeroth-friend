@@ -1,6 +1,7 @@
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendActionRegistry.h"
+#include "AzerothFriendAutopilot.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
@@ -10,6 +11,7 @@
 #include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendNavHops.h"
 #include "AzerothFriendPostureSelector.h"
+#include "AzerothFriendProfessions.h"
 #include "AzerothFriendShared.h"
 #include "AzerothFriendSnapshotMemory.h"
 #include "AzerothFriendTacticalFeedback.h"
@@ -37,8 +39,14 @@
 #include <list>
 #include <memory>
 #include <sstream>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+namespace AzerothFriendBotAdapter
+{
+    bool GetActiveStrategiesSummary(Player* bot, std::string& outCombat, std::string& outNonCombat, std::string& outReact);
+}
 
 AzerothFriendEnvironment* AzerothFriendEnvironment::instance()
 {
@@ -61,7 +69,29 @@ namespace
         int32 levelDiff = 0;
         bool elite = false;
         bool focus = false;
+        bool questTarget = false;
     };
+
+    template <typename T, typename = void>
+    struct HasLatestPromptTraceTelemetry : std::false_type {};
+
+    template <typename T>
+    struct HasLatestPromptTraceTelemetry<
+        T, std::void_t<decltype(std::declval<T const*>()->GetLatestPromptTraceTelemetry(uint32(0)))>>
+        : std::true_type {};
+
+    template <typename T>
+    std::string TryGetLatestPromptTraceTelemetry(T const* provider, uint32 botGuid)
+    {
+        if constexpr (HasLatestPromptTraceTelemetry<T>::value)
+            return provider ? provider->GetLatestPromptTraceTelemetry(botGuid) : std::string{};
+        else
+        {
+            (void)provider;
+            (void)botGuid;
+            return std::string{};
+        }
+    }
 
     struct RangeCreatureCheck
     {
@@ -144,6 +174,7 @@ namespace
            << "\"focus\":" << (candidate.focus ? "true" : "false") << ","
            << "\"level_diff\":" << candidate.levelDiff << ","
            << "\"elite\":" << (candidate.elite ? "true" : "false") << ","
+           << "\"quest_target\":" << (candidate.questTarget ? "true" : "false") << ","
            << "\"x\":" << Round1(candidate.x) << ","
            << "\"y\":" << Round1(candidate.y) << ","
            << "\"z\":" << Round1(candidate.z)
@@ -161,6 +192,8 @@ namespace
         float const scanDist = sAzerothFriendConfig ? std::max(0.0f, sAzerothFriendConfig->scanRadius) : 30.0f;
         bool const sameMapMaster = master && master->IsInWorld() && master->GetMap() && bot->IsInMap(master);
         Unit* masterSelected = sameMapMaster ? master->GetSelectedUnit() : nullptr;
+        AzerothFriendBotController::QuestItemDropSources const questSources =
+            AzerothFriendBotController::CollectActiveQuestNeededItemSources(bot);
 
         std::list<Creature*> creatures;
         RangeCreatureCheck cCheck{ bot, scanDist };
@@ -217,6 +250,11 @@ namespace
                 type = "friendly";
             }
 
+            bool const isQuestTarget = !questSources.creatureEntries.empty() &&
+                                       questSources.creatureEntries.count(c->GetEntry()) > 0;
+            if (isQuestTarget && !isFocus && type != "threat" && type != "dead_lootable" && type != "questgiver")
+                type = "quest_target";
+
             if (!isFocus && candidates.size() > 8 && type == "neutral" && c->IsCivilian() && dMaster > 10.0f)
                 continue;
 
@@ -225,7 +263,10 @@ namespace
 
             EntityCandidate candidate;
             candidate.guid = c->GetObjectGuid().GetCounter();
-            candidate.name = SafeName(c);
+            std::string cName = SafeName(c);
+            if (isQuestTarget)
+                cName += cName.empty() ? "[Quest]" : " [Quest]";
+            candidate.name = std::move(cName);
             candidate.type = type;
             candidate.distance = std::isfinite(dist) ? dist : 0.0f;
             candidate.distToMaster = std::isfinite(dMaster) ? dMaster : candidate.distance;
@@ -235,6 +276,7 @@ namespace
             candidate.levelDiff = static_cast<int32>(c->GetLevel()) - static_cast<int32>(bot->GetLevel());
             candidate.elite = c->IsElite();
             candidate.focus = isFocus;
+            candidate.questTarget = isQuestTarget;
             candidates.push_back(std::move(candidate));
         }
 
@@ -250,12 +292,19 @@ namespace
 
             float const dist = bot->GetDistance(go);
             float const dMaster = sameMapMaster ? master->GetDistance(go) : dist;
+            bool const isQuestTarget = !questSources.goEntries.empty() &&
+                                       questSources.goEntries.count(go->GetEntry()) > 0;
             EntityCandidate candidate;
             candidate.guid = go->GetObjectGuid().GetCounter();
-            candidate.name = SafeName(go);
+            std::string goName = SafeName(go);
+            if (isQuestTarget)
+                goName += goName.empty() ? "[Quest]" : " [Quest]";
+            candidate.name = std::move(goName);
             candidate.type = "object";
             if (go->GetGoType() == GAMEOBJECT_TYPE_QUESTGIVER)
                 candidate.type = "quest_object";
+            else if (isQuestTarget)
+                candidate.type = "quest_target";
             else if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST)
                 candidate.type = "chest";
             candidate.distance = std::isfinite(dist) ? dist : 0.0f;
@@ -263,6 +312,7 @@ namespace
             candidate.x = go->GetPositionX();
             candidate.y = go->GetPositionY();
             candidate.z = go->GetPositionZ();
+            candidate.questTarget = isQuestTarget;
             candidates.push_back(std::move(candidate));
         }
 
@@ -321,7 +371,7 @@ namespace
                 if (type == "focus_target") return 0;
                 if (type == "threat") return 1;
                 if (type == "party_bot") return 2;
-                if (type == "questgiver" || type == "quest_object") return 3;
+                if (type == "questgiver" || type == "quest_object" || type == "quest_target") return 3;
                 if (type == "dead_lootable") return 4;
                 if (type == "hostile" || type == "enemy_player") return 5;
                 if (type == "friendly_bot") return 6;
@@ -385,6 +435,8 @@ struct AzerothFriendEnvironment::TickCache
 {
     bool hasCandidates = false;
     std::vector<EntityCandidate> candidates;
+    bool hasProfessionObjects = false;
+    std::vector<AzerothFriendBotController::NearbyProfessionObject> professionObjects;
     bool hasVitals = false;
     std::string vitalsJson;
     bool hasSurroundings = false;
@@ -404,6 +456,16 @@ struct AzerothFriendEnvironment::TickCache
             hasCandidates = true;
         }
         return candidates;
+    }
+
+    std::vector<AzerothFriendBotController::NearbyProfessionObject> const& GetProfessionObjects(Player* bot, float radius)
+    {
+        if (!hasProfessionObjects)
+        {
+            professionObjects = AzerothFriendBotController::CollectNearbyProfessionObjects(bot, radius);
+            hasProfessionObjects = true;
+        }
+        return professionObjects;
     }
 };
 
@@ -463,6 +525,40 @@ std::string AzerothFriendEnvironment::BuildSurroundingsJsonCached(Player* bot, T
 
         ss << "\"active_quests\":" << AzerothFriendBotController::BuildBoundedActiveQuestsJson(
             bot, sAzerothFriendConfig ? sAzerothFriendConfig->GetThinkingProfile().maxQuests : 6);
+
+        float const profScanRadius = sAzerothFriendConfig ? std::max(0.0f, sAzerothFriendConfig->scanRadius) : 30.0f;
+        std::vector<AzerothFriendBotController::NearbyProfessionObject> localProfObjects;
+        std::vector<AzerothFriendBotController::NearbyProfessionObject> const& profObjects = cache
+            ? cache->GetProfessionObjects(bot, profScanRadius)
+            : (localProfObjects = AzerothFriendBotController::CollectNearbyProfessionObjects(bot, profScanRadius));
+        if (!profObjects.empty())
+        {
+            size_t const maxProfObjects = std::min<size_t>(profObjects.size(), 12);
+            ss << ",\"profession_objects\":[";
+            for (size_t i = 0; i < maxProfObjects; ++i)
+            {
+                auto const& po = profObjects[i];
+                if (i > 0)
+                    ss << ",";
+                ss << "{"
+                   << "\"guid\":" << po.guid << ","
+                   << "\"entry\":" << po.entry << ","
+                   << "\"name\":" << DoubleQuote(po.name) << ","
+                   << "\"kind\":" << DoubleQuote(po.kind) << ","
+                   << "\"skill_id\":" << po.skillId << ","
+                   << "\"req_skill\":" << po.reqSkill << ","
+                   << "\"bot_skill\":" << po.botSkill << ","
+                   << "\"can_gather\":" << (po.canGather ? "true" : "false") << ","
+                   << "\"focus_id\":" << po.spellFocusId << ","
+                   << "\"focus_name\":" << DoubleQuote(po.spellFocusName) << ","
+                   << "\"dist\":" << Round1(po.distance) << ","
+                   << "\"x\":" << Round1(po.x) << ","
+                   << "\"y\":" << Round1(po.y) << ","
+                   << "\"z\":" << Round1(po.z)
+                   << "}";
+            }
+            ss << "]";
+        }
         std::string const tacticalJson = sAFTacticalFeedback->BuildTacticalJson(bot);
         if (!tacticalJson.empty() && tacticalJson != "{}")
             ss << ",\"tactical\":" << tacticalJson;
@@ -504,7 +600,7 @@ std::string AzerothFriendEnvironment::BuildVitalsJson(Player* bot, uint32 /*cont
     AzerothFriend::TacticalSignals tacticalSig;
     bool const hasTactical = sAFTacticalFeedback->GetSignalsSnapshot(bot, tacticalSig);
     bool const isMounted = hasTactical ? tacticalSig.isMounted : bot->IsMounted();
-    bool const isSeated = hasTactical ? tacticalSig.isSeated : (bot->GetStandState() != UNIT_STAND_STATE_STAND);
+    bool const isSeated = hasTactical ? tacticalSig.isSeated : (bot->GetStandState() == UNIT_STAND_STATE_SIT);
     bool const isEatingOrDrinking = hasTactical ? tacticalSig.isEatingOrDrinking : false;
     uint16 const threatCount = hasTactical ? tacticalSig.threatCount : static_cast<uint16>(std::min<size_t>(bot->GetAttackers().size(), 0xFFFFu));
     uint16 const harmfulDebuffCount = hasTactical ? tacticalSig.harmfulDebuffCount : 0;
@@ -1321,16 +1417,83 @@ void AzerothFriendEnvironment::BroadcastTelemetryCached(Player* bot, Player* tar
                  << "|Life: " << (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) ? "Ghost" : (bot->IsAlive() ? "Alive" : "Dead"))
                  << "|Combo: " << uint32(bot->GetComboPoints())
                  << "|Casting: ";
-    if (currentSpell && currentSpell->GetSpellInfo())
-        statePayload << (channeling ? "Channeling" : "Casting") << " spell " << currentSpell->GetSpellInfo()->Id
+    if (currentSpell && currentSpell->m_spellInfo)
+        statePayload << (channeling ? "Channeling" : "Casting") << " spell " << currentSpell->m_spellInfo->Id
                      << " (" << currentSpell->GetCastedTime() << " ms)";
     else
         statePayload << "idle";
+    bool const autopilotSystemActive = Autopilot_IsActive();
+    std::string autopilotStatus = autopilotSystemActive ? "STANDBY" : "INACTIVE";
+    std::string autopilotTier = autopilotSystemActive ? "owned" : "none";
+    std::string autopilotState = autopilotSystemActive ? (inCombat ? "fighting" : "idle") : "inactive";
+    std::string autopilotDoing = autopilotSystemActive ? "Standby" : "Autopilot inactive";
+    if (autopilotSystemActive)
+    {
+        uint64_t const rawGuid = bot->GetObjectGuid().GetRawValue();
+        for (AutopilotMonitorRow const& row : Autopilot_MonitorList())
+        {
+            if (row.guid == rawGuid)
+            {
+                autopilotStatus = "ACTIVE";
+                if (!row.tier.empty())
+                    autopilotTier = row.tier;
+                if (!row.state.empty())
+                    autopilotState = row.state;
+                autopilotDoing = row.doing.empty() ? "Normal companion play" : row.doing;
+                break;
+            }
+        }
+    }
+    auto sanitizeTelemetryField = [](std::string s)
+    {
+        std::replace(s.begin(), s.end(), '|', '/');
+        std::replace(s.begin(), s.end(), '\n', ' ');
+        std::replace(s.begin(), s.end(), '\r', ' ');
+        return s;
+    };
+    std::string const errandStatus = AzerothFriendProfessions::HasActiveErrand(botGuid) ? "Active" : "None";
     statePayload
                  << "|ActionMode: " << postureState.configuredMode
                  << "|EffectiveMode: " << postureState.effectiveMode
-                 << "|ModeReason: " << postureState.modeReason;
+                 << "|ModeReason: " << postureState.modeReason
+                 << "|Autopilot: " << autopilotStatus
+                 << "|Tier: " << sanitizeTelemetryField(autopilotTier)
+                 << "|State: " << sanitizeTelemetryField(autopilotState)
+                 << "|Doing: " << sanitizeTelemetryField(autopilotDoing)
+                 << "|Errand: " << errandStatus;
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_STATE", statePayload.str(), targetPlayer);
+
+    {
+        std::string co;
+        std::string nc;
+        std::string react;
+        if (AzerothFriendBotAdapter::GetActiveStrategiesSummary(bot, co, nc, react))
+        {
+            std::ostringstream stratsPayload;
+            stratsPayload << "Bot: " << botName
+                          << "|Combat: " << (co.empty() ? "none" : sanitizeTelemetryField(co))
+                          << "|NonCombat: " << (nc.empty() ? "none" : sanitizeTelemetryField(nc))
+                          << "|React: " << (react.empty() ? "none" : sanitizeTelemetryField(react));
+            AzerothFriendShared::SendTelemetry(bot, "FRIEND_STRATS", stratsPayload.str(), targetPlayer);
+        }
+    }
+
+    if (sAFNativeProvider)
+    {
+        std::string const tracePayload = TryGetLatestPromptTraceTelemetry(sAFNativeProvider, botGuid);
+        if (!tracePayload.empty())
+            AzerothFriendShared::SendTelemetry(bot, "FRIEND_TRACE", tracePayload, targetPlayer);
+    }
+
+    if (sAFTacticalFeedback)
+    {
+        std::string const brainFields = sAFTacticalFeedback->FormatBrainTelemetry(botGuid);
+        if (!brainFields.empty())
+        {
+            std::string const brainPayload = "Bot: " + botName + "|" + brainFields;
+            AzerothFriendShared::SendTelemetry(bot, "FRIEND_BRAIN", brainPayload, targetPlayer);
+        }
+    }
 
     bool const isResting = bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING);
     bool const isOutdoors = (bot->GetMap() && bot->GetMap()->GetTerrain())
@@ -1502,6 +1665,30 @@ void AzerothFriendEnvironment::BroadcastTelemetryCached(Player* bot, Player* tar
     envPayload << "Scan: " << int(sAzerothFriendConfig->scanRadius) << "y | " << candidates.size() << " in range | showing " << shown;
     for (size_t i = 0; i < shown; ++i)
         envPayload << "|" << candidates[i].type << ": " << candidates[i].name << " (" << int(candidates[i].distance) << "y)";
+
+    float const profScanRadius = std::max(0.0f, sAzerothFriendConfig->scanRadius);
+    std::vector<AzerothFriendBotController::NearbyProfessionObject> localProfObjects;
+    std::vector<AzerothFriendBotController::NearbyProfessionObject> const& profObjects = cache
+        ? cache->GetProfessionObjects(bot, profScanRadius)
+        : (localProfObjects = AzerothFriendBotController::CollectNearbyProfessionObjects(bot, profScanRadius));
+    size_t const profShown = std::min<size_t>(profObjects.size(), 8);
+    for (size_t i = 0; i < profShown; ++i)
+    {
+        auto const& po = profObjects[i];
+        if (po.kind == "spell_focus")
+        {
+            std::string label = po.spellFocusName.empty() ? po.name : po.spellFocusName;
+            if (!po.name.empty() && !po.spellFocusName.empty() && po.name != po.spellFocusName)
+                label = po.name + " [" + po.spellFocusName + "]";
+            envPayload << "|spell_focus: " << label << " (" << int(po.distance) << "y)";
+        }
+        else
+        {
+            envPayload << "|" << po.kind << ": " << po.name
+                       << " [req " << po.reqSkill << ", " << (po.canGather ? "ready" : "too_low") << "] ("
+                       << int(po.distance) << "y)";
+        }
+    }
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_ENV", envPayload.str(), targetPlayer);
 
     AzerothFriend::LiveStateStatus const status = sAFLiveState->GetStatus();

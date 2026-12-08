@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 #include <unordered_set>
 
 #ifndef HAVE_TORTOISEBOTS
@@ -131,6 +132,38 @@ bool IsBotSupportCompiled()
 #if HAVE_TORTOISEBOTS
     return true;
 #else
+    return false;
+#endif
+}
+
+bool GetActiveStrategiesSummary(Player* bot, std::string& outCombat, std::string& outNonCombat, std::string& outReact)
+{
+    outCombat.clear();
+    outNonCombat.clear();
+    outReact.clear();
+#if HAVE_TORTOISEBOTS
+    if (!bot || !bot->IsInWorld())
+        return false;
+
+    PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot);
+    if (!ai)
+        return false;
+
+    auto join = [ai](BotState state, std::string& output)
+    {
+        for (auto const name : ai->GetStrategies(state))
+        {
+            if (!output.empty())
+                output += ", ";
+            output += name;
+        }
+    };
+    join(BotState::BOT_STATE_COMBAT, outCombat);
+    join(BotState::BOT_STATE_NON_COMBAT, outNonCombat);
+    join(BotState::BOT_STATE_REACTION, outReact);
+    return true;
+#else
+    (void)bot;
     return false;
 #endif
 }
@@ -475,6 +508,12 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
         return true;
     }
 
+    if (HasNativeDungeonRun(bot))
+    {
+        resultMessage = "A native dungeon run controls the companion. Stop that run before issuing Azeroth Friend orders.";
+        return false;
+    }
+
     if (!bot->IsAlive() && cmd != "revive" && cmd != "release")
     {
         resultMessage = "Target bot is dead.";
@@ -615,18 +654,12 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
         return arg.substr(q1 + 1, q2 - q1 - 1);
     };
 
-    if (cmd == "goto_service")
-        return AzerothFriendBotController::GotoService(bot, extractParamStr("service"), resultMessage);
     if (cmd == "goto_npc")
         return AzerothFriendBotController::GotoNpc(bot, extractParamStr("name"), resultMessage);
     if (cmd == "goto_player")
         return AzerothFriendBotController::GotoPlayer(bot, extractParamStr("name"), resultMessage);
-    if (cmd == "goto_zone")
-        return AzerothFriendBotController::GotoZone(bot, extractParamStr("zone"), resultMessage);
     if (cmd == "goto_hunt")
         return AzerothFriendBotController::GotoHunt(bot, resultMessage);
-    if (cmd == "goto_mailbox")
-        return AzerothFriendBotController::GotoMailbox(bot, resultMessage);
     if (cmd == "stance")
         return AzerothFriendBotController::SetStance(bot, extractParamStr("stance"), resultMessage);
     if (cmd == "follow_target")
@@ -690,50 +723,74 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
 
     if (AzerothFriendActionRegistry::IsCurated(cmd))
     {
+        auto trimArgCopy = [](std::string const& value) -> std::string
+        {
+            size_t const start = value.find_first_not_of(" \t\r\n");
+            if (start == std::string::npos)
+                return "";
+            size_t const end = value.find_last_not_of(" \t\r\n");
+            return value.substr(start, end - start + 1);
+        };
+        std::string const trimmedArg = trimArgCopy(arg);
         std::string paramsJson = "{}";
         if (cmd == "talk_to")
         {
-            if (!arg.empty())
+            if (!trimmedArg.empty())
             {
-                if (arg.front() == '{')
-                    paramsJson = arg;
-                else if (IsStrictUnsignedInt(arg))
-                    paramsJson = "{\"guid\":" + arg + "}";
+                if (trimmedArg.front() == '{')
+                    paramsJson = trimmedArg;
+                else if (IsStrictUnsignedInt(trimmedArg))
+                    paramsJson = "{\"guid\":" + trimmedArg + "}";
                 else
-                    paramsJson = "{\"target\":\"" + EscapeJsonString(arg) + "\"}";
+                    paramsJson = "{\"target\":\"" + EscapeJsonString(trimmedArg) + "\"}";
             }
         }
         else if (cmd == "accept_quest")
         {
-            if (arg.empty())
+            if (trimmedArg.empty())
                 paramsJson = "{\"selected\":true}";
-            else if (arg.front() == '{')
-                paramsJson = arg;
-            else if (IsStrictUnsignedInt(arg))
-                paramsJson = "{\"id\":" + arg + "}";
+            else if (trimmedArg.front() == '{')
+                paramsJson = trimmedArg;
+            else if (IsStrictUnsignedInt(trimmedArg))
+                paramsJson = "{\"id\":" + trimmedArg + "}";
             else
-                paramsJson = "{\"query\":\"" + EscapeJsonString(arg) + "\"}";
+                paramsJson = "{\"query\":\"" + EscapeJsonString(trimmedArg) + "\"}";
         }
-        else if (!arg.empty())
+        else if (!trimmedArg.empty())
         {
-            if (arg.front() == '{')
+            if (trimmedArg.front() == '{')
             {
-                paramsJson = arg;
+                paramsJson = trimmedArg;
             }
-            else if (cmd == "turn_in_quest" || cmd == "interact" || cmd == "duel_start" || cmd == "wait")
+            else if (cmd == "turn_in_quest")
             {
-                if (!IsStrictUnsignedInt(arg))
+                std::istringstream iss(trimmedArg);
+                std::string idToken;
+                std::string slotToken;
+                std::string extraToken;
+                if (!(iss >> idToken) || !IsStrictUnsignedInt(idToken) || idToken == "0" ||
+                    ((iss >> slotToken) && (!IsStrictUnsignedInt(slotToken) || slotToken == "0" || (iss >> extraToken))))
                 {
                     resultMessage = "Invalid numeric argument.";
                     return false;
                 }
-                std::string const key = (cmd == "wait") ? "seconds"
-                    : ((cmd == "turn_in_quest") ? "id" : "guid");
-                paramsJson = "{\"" + key + "\":" + arg + "}";
+                paramsJson = slotToken.empty()
+                    ? ("{\"id\":" + idToken + "}")
+                    : ("{\"id\":" + idToken + ",\"reward_slot\":" + slotToken + "}");
+            }
+            else if (cmd == "interact" || cmd == "duel_start" || cmd == "wait")
+            {
+                if (!IsStrictUnsignedInt(trimmedArg))
+                {
+                    resultMessage = "Invalid numeric argument.";
+                    return false;
+                }
+                std::string const key = (cmd == "wait") ? "seconds" : "guid";
+                paramsJson = "{\"" + key + "\":" + trimmedArg + "}";
             }
             else
             {
-                std::string const escaped = EscapeJsonString(arg);
+                std::string const escaped = EscapeJsonString(trimmedArg);
                 if (cmd == "cast")
                     paramsJson = "{\"spell\":\"" + escaped + "\"}";
                 else if (cmd == "emote")
@@ -742,12 +799,18 @@ bool ExecuteBotAction(Player* issuer, Player* bot, std::string const& action, st
                     paramsJson = "{\"text\":\"" + escaped + "\"}";
                 else if (cmd == "set_action_mode")
                     paramsJson = "{\"mode\":\"" + escaped + "\"}";
+                else if (cmd == "goto_service")
+                    paramsJson = "{\"service\":\"" + escaped + "\"}";
+                else if (cmd == "goto_zone")
+                    paramsJson = "{\"zone\":\"" + escaped + "\"}";
                 else if (cmd == "playerbot_action")
                     paramsJson = "{\"action\":\"" + escaped + "\"}";
                 else if (cmd == "playerbot_command")
                     paramsJson = "{\"command\":\"" + escaped + "\"}";
-                else if (cmd == "strategy")
+                else if (cmd == "strategy" || cmd == "talents")
                     paramsJson = "{\"spec\":\"" + escaped + "\"}";
+                else if (cmd == "unequip" && IsStrictUnsignedInt(trimmedArg))
+                    paramsJson = "{\"slot\":" + trimmedArg + "}";
                 else
                     paramsJson = "{\"item\":\"" + escaped + "\"}";
             }

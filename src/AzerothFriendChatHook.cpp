@@ -145,29 +145,30 @@ namespace
         }
         static char const* const kCmds[] = {
             // Combat
-            "come", "attack", "stop", "stay", "wait", "hold", "follow",
+            "come", "return", "back to me", "attack", "stop", "stay", "wait", "hold", "follow",
             "rest", "drink", "eat", "loot", "mount", "dismount", "help", "run", "cast",
-            "quest", "quests", "hunt", "heal", "buff", "rebuff", "go", "pull", "pullback",
-            "flee", "retreat", "runaway", "assist", "engage", "focus", "defend", "fight",
-            "halt", "interrupt", "kick", "counterspell", "pummel", "taunt", "aggro", "burn",
+            "quest", "quests", "questing", "hunt", "hunting", "heal", "buff", "rebuff", "go", "pull", "pullback",
+            "flee", "retreat", "runaway", "assist", "engage", "charge", "focus", "defend", "fight",
+            "halt", "chill", "cancel", "clear", "interrupt", "kick", "counterspell", "pummel", "taunt", "aggro", "burn",
             "aoe", "cc", "sheep", "polymorph", "sap", "trap", "kite", "threat", "boost",
             "rti", "skull", "cross", "square", "moon", "triangle", "diamond", "star", "circle",
             // Movement & Stances
-            "guard", "free", "wander", "roam", "formation", "stance", "behind", "turnback",
+            "guard", "free", "wander", "roam", "patrol", "explore", "rpg", "freeze",
+            "formation", "stance", "behind", "turnback",
             "disperse", "spread", "move", "walk", "step", "travel", "summon",
             // Support & Upkeep & Professions
             "revive", "release", "rez", "res", "resurrect", "dispel", "cleanse", "cure", "decurse",
-            "campfire", "cook", "fish", "fishing", "craft", "crafting", "gather", "mine", "herb", "skin",
+            "recover", "campfire", "cook", "fish", "fishing", "craft", "crafting", "gather", "mine", "herb", "skin",
             "potion", "potions", "elixir", "healthstone", "mana", "conserve", "totem", "totems",
             "blessing", "aura", "aspect", "curse", "poison", "ready", "status", "stats", "who",
             "attackers", "target", "passive", "strategy", "strategies",
             // Inventory, Quests & Party
-            "sell", "vendor", "buy", "buyback", "repair", "grind", "kill", "junk", "trash",
-            "trade", "train", "trainer", "learn", "talents", "talk", "interact", "turn in", "turnin",
-            "complete", "accept", "share", "clean", "equip", "unequip", "autogear", "open",
+            "sell", "vendor", "buy", "buyback", "repair", "gear", "armor", "grind", "grinding", "farm", "farming", "kill", "junk", "trash",
+            "trade", "train", "trainer", "learn", "talents", "spec", "respec", "talk", "interact", "turn in", "turnin",
+            "complete", "accept", "share", "clean", "equip", "unequip", "put on", "wear", "take off", "autogear", "open",
             "bags", "inventory", "items", "mail", "mailbox", "bank", "hearth", "hearthstone",
             "home", "bind", "taxi", "fly", "flight", "invite", "leave", "dismiss", "leader",
-            "speak", "greet", "drop", "tank", "healer", "dps", "melee", "ranged", "pet"
+            "speak", "greet", "drop", "tank", "healer", "dps", "melee", "ranged", "role", "pet"
         };
         for (char const* kw : kCmds)
         {
@@ -430,16 +431,17 @@ namespace
 
         auto isGoActionVerb = [](std::string const& tailLower) -> bool {
             static char const* const kGoVerbs[] = {
-                "attack", "kill", "hit", "fight", "focus", "assist", "help", "burn",
+                "attack", "kill", "hit", "fight", "focus", "assist", "help", "burn", "charge",
                 "pull", "pullback", "engage", "interrupt", "kick", "counterspell", "taunt",
                 "grind", "hunt", "loot", "gather", "mine", "herb", "skin", "fish", "craft",
                 "talk", "speak", "greet", "interact", "accept", "turn", "complete", "hand",
-                "take", "pick", "pickup", "grab", "share", "clean",
+                "take", "pick", "pickup", "grab", "share", "clean", "clear",
                 "follow", "stay", "hold", "wait", "come", "guard", "free", "wander", "roam",
+                "patrol", "explore", "scout", "move", "walk",
                 "mount", "dismount", "flee", "retreat", "runaway", "spread", "disperse",
-                "rest", "eat", "drink", "buff", "rebuff", "heal", "cure", "dispel", "cleanse", "decurse",
+                "rest", "recover", "sit", "eat", "drink", "buff", "rebuff", "heal", "cure", "dispel", "cleanse", "decurse",
                 "revive", "resurrect", "rez", "res", "release", "summon", "invite", "leave",
-                "repair", "sell", "buy", "trade", "equip", "unequip", "open", "mail", "check",
+                "repair", "fix", "mend", "sell", "vendor", "dump", "buy", "trade", "equip", "unequip", "open", "mail", "check",
                 "train", "learn", "bind", "hearth", "use", "cast", "aoe", "cc", "sheep",
                 "polymorph", "sap", "trap", "kite", "drop", "cook", "campfire", "save", "conserve"
             };
@@ -484,7 +486,7 @@ namespace
                 if (StartsWithInsensitive(lower, prefix))
                 {
                     std::string const p(prefix);
-                    // Preserve "go" when it isn't followed by an action verb (e.g. don't strip "go to Goldshire")
+                    // Normalize orders such as "go repair" while preserving destinations such as "go to Goldshire".
                     if ((p == "go " || p == "go and ") && !isGoActionVerb(lower.substr(p.size())))
                         continue;
                     work = TrimCopy(work.substr(p.size()));
@@ -1141,6 +1143,36 @@ namespace
             }
         }
 
+        // 3g. Long-lasting attack-en-route / area clear phrases (checked before single-target attack/kill prefix parsing)
+        for (char const* enRouteFollowPhrase : {
+                 "attack mobs as we pass", "attack the mobs as we pass",
+                 "attack mobs as we past", "attack the mobs as we past",
+                 "attack mobs as we walk", "attack the mobs as we walk",
+                 "attack mobs along the way", "attack the mobs along the way",
+                 "kill mobs along the way", "kill the mobs along the way",
+                 "kill mobs as we pass", "kill the mobs as we pass",
+                 "kill mobs as we walk", "kill the mobs as we walk" })
+        {
+            if (lower == enRouteFollowPhrase)
+            {
+                outCmd.action = "attack_en_route";
+                return true;
+            }
+        }
+        for (char const* enRouteClearPhrase : {
+                 "attack anything nearby", "attack nearby mobs",
+                 "clear mobs", "clear nearby mobs",
+                 "kill everything", "kill anything nearby",
+                 "kill nearby mobs", "kill all mobs", "attack everything",
+                 "clear the camp", "clear camp", "initiate combat" })
+        {
+            if (lower == enRouteClearPhrase)
+            {
+                outCmd.action = "combat_direction";
+                return true;
+            }
+        }
+
         // 4. Exact-match owner combat, movement, trade (initiate/cancel only), grind, recovery, and utility orders.
         struct ExactActionMapping
         {
@@ -1174,6 +1206,13 @@ namespace
             { "assist",             "attack_my_target", false },
             { "assist me",          "attack_my_target", false },
             { "help me",            "attack_my_target", false },
+            { "help me fight",      "attack_my_target", false },
+            { "back me up",         "attack_my_target", false },
+            { "join the fight",     "attack_my_target", false },
+            { "charge",             "attack_my_target", false },
+            { "open fire",          "attack_my_target", false },
+            { "get them",           "attack_my_target", false },
+            { "kill them",          "attack_my_target", false },
             { "focus skull",        "focus_skull",      false },
             { "attack skull",       "focus_skull",      false },
             { "stop combat",        "stop_combat",      false },
@@ -1185,6 +1224,8 @@ namespace
             { "combatstop",         "stop_combat",      false },
             { "disengage",          "stop_combat",      false },
             { "hold fire",          "stop_combat",      false },
+            { "chill",              "stop_combat",      false },
+            { "chill out",          "stop_combat",      false },
             { "pull",               "pull",             false },
             { "pull this",          "pull",             false },
             { "pull it",            "pull",             false },
@@ -1218,11 +1259,19 @@ namespace
             // Grind / hunt
             { "grind",              "grind",            false },
             { "grind here",         "grind",            false },
+            { "grind mobs",         "grind",            false },
             { "grind nearby",       "grind_nearby",     false },
             { "start grinding",     "grind",            false },
+            { "keep grinding",      "grind",            false },
+            { "farm",               "grind",            false },
+            { "farm here",          "grind",            false },
+            { "farm mobs",          "grind",            false },
+            { "farm nearby",        "grind_nearby",     false },
+            { "keep farming",       "grind",            false },
             { "hunt",               "grind",            false },
             { "hunt nearby",        "grind_nearby",     false },
             { "start hunting",      "grind",            false },
+            { "keep hunting",       "grind",            false },
             { "hunt status",        "hunt_status",      false },
             { "grind status",       "hunt_status",      false },
             { "stop grinding",      "hunt_cancel",      false },
@@ -1246,8 +1295,16 @@ namespace
             { "follow",             "follow",           false },
             { "follow me",          "follow",           false },
             { "come with me",       "follow",           false },
+            { "stay close",         "follow",           false },
+            { "stick with me",      "follow",           false },
+            { "on me",              "follow",           false },
+            { "follow close",       "follow",           false },
             { "stay",               "stay",             false },
             { "stay here",          "stay",             false },
+            { "stay put",           "stay",             false },
+            { "don't move",         "stay",             false },
+            { "dont move",          "stay",             false },
+            { "freeze",             "stay",             false },
             { "hold",               "stay",             false },
             { "hold on",            "stay",             false },
             { "hold position",      "stay",             false },
@@ -1256,9 +1313,20 @@ namespace
             { "stop",               "stop",             false },
             { "stop moving",        "stop",             false },
             { "halt",               "stop",             false },
+            { "cancel",             "stop",             false },
+            { "cancel all",         "stop",             false },
+            { "cancel orders",      "stop",             false },
             { "come",               "come",             false },
             { "come here",          "come",             false },
             { "come to me",         "come",             false },
+            { "come back",          "come",             false },
+            { "come back to me",    "come",             false },
+            { "come back here",     "come",             false },
+            { "return",             "come",             false },
+            { "return to me",       "come",             false },
+            { "return here",        "come",             false },
+            { "back to me",         "come",             false },
+            { "get back here",      "come",             false },
             { "get over here",      "come",             false },
             { "regroup",            "come",             false },
             { "guard",              "guard",            false },
@@ -1268,10 +1336,32 @@ namespace
             { "free",               "free",             false },
             { "move freely",        "free",             false },
             { "free movement",      "free",             false },
+            { "move around",        "wander",           false },
+            { "walk around",        "wander",           false },
+            { "patrol",             "wander",           false },
+            { "patrol around",      "wander",           false },
+            { "explore",            "wander",           false },
+            { "explore around",     "wander",           false },
+            { "scout",              "wander",           false },
+            { "scout around",       "wander",           false },
             { "wander",             "wander",           false },
-            { "wander mode",        "wander",           false },
+            { "wander around",      "wander",           false },
             { "roam",               "wander",           false },
             { "roam around",        "wander",           false },
+            { "move nearby",        "roam_nearby",      false },
+            { "move around nearby", "roam_nearby",      false },
+            { "walk nearby",        "roam_nearby",      false },
+            { "walk around nearby", "roam_nearby",      false },
+            { "patrol nearby",      "roam_nearby",      false },
+            { "patrol around nearby","roam_nearby",     false },
+            { "explore nearby",     "roam_nearby",      false },
+            { "explore around nearby","roam_nearby",    false },
+            { "scout nearby",       "roam_nearby",      false },
+            { "scout around nearby","roam_nearby",      false },
+            { "roam nearby",        "roam_nearby",      false },
+            { "roam around nearby", "roam_nearby",      false },
+            { "wander nearby",      "roam_nearby",      false },
+            { "wander around nearby","roam_nearby",     false },
             { "get behind",         "behind",           false },
             { "stand behind",       "behind",           false },
             { "behind target",      "behind",           false },
@@ -1292,24 +1382,35 @@ namespace
             { "loot nearest",       "loot",             false },
             { "loot all",           "loot_all",         false },
             { "loot corpses",       "loot_all",         false },
+            { "loot the corpses",   "loot_all",         false },
+            { "loot bodies",        "loot_all",         false },
             { "loot everything",    "loot_all",         false },
+            { "grab loot",          "loot_all",         false },
+            { "pick up loot",       "loot_all",         false },
+            { "pickup loot",        "loot_all",         false },
             { "auto loot",          "loot_all",         false },
             { "open items",         "open_items",       false },
             { "open boxes",         "open_items",       false },
             { "open satchels",      "open_items",       false },
             { "open containers",    "open_items",       false },
             { "equip upgrades",     "equip_upgrades",   false },
+            { "equip best gear",    "equip_upgrades",   false },
             { "autogear",           "equip_upgrades",   false },
+            { "upgrade gear",       "equip_upgrades",   false },
             { "gear up",            "equip_upgrades",   false },
             { "repair",             "repair",           false },
             { "repair gear",        "repair",           false },
+            { "repair armor",       "repair",           false },
             { "fix gear",           "repair",           false },
+            { "fix armor",          "repair",           false },
+            { "mend gear",          "repair",           false },
             { "sell junk",          "sell",             false },
-            { "sell trash",         "sell",             false },
             { "sell grey",          "sell",             false },
             { "sell gray",          "sell",             false },
             { "vendor junk",        "sell",             false },
             { "vendor trash",       "sell",             false },
+            { "clear bags",         "sell",             false },
+            { "dump junk",          "sell",             false },
             { "sell",               "sell",             true  },
             { "campfire",           "campfire_cook",    false },
             { "cook",               "campfire_cook",    false },
@@ -1346,8 +1447,6 @@ namespace
             { "train spells",       "trainer_learn",    false },
             { "train",              "trainer_learn",    true  },
             { "talents",            "talents",          false },
-            { "auto talents",       "talents",          false },
-            { "spend talents",      "talents",          false },
             { "hearth",             "hearthstone",      false },
             { "hearthstone",        "hearthstone",      false },
             { "use hearthstone",    "hearthstone",      false },
@@ -1355,10 +1454,17 @@ namespace
 
             // Recovery, buffs, consumables, death & party
             { "rest",               "eat_drink",        false },
+            { "rest up",            "eat_drink",        false },
+            { "top off",            "eat_drink",        false },
+            { "heal up",            "eat_drink",        false },
+            { "recover",            "eat_drink",        false },
+            { "catch your breath",  "eat_drink",        false },
             { "eat and drink",      "eat_drink",        false },
             { "eat/drink",          "eat_drink",        false },
             { "eat drink",          "eat_drink",        false },
             { "sit and rest",       "eat_drink",        false },
+            { "sit and drink",      "eat_drink",        false },
+            { "sit and eat",        "eat_drink",        false },
             { "eat",                "food",             false },
             { "eat food",           "food",             false },
             { "drink",              "drink",            false },
@@ -1408,6 +1514,11 @@ namespace
             { "decline invite",     "group_decline",    false },
             { "invite",             "invite",           true  },
             { "invite me",          "invite",           false },
+            { "default ai",         "reset_strats",     false },
+            { "reset ai",           "reset_ai",         false },
+            { "reset strategies",   "reset_strats",     false },
+            { "normal ai",          "reset_strats",     false },
+            { "use default strategies", "reset_strats", false },
         };
 
         for (auto const& mapping : kExactMappings)
@@ -1474,11 +1585,36 @@ namespace
             { "be aggressive",      "strategy",     "-passive",           false },
             { "active mode",        "strategy",     "-passive",           false },
             { "unpassive",          "strategy",     "-passive",           false },
+            { "wander mode",        "strategy",     "+wander",            false },
+            { "enable wander",      "strategy",     "+wander",            false },
+            { "start wandering",    "strategy",     "+wander",            false },
+            { "stop wandering",     "strategy",     "-wander",            false },
+            { "stop patrolling",    "strategy",     "-wander",            false },
+            { "stop roaming",       "strategy",     "-wander",            false },
+            { "quest",              "strategy",     "+rpg,+rpg quest",  false },
+            { "do quests",          "strategy",     "+rpg,+rpg quest",  false },
+            { "do quest",           "strategy",     "+rpg,+rpg quest",  false },
+            { "go questing",        "strategy",     "+rpg,+rpg quest",  false },
+            { "questing",           "strategy",     "+rpg,+rpg quest",  false },
+            { "rpg",                "strategy",     "+rpg",               false },
+            { "rpg mode",           "strategy",     "+rpg",               false },
+            { "roleplay",           "strategy",     "+rpg",               false },
+            { "roleplay mode",      "strategy",     "+rpg",               false },
+            { "act natural",        "strategy",     "+rpg",               false },
+            { "behave naturally",   "strategy",     "+rpg",               false },
+            { "do rpg",             "strategy",     "+rpg",               false },
+            { "stop rpg",           "strategy",     "-rpg",               false },
+            { "no rpg",             "strategy",     "-rpg",               false },
+            { "disable rpg",        "strategy",     "-rpg",               false },
             { "drop totems",        "totem_preset", "{\"slot\":\"drop\"}", false },
             { "totems drop",        "totem_preset", "{\"slot\":\"drop\"}", false },
+            { "sell gray items",    "sell",         "{\"item\":\"all_junk\",\"travel\":true}", false },
+            { "sell grey items",    "sell",         "{\"item\":\"all_junk\",\"travel\":true}", false },
+            { "sell trash",         "sell",         "{\"item\":\"all_junk\",\"travel\":true}", false },
+            { "visit trainer",      "goto_service", "{\"service\":\"trainer\"}", false },
             { "mail",               "mail_check",   "{\"take\":false}",   false },
             { "check mail",         "mail_check",   "{\"take\":false}",   false },
-            { "check mailbox",      "mail_check",   "{\"take\":false}",   false },
+            { "check mailbox",      "goto_mailbox", "{\"check\":true}",    false },
             { "take mail",          "mail_check",   "{\"take\":true}",    false },
             { "collect mail",       "mail_check",   "{\"take\":true}",    false },
             { "loot mail",          "mail_check",   "{\"take\":true}",    false },
@@ -1492,6 +1628,12 @@ namespace
             { "skin",               "gather_start", "{\"kind\":\"skinning\"}",  false },
             { "skin corpses",       "gather_start", "{\"kind\":\"skinning\"}",  false },
             { "gather skinning",    "gather_start", "{\"kind\":\"skinning\"}",  false },
+            { "reset talents",      "talents",      "{\"spec\":\"reset\"}",     false },
+            { "reset spec",         "talents",      "{\"spec\":\"reset\"}",     false },
+            { "clear talents",      "talents",      "{\"spec\":\"reset\"}",     false },
+            { "auto talents",       "talents",      "{\"spec\":\"auto\"}",      false },
+            { "auto spec",          "talents",      "{\"spec\":\"auto\"}",      false },
+            { "spend talents",      "talents",      "{\"spec\":\"auto\"}",      false },
         };
 
         for (auto const& mapping : kExactPayloadMappings)
@@ -1502,6 +1644,17 @@ namespace
             {
                 outCmd.action = mapping.action;
                 outCmd.arg = mapping.arg;
+                return true;
+            }
+        }
+
+        if (StartsWithInsensitive(lower, "fly to "))
+        {
+            std::string const zone = TrimCopy(work.substr(sizeof("fly to ") - 1));
+            if (!zone.empty())
+            {
+                outCmd.action = "goto_zone";
+                outCmd.arg = "{\"zone\":\"" + AzerothFriendShared::EscapeJsonString(zone) + "\"}";
                 return true;
             }
         }
@@ -1528,7 +1681,80 @@ namespace
             }
         }
 
-        // 4d. Follow named companion/player, invite, equip, craft, gather, fish
+        // 4d. Spec / talent / role switching, follow named companion/player, invite, equip, unequip, use_item, craft, gather, fish
+        auto normalizeSpecArg = [&](std::string rawSpec) -> std::string {
+            std::string spec = CleanNaturalTarget(rawSpec);
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                std::string const specLower = ToLowerCopy(spec);
+                if (specLower.size() > 5 && specLower.compare(specLower.size() - 5, 5, " spec") == 0)
+                    spec = TrimCopy(spec.substr(0, spec.size() - 5));
+                else if (specLower.size() > 8 && specLower.compare(specLower.size() - 8, 8, " talents") == 0)
+                    spec = TrimCopy(spec.substr(0, spec.size() - 8));
+                else
+                    break;
+            }
+            return CleanNaturalTarget(spec);
+        };
+        for (char const* specPfx : {
+                 "change spec to ", "change spec ", "switch spec to ", "switch spec ",
+                 "respec to ", "respec ", "set spec to ", "set spec ", "spec ",
+                 "change talents to ", "switch talents to ", "talents " })
+        {
+            if (StartsWithInsensitive(lower, specPfx))
+            {
+                std::string const spec = normalizeSpecArg(work.substr(std::strlen(specPfx)));
+                if (!spec.empty())
+                {
+                    outCmd.action = "talents";
+                    outCmd.arg = "{\"spec\":\"" + AzerothFriendShared::EscapeJsonString(spec) + "\"}";
+                    return true;
+                }
+            }
+        }
+        if (lower.size() > 5 && lower.compare(lower.size() - 5, 5, " spec") == 0)
+        {
+            for (char const* playPfx : { "play ", "go ", "be " })
+            {
+                if (StartsWithInsensitive(lower, playPfx))
+                {
+                    std::string const spec = normalizeSpecArg(work.substr(std::strlen(playPfx)));
+                    if (!spec.empty())
+                    {
+                        outCmd.action = "talents";
+                        outCmd.arg = "{\"spec\":\"" + AzerothFriendShared::EscapeJsonString(spec) + "\"}";
+                        return true;
+                    }
+                }
+            }
+        }
+        for (char const* rolePfx : { "switch role to ", "set role to ", "change role to ", "be " })
+        {
+            if (StartsWithInsensitive(lower, rolePfx))
+            {
+                std::string role = ToLowerCopy(CleanNaturalTarget(work.substr(std::strlen(rolePfx))));
+                if (role.size() > 5 && role.compare(role.size() - 5, 5, " role") == 0)
+                    role = TrimCopy(role.substr(0, role.size() - 5));
+                if (role == "tank")
+                {
+                    outCmd.action = "strategy";
+                    outCmd.arg = "+tank,+tank assist,-dps assist,+tank face,-behind";
+                    return true;
+                }
+                if (role == "healer" || role == "heal")
+                {
+                    outCmd.action = "strategy";
+                    outCmd.arg = "+heal,+dps assist,-tank assist,-tank face,-behind";
+                    return true;
+                }
+                if (role == "dps")
+                {
+                    outCmd.action = "strategy";
+                    outCmd.arg = "+dps,+dps assist,-tank assist,-tank face";
+                    return true;
+                }
+            }
+        }
         if (StartsWithInsensitive(lower, "follow "))
         {
             std::string const target = CleanNaturalTarget(work.substr(7));
@@ -1560,26 +1786,61 @@ namespace
                 }
             }
         }
-        if (StartsWithInsensitive(lower, "equip "))
+        for (char const* equipPfx : { "equip ", "put on ", "wear " })
         {
-            std::string const item = CleanNaturalTarget(work.substr(6));
-            if (!item.empty())
+            if (StartsWithInsensitive(lower, equipPfx))
             {
-                outCmd.action = "equip";
-                outCmd.arg = "{\"item\":\"" + AzerothFriendShared::EscapeJsonString(item) + "\"}";
-                return true;
+                std::string const item = CleanNaturalTarget(work.substr(std::strlen(equipPfx)));
+                std::string const itemLower = ToLowerCopy(item);
+                if (!item.empty())
+                {
+                    if (itemLower == "upgrades" || itemLower == "best gear")
+                    {
+                        if (std::string(equipPfx) == "equip ")
+                        {
+                            outCmd.action = "equip_upgrades";
+                            outCmd.arg.clear();
+                            return true;
+                        }
+                        continue;
+                    }
+                    outCmd.action = "equip";
+                    outCmd.arg = "{\"item\":\"" + AzerothFriendShared::EscapeJsonString(item) + "\"}";
+                    return true;
+                }
             }
         }
-        if (StartsWithInsensitive(lower, "unequip "))
+        for (char const* unequipPfx : { "unequip ", "take off " })
         {
-            std::string const item = CleanNaturalTarget(work.substr(8));
-            if (!item.empty())
+            if (StartsWithInsensitive(lower, unequipPfx))
             {
-                outCmd.action = "unequip";
-                outCmd.arg = isDigitsOnly(item)
-                    ? ("{\"slot\":" + item + "}")
-                    : ("{\"item\":\"" + AzerothFriendShared::EscapeJsonString(item) + "\"}");
-                return true;
+                std::string const item = CleanNaturalTarget(work.substr(std::strlen(unequipPfx)));
+                if (!item.empty())
+                {
+                    outCmd.action = "unequip";
+                    outCmd.arg = isDigitsOnly(item)
+                        ? ("{\"slot\":" + item + "}")
+                        : ("{\"item\":\"" + AzerothFriendShared::EscapeJsonString(item) + "\"}");
+                    return true;
+                }
+            }
+        }
+        for (char const* usePfx : { "use item ", "use " })
+        {
+            if (StartsWithInsensitive(lower, usePfx))
+            {
+                std::string const item = CleanNaturalTarget(work.substr(std::strlen(usePfx)));
+                std::string const itemLower = ToLowerCopy(item);
+                bool const isBareUse = (std::string(usePfx) == "use ");
+                if (!item.empty() &&
+                    (!isBareUse ||
+                     (itemLower != "object" && itemLower != "nearby" &&
+                      itemLower != "world object" && itemLower != "mount")))
+                {
+                    outCmd.action = "use_item";
+                    outCmd.arg = "{\"item\":\"" + AzerothFriendShared::EscapeJsonString(item) + "\"}";
+                    return true;
+                }
             }
         }
         if (StartsWithInsensitive(lower, "craft "))
@@ -1653,8 +1914,12 @@ namespace
                 }
                 if (!rest.empty())
                 {
-                    outCmd.action = "attack_by_name";
-                    outCmd.arg = rest;
+                    bool const combatDirection = std::strcmp(atkPrefix, "attack ") == 0 ||
+                        std::strcmp(atkPrefix, "kill ") == 0;
+                    outCmd.action = combatDirection ? "combat_direction" : "attack_by_name";
+                    if (!combatDirection || (restLower != "mobs" && restLower != "creatures" &&
+                        restLower != "enemies" && restLower != "nearby creatures" && restLower != "nearby enemies"))
+                        outCmd.arg = std::move(rest);
                     return true;
                 }
                 return false;
@@ -1822,6 +2087,205 @@ namespace
         return false;
     }
 
+    bool ClassifyChatStandingDirective(
+        std::string const& msgLower,
+        std::string const& parsedAction,
+        std::string const& parsedArg,
+        std::string& outKind,
+        bool& outClear)
+    {
+        outKind.clear();
+        outClear = false;
+
+        if (!parsedAction.empty())
+        {
+            if (parsedAction == "stop" || parsedAction == "stay" || parsedAction == "stop_combat" ||
+                parsedAction == "hunt_cancel" || parsedAction == "flee" || parsedAction == "runaway" ||
+                parsedAction == "end_pull")
+            {
+                outClear = true;
+                return true;
+            }
+            if (parsedAction == "strategy")
+            {
+                std::string const argLower = ToLowerCopy(parsedArg);
+                if (argLower.find("+passive") != std::string::npos ||
+                    argLower.find("-wander") != std::string::npos ||
+                    argLower.find("-rpg") != std::string::npos)
+                {
+                    outClear = true;
+                    return true;
+                }
+                if (argLower.find("+rpg quest") != std::string::npos)
+                {
+                    outKind = "quest";
+                    return true;
+                }
+                if (argLower.find("+wander") != std::string::npos)
+                {
+                    outKind = "explore";
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            static char const* const kClearPhrases[] = {
+                "stop grinding", "stop hunting", "cancel grind", "cancel hunt", "end hunt", "stop hunt",
+                "stop combat", "stop attacking", "stop fighting", "stop patrolling", "stop wandering", "stop roaming",
+                "stand down", "cease fire", "hold fire", "disengage", "combatstop", "back off",
+                "be passive", "go passive", "passive mode", "chill out", "chill",
+                "stay here", "stay put", "hold position", "wait here", "stop moving",
+                "cancel all", "cancel orders", "halt", "stop", "cancel", "hold"
+            };
+            for (char const* phrase : kClearPhrases)
+            {
+                if (ContainsWholePhrase(msgLower, phrase))
+                {
+                    outClear = true;
+                    return true;
+                }
+            }
+            if (ContainsWholePhrase(msgLower, "stay") && !ContainsWholePhrase(msgLower, "stay close"))
+            {
+                outClear = true;
+                return true;
+            }
+            if (ContainsWholePhrase(msgLower, "passive") &&
+                !ContainsWholePhrase(msgLower, "exit passive") &&
+                !ContainsWholePhrase(msgLower, "stop being passive") &&
+                !ContainsWholePhrase(msgLower, "unpassive") &&
+                msgLower.find("-passive") == std::string::npos)
+            {
+                outClear = true;
+                return true;
+            }
+        }
+
+        if (parsedAction == "attack_en_route")
+        {
+            outKind = "attack_en_route";
+            return true;
+        }
+
+        static char const* const kEnRoutePhrases[] = {
+            "attack mobs as we pass", "attack the mobs as we pass",
+            "attack mobs as we past", "attack the mobs as we past",
+            "attack mobs as we walk", "attack the mobs as we walk",
+            "attack mobs along the way", "attack the mobs along the way",
+            "kill mobs along the way", "kill the mobs along the way",
+            "kill mobs as we pass", "kill the mobs as we pass",
+            "kill mobs as we walk", "kill the mobs as we walk",
+            "attack anything nearby", "attack nearby mobs",
+            "clear mobs", "clear nearby mobs",
+            "kill everything", "kill anything nearby",
+            "kill nearby mobs", "kill all mobs", "attack everything"
+        };
+        for (char const* phrase : kEnRoutePhrases)
+        {
+            if (ContainsWholePhrase(msgLower, phrase))
+            {
+                outKind = "attack_en_route";
+                return true;
+            }
+        }
+
+        if (parsedAction == "combat_direction" || parsedAction == "grind" ||
+            parsedAction == "grind_nearby" || parsedAction == "hunt_start")
+        {
+            outKind = "grind";
+            return true;
+        }
+        for (char const* phrase : { "keep grinding", "grind mobs", "grind", "farm", "keep farming", "hunt", "keep hunting" })
+        {
+            if (ContainsWholePhrase(msgLower, phrase))
+            {
+                outKind = "grind";
+                return true;
+            }
+        }
+
+        if (parsedAction == "wander" || parsedAction == "roam_nearby" || parsedAction == "free")
+        {
+            outKind = "explore";
+            return true;
+        }
+        for (char const* phrase : { "patrol", "explore", "roam", "wander" })
+        {
+            if (ContainsWholePhrase(msgLower, phrase))
+            {
+                outKind = "explore";
+                return true;
+            }
+        }
+
+        if (parsedAction == "quest_do" || parsedAction == "accept_all_quests" ||
+            parsedAction == "accept_quest" || parsedAction == "turn_in_quest")
+        {
+            outKind = "quest";
+            return true;
+        }
+        for (char const* phrase : { "do quests", "do quest", "go questing", "questing", "quest" })
+        {
+            if (ContainsWholePhrase(msgLower, phrase))
+            {
+                outKind = "quest";
+                return true;
+            }
+        }
+
+        if (parsedAction == "loot" || parsedAction == "loot_all" || parsedAction == "loot_sweep")
+        {
+            outKind = "loot";
+            return true;
+        }
+        for (char const* phrase : { "loot everything", "loot all", "loot corpses", "loot bodies", "loot" })
+        {
+            if (ContainsWholePhrase(msgLower, phrase))
+            {
+                outKind = "loot";
+                return true;
+            }
+        }
+
+        if (parsedAction == "follow" || parsedAction == "follow_target" || parsedAction == "come" ||
+            ContainsWholePhrase(msgLower, "follow me") || ContainsWholePhrase(msgLower, "follow") ||
+            ContainsWholePhrase(msgLower, "come back") || ContainsWholePhrase(msgLower, "return to me") ||
+            ContainsWholePhrase(msgLower, "back to me") || ContainsWholePhrase(msgLower, "come here") ||
+            ContainsWholePhrase(msgLower, "come to me"))
+        {
+            outKind = "follow";
+            return true;
+        }
+
+        return false;
+    }
+
+    void ApplyChatDirectiveToLiveState(
+        uint32 botGuid,
+        std::string const& channel,
+        std::string const& msg,
+        std::string const& msgLower,
+        std::string const& parsedAction,
+        std::string const& parsedArg,
+        bool allowSet)
+    {
+        if (!sAFLiveState || !botGuid)
+            return;
+
+        sAFLiveState->RecordPastCommand(botGuid, "[" + channel + "] " + msg);
+
+        std::string dirKind;
+        bool shouldClear = false;
+        if (!ClassifyChatStandingDirective(msgLower, parsedAction, parsedArg, dirKind, shouldClear))
+            return;
+
+        if (shouldClear)
+            sAFLiveState->ClearStandingDirective(botGuid);
+        else if (allowSet && !dirKind.empty())
+            sAFLiveState->SetStandingDirective(botGuid, dirKind, msg);
+    }
+
     bool IsDuplicateOwnerNaturalCommand(uint32 ownerGuid, std::string const& key)
     {
         static std::mutex s_cmdDedupMutex;
@@ -1945,6 +2409,12 @@ namespace
                     static_cast<unsigned>(res.failedCount));
                 for (AzerothFriendPartyOrders::RoleOrderBotOutcome const& item : res.outcomes)
                 {
+                    if (item.queued)
+                    {
+                        ApplyChatDirectiveToLiveState(
+                            item.guid.GetCounter(), channel, msg, ToLowerCopy(msg),
+                            parsed.action, parsed.arg, true);
+                    }
                     ChatHandler(session).PSendSysMessage(" - %s [%s]: %s (%s)",
                         item.name.c_str(),
                         item.roleSummary.c_str(),
@@ -2103,6 +2573,25 @@ namespace
         };
 
         auto executeResolvedAction = [&](Player* bot, std::string& resultMessage, bool& suppressImplicitFail) -> bool {
+            if (parsed.action == "combat_direction" || parsed.action == "attack_en_route")
+            {
+                bool const enRoute = parsed.action == "attack_en_route";
+                std::string followMessage;
+                if (enRoute && !AzerothFriendBotAdapter::ExecuteBotAction(from, bot, "follow", "", followMessage))
+                {
+                    resultMessage = followMessage;
+                    return false;
+                }
+                if (!enRoute)
+                    AzerothFriendHunt::CancelHuntForOrder(bot, "combat direction", false);
+
+                std::vector<std::string> const names{parsed.arg.empty() ? "*" : parsed.arg};
+                if (AzerothFriendBotController::AttackMultipleTargets(bot, {}, names, resultMessage, false))
+                    return true;
+                if (enRoute)
+                    resultMessage = followMessage;
+                return enRoute;
+            }
             suppressImplicitFail = false;
             if (parsed.action == "pb_cmd")
             {
@@ -2212,23 +2701,78 @@ namespace
             return AzerothFriendBotAdapter::ExecuteBotAction(from, bot, parsed.action, parsed.arg, resultMessage);
         };
 
+        auto isThinkFirstTask = [](std::string const& act) -> bool
+        {
+            return act == "grind" || act == "grind_nearby" || act == "hunt_start" ||
+                   act == "roam_nearby" || act == "wander" || act == "quest_do" ||
+                   act == "goto_service" || act == "goto_zone" || act == "goto_mailbox";
+        };
+        auto isDirectOnlyControl = [](std::string const& act) -> bool
+        {
+            return act == "stop" || act == "stay" || act == "stop_combat" ||
+                   act == "follow" || act == "come" || act == "summon" ||
+                   act == "mount" || act == "dismount" || act == "talents" ||
+                   act == "equip" || act == "unequip" || act == "use_item" ||
+                   act == "role" || act == "autogear" || act == "equip_upgrades" ||
+                   act == "hearthstone" || act == "leave" || act == "release" ||
+                   act == "cancel" || act == "hunt_cancel" || act == "strategy";
+        };
+
+        bool const nativeThinkAvailable = (sAFNativeProvider && sAFNativeProvider->IsRunning() && sAzerothFriendConfig->nativeModeEnable);
+
         std::vector<std::pair<Player*, std::string>> failedImplicit;
         bool anySucceeded = false;
         for (Player* bot : selectedBots)
         {
             uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+            bool const combatDirection = parsed.action == "combat_direction" || parsed.action == "attack_en_route";
+            std::string resultMessage;
+            if (combatDirection)
+            {
+                if (!AzerothFriendBotAdapter::VerifyOwnedBot(from, bot, resultMessage))
+                {
+                    ChatHandler(session).PSendSysMessage("Azeroth Friend [%s]: %s", bot->GetName(), resultMessage.c_str());
+                    continue;
+                }
+                if (AzerothFriendBotAdapter::HasNativeDungeonRun(bot))
+                {
+                    ChatHandler(session).PSendSysMessage(
+                        "Azeroth Friend [%s]: A native dungeon run controls this companion.", bot->GetName());
+                    continue;
+                }
+            }
+
             if (sAFDispatcher)
                 sAFDispatcher->InterruptBotPlan(botGuid, "owner chat command", false);
 
-            std::string resultMessage;
             bool suppressImplicitFail = false;
-            bool const ok = executeResolvedAction(bot, resultMessage, suppressImplicitFail);
+            bool ok = false;
+            bool routedToThinking = false;
+            if (nativeThinkAvailable && isThinkFirstTask(parsed.action))
+            {
+                routedToThinking = true;
+                ok = true;
+                resultMessage = "Thinking on '" + msg + "'...";
+            }
+            else
+            {
+                ok = executeResolvedAction(bot, resultMessage, suppressImplicitFail);
+                if (!ok && nativeThinkAvailable && !isDirectOnlyControl(parsed.action))
+                {
+                    routedToThinking = true;
+                    ok = true;
+                    resultMessage = "Routing through thinking for '" + msg + "'...";
+                }
+            }
             if (resultMessage.empty())
                 resultMessage = ok ? (parsed.action + " completed.") : (parsed.action + " failed.");
             if (sAFLiveState)
                 sAFLiveState->AppendMemoryEntry(botGuid, "command", from->GetName(), msg + " -> " + resultMessage);
+            ApplyChatDirectiveToLiveState(botGuid, channel, msg, ToLowerCopy(msg), parsed.action, parsed.arg,
+                                          ok || combatDirection);
             if (sAFNativeProvider)
                 sAFNativeProvider->NotifyChatHeard(botGuid, channel, from->GetName(), msg, true);
+            (void)routedToThinking;
             if (ok)
                 anySucceeded = true;
             if (implicitBroadcast && suppressImplicitFail && !ok)
@@ -2301,7 +2845,11 @@ namespace
                 sAFDispatcher->InterruptBotPlan(botGuid, "owner chat command", false);
 
             if (sAFLiveState)
+            {
                 sAFLiveState->AppendMemoryEntry(botGuid, isCommand ? "command" : "talk", from->GetName(), msg);
+                if (isCommand)
+                    ApplyChatDirectiveToLiveState(botGuid, channel, msg, msgLower, "", "", true);
+            }
 
             if (sAFNativeProvider)
                 sAFNativeProvider->NotifyChatHeard(botGuid, channel, from->GetName(), msg, isCommand);
@@ -2339,6 +2887,7 @@ void AzerothFriendPlayerScript::OnLogout(Player* player)
 
     AzerothFriendProfessions::ClearBot(player->GetObjectGuid().GetCounter());
     AzerothFriendHunt::ClearBot(player->GetObjectGuid().GetCounter());
+    AzerothFriendBotController::CancelAttackPack(player->GetObjectGuid().GetCounter());
     AzerothFriendNavHops::ClearBot(player->GetObjectGuid().GetCounter());
     AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
     AzerothFriend::PurgeFieldCommands(player->GetObjectGuid());

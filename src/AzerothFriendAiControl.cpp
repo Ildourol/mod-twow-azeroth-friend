@@ -62,18 +62,18 @@ namespace AzerothFriendAiControl
             return out;
         }
 
-        std::string JoinStrategies(std::vector<std::string> const& strategies)
+        std::string JoinStrategies(std::vector<std::string> const& strategies, bool freeRoam)
         {
             std::ostringstream ss;
-            for (size_t i = 0; i < strategies.size(); ++i)
+            for (std::string const& strategy : strategies)
             {
-                if (strategies[i].empty())
+                if (strategy.empty() || (freeRoam && strategy == "follow"))
                     continue;
 
                 if (ss.tellp() > 0)
                     ss << ",";
 
-                ss << "+" << strategies[i];
+                ss << "+" << strategy;
             }
             return ss.str();
         }
@@ -129,50 +129,20 @@ namespace AzerothFriendAiControl
             if (!ai)
                 return;
 
-            if (mode == "combat" || mode == "grind")
-            {
-                ai->SetMovementStrategy("follow");
-                ai->ChangeStrategy("+follow,+grind,+loot,+gather,-stay,-passive,-guard,-wander,-rpg,-travel,-emote", BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
+            // Combat, travel, idle, social, and automatic posture modes no longer strip or
+            // override TortoiseBots' default co/nc strategies; automation runs on AI defaults.
+            if (mode == "combat" || mode == "grind" ||
+                mode == "travel" || mode == "follow" ||
+                mode == "idle" || mode == "social" || mode == "rpg" ||
+                mode == "automatic" || mode == "auto")
                 return;
-            }
 
-            if (mode == "travel" || mode == "follow")
-            {
-                ai->SetMovementStrategy("follow");
-                ai->ChangeStrategy("+travel,+follow,-stay,-passive,-guard,-wander,-emote,-grind,-loot,-gather,-rpg", BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
-                return;
-            }
-
-            if (mode == "idle" || mode == "stay" || mode == "hold")
+            if (mode == "stay" || mode == "hold")
             {
                 ai->SetMovementStrategy("stay");
                 SetStayPosition(ai, bot);
-                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive,-grind,-loot,-gather,-travel,-rpg,-emote", BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive", BotState::BOT_STATE_COMBAT);
-                ai->ChangeStrategy("+stay,-follow,-wander,-guard,-passive", BotState::BOT_STATE_REACTION);
-                if (bot && bot->GetMotionMaster())
-                {
-                    bot->GetMotionMaster()->Clear(false);
-                    bot->StopMoving();
-                }
                 return;
             }
-
-            if (mode == "social" || mode == "rpg")
-            {
-                ai->SetMovementStrategy("follow");
-                ai->ChangeStrategy("+rpg,+emote,+follow,-grind,-loot,-gather,-travel,-stay,-passive,-guard,-wander", BotState::BOT_STATE_NON_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_COMBAT);
-                ai->ChangeStrategy("-stay,-passive,-guard,-wander", BotState::BOT_STATE_REACTION);
-                return;
-            }
-
-            if (mode == "automatic" || mode == "auto")
-                return;
 
             if (mode == "guard")
             {
@@ -403,10 +373,12 @@ namespace AzerothFriendAiControl
                     &lease.reaction
                 };
 
+                // A finished lease must not restore the owner's tether in free roam.
+                bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
                 for (size_t i = 0; i < 4; ++i)
                 {
                     ai->ClearStrategies(states[i]);
-                    std::string const spec = JoinStrategies(*snapshots[i]);
+                    std::string const spec = JoinStrategies(*snapshots[i], freeRoam);
                     if (!spec.empty())
                         ai->ChangeStrategy(spec, states[i]);
                 }
@@ -533,7 +505,7 @@ namespace AzerothFriendAiControl
 
     bool CheckOwnerTether(Player* bot, float maxDistance)
     {
-        if (!bot || !bot->IsInWorld())
+        if (sAzerothFriendConfig->autonomyFreeRoam || !bot || !bot->IsInWorld())
             return true;
 
 #if HAVE_TORTOISEBOTS
@@ -805,7 +777,7 @@ namespace AzerothFriendAiControl
                     std::string const restore = !hold.previousMovement.empty()
                         ? hold.previousMovement
                         : ai->GetDefaultMovementStrategy();
-                    if (!restore.empty())
+                    if (!restore.empty() && (!sAzerothFriendConfig->autonomyFreeRoam || restore != "follow"))
                         ai->SetMovementStrategy(restore);
                 }
             }
