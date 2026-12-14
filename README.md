@@ -59,3 +59,7 @@ Native C++ planning is enabled by default and requires no Python process. For ex
 ```bash
 python tools/azeroth_friend_bridge.py --help
 ```
+
+## Database Setup (VMaNGOS)
+
+`Database.AutoUpdate.Enabled = 1` in `mangosd.conf` does **not** auto-import this module's SQL files. Import all files under `data/sql/character/` in filename order into your `characters` database manually before starting `mangosd` (otherwise `mangosd` will fail on startup when `azeroth_friend_actions` is missing).
