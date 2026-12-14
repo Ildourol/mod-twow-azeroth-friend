@@ -1,4 +1,5 @@
 #include "AzerothFriendExpression.h"
+#include "Server/Packets/Misc.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendUtilities.h"
@@ -356,10 +357,9 @@ void BotPlayTextEmote(Player* bot, uint32_t textEmoteId, ObjectGuid targetGuid)
     if (!session)
         return;
 
-    WorldPacket data(CMSG_TEXT_EMOTE, 4 + 4 + 8);
-    data << uint32(textEmoteId);
-    data << uint32(0);
-    data << targetGuid;
+    WorldPackets::Misc::TextEmote data;
+    data.textEmote = textEmoteId;
+    data.guid = targetGuid;
 
     session->HandleTextEmoteOpcode(data);
 

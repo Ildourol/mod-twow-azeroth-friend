@@ -8,6 +8,7 @@
 #include <vector>
 
 class Player;
+class PlayerbotAI;
 
 enum class AutopilotErrandKind : uint8_t
 {

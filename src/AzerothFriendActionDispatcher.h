@@ -5,6 +5,7 @@
 #include "Objects/Player.h"
 #include <ctime>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -154,7 +155,7 @@ private:
     void PollActionQueue(uint32 diff);
     void TickActiveActions();
     void InterruptAllActiveActions(std::string const& reason);
-    static void OnActionClaimed(QueryResult* result, SqlQueryHolder* rawHolder, uint32 botGuid);
+    static void OnActionClaimed(std::unique_ptr<QueryResult> result, SqlQueryHolder* rawHolder, uint32 botGuid);
     void HandleActionClaimed(SqlQueryHolder* rawHolder, uint32 botGuid);
 
     uint32 _updateTimer = 0;

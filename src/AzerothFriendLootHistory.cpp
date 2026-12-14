@@ -144,21 +144,21 @@ namespace AzerothFriendLootHistory
         for (Entry const& entry : page)
         {
             ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry.itemId);
-            std::string const name = proto ? proto->Name1 : fmt::format("Item {}", entry.itemId);
+            std::string const name = proto ? proto->Name1 : AzerothFriendCompat::FormatMessage("Item {}", entry.itemId);
             std::string status;
             switch (entry.kind)
             {
-                case Kind::Acquired: status = fmt::format("Companion looted x{}", entry.countOrSlot); break;
+                case Kind::Acquired: status = AzerothFriendCompat::FormatMessage("Companion looted x{}", entry.countOrSlot); break;
                 case Kind::Offered: status = "Group roll offered"; break;
                 case Kind::AllPassed: status = "Group roll all passed"; break;
                 case Kind::Won:
-                    status = fmt::format("Group roll won ({}) by {}", entry.roll,
+                    status = AzerothFriendCompat::FormatMessage("Group roll won ({}) by {}", entry.roll,
                         entry.winner == companion ? "companion" : entry.winner == owner ? "you" : entry.winner.GetString());
                     break;
             }
             if (entry.kind != Kind::Acquired)
-                status += fmt::format(" (slot {})", entry.countOrSlot);
-            lines.push_back(fmt::format("#{} {}: {} [item {}, source {}]", entry.sequence, status,
+                status += AzerothFriendCompat::FormatMessage(" (slot {})", entry.countOrSlot);
+            lines.push_back(AzerothFriendCompat::FormatMessage("#{} {}: {} [item {}, source {}]", entry.sequence, status,
                 name, entry.itemId, entry.source.GetString()));
         }
         return lines;

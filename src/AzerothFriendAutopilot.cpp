@@ -386,7 +386,7 @@ bool Autopilot_MonitorPage(Player* bot, std::string const& page, std::vector<std
     {
         auto const events = AzerothFriendProgress::LoadEvents(bot->GetObjectGuid().GetRawValue(), 10);
         for (auto const& ev : events)
-            lines.push_back(fmt::format("[{}] {}: {}", ev.at, ev.type, ev.detail));
+            lines.push_back(AzerothFriendCompat::FormatMessage("[{}] {}: {}", ev.at, ev.type, ev.detail));
         auto const snaps = AzerothFriendProgress::LoadSnapshots(bot->GetObjectGuid().GetRawValue(), 0, 10);
         std::string const summary = AzerothFriendProgress::Summarize(snaps);
         if (!summary.empty())

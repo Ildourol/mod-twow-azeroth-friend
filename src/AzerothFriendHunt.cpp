@@ -12,6 +12,7 @@
 #endif
 #include "Chat/Chat.h"
 #include "Group/Group.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"

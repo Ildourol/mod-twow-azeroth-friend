@@ -6,6 +6,7 @@
 #include "AzerothFriendStrategy.h"
 #include "Database/DBCStores.h"
 #include "Database/DBCStructure.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
@@ -178,27 +179,27 @@ namespace
         return best;
     }
 
-    Transport* StandingOn(Player* bot, uint32_t entry)
+    GenericTransport* StandingOn(Player* bot, uint32_t entry)
     {
         if (!bot)
             return nullptr;
-        Transport* t = bot->GetTransport();
+        GenericTransport* t = bot->GetTransport();
         return (t && t->GetEntry() == entry) ? t : nullptr;
     }
 
-    Transport* FindTransportOnMap(uint32_t mapId, uint32_t entry)
+    GenericTransport* FindTransportOnMap(uint32_t mapId, uint32_t entry)
     {
-        HashMapHolder<Transport>::ReadGuard guard(HashMapHolder<Transport>::GetLock());
-        for (auto const& kv : HashMapHolder<Transport>::GetContainer())
+        HashMapHolder<ShipTransport>::ReadGuard guard(HashMapHolder<ShipTransport>::GetLock());
+        for (auto const& kv : HashMapHolder<ShipTransport>::GetContainer())
         {
-            Transport* t = kv.second;
+            GenericTransport* t = kv.second;
             if (t && t->GetMapId() == mapId && t->GetEntry() == entry)
                 return t;
         }
         return nullptr;
     }
 
-    bool DockedAt(AutopilotTrip& trip, Transport* t, AutopilotTravelPoint const& stop, uint32_t now)
+    bool DockedAt(AutopilotTrip& trip, GenericTransport* t, AutopilotTravelPoint const& stop, uint32_t now)
     {
         if (!t || t->GetMapId() != stop.map ||
             Dist2D(t->GetPositionX(), t->GetPositionY(), stop.x, stop.y) > kDocked)
@@ -219,7 +220,7 @@ namespace
         return still;
     }
 
-    bool Deck(Player* bot, Transport* t, float boardZ, AutopilotTravelPoint& out)
+    bool Deck(Player* bot, GenericTransport* t, float boardZ, AutopilotTravelPoint& out)
     {
         if (!bot || !t || !t->m_model)
             return false;
@@ -243,7 +244,7 @@ namespace
                 {
                     float dist = from - bottom;
                     G3D::Ray const ray(G3D::Vector3(x, y, from), G3D::Vector3(0.0f, 0.0f, -1.0f));
-                    if (!t->m_model->intersectRay(ray, dist, false))
+                    if (!t->m_model->intersectRay(ray, dist, false, false))
                         break;
                     float const z = from - dist;
                     float const headroom = above - z;
@@ -268,7 +269,7 @@ namespace
 
     std::string MapName(uint32_t map)
     {
-        if (MapEntry const* m = sMapStore.LookupEntry(map))
+        if (MapEntry const* m = sMapStorage.LookupEntry<MapEntry>(map))
         {
             if (m->name && m->name[0])
                 return m->name;
@@ -278,7 +279,7 @@ namespace
 
     std::string TaxiNodeName(uint32_t node)
     {
-        if (TaxiNodesEntry const* n = sTaxiNodesStore.LookupEntry(node))
+        if (TaxiNodesEntry const* n = sObjectMgr.GetTaxiNodeEntry(node))
         {
             if (!n->name[0].empty())
                 return n->name[0];
@@ -667,7 +668,7 @@ namespace
 
             case AutopilotLegType::Board:
             {
-                Transport* t = StandingOn(bot, leg.entry);
+                GenericTransport* t = StandingOn(bot, leg.entry);
                 if (t)
                 {
                     note = "boarded " + leg.label;
@@ -680,7 +681,7 @@ namespace
                     return Step::Failed;
                 }
 
-                Transport* docked = FindTransportOnMap(bot->GetMapId(), leg.entry);
+                GenericTransport* docked = FindTransportOnMap(bot->GetMapId(), leg.entry);
                 if (!DockedAt(trip, docked, leg.to, now))
                 {
                     AzerothFriendMovement::Hold(ai, 1500, false);
@@ -704,7 +705,7 @@ namespace
 
             case AutopilotLegType::Ride:
             {
-                Transport* t = StandingOn(bot, leg.entry);
+                GenericTransport* t = StandingOn(bot, leg.entry);
                 if (!t)
                 {
                     if (DistTo(bot, leg.land) <= 15.0f)
@@ -797,11 +798,14 @@ namespace AzerothFriendTravel
         g_docks.clear();
         g_crossings.clear();
 
-        for (uint32_t entry = 1; entry <= sGOStorage.GetMaxEntry(); ++entry)
+        std::vector<uint32_t> transportEntries;
+        for (auto const& [entry, info] : sObjectMgr.GetGameObjectInfoMap())
+            if (info->type == GAMEOBJECT_TYPE_MO_TRANSPORT)
+                transportEntries.push_back(entry);
+        std::sort(transportEntries.begin(), transportEntries.end());
+        for (uint32_t entry : transportEntries)
         {
-            GameObjectInfo const* goInfo = sGOStorage.LookupEntry<GameObjectInfo>(entry);
-            if (!goInfo || goInfo->type != GAMEOBJECT_TYPE_MO_TRANSPORT)
-                continue;
+            GameObjectInfo const* goInfo = sObjectMgr.GetGameObjectTemplate(entry);
             if (goInfo->displayId == 808)
                 continue;
 
@@ -848,21 +852,26 @@ namespace AzerothFriendTravel
             }
         }
 
-        for (uint32_t i = 0; i < sAreaTriggerStore.GetNumRows(); ++i)
+        std::vector<uint32_t> triggerIds;
+        for (auto const& [id, trigger] : sObjectMgr.GetAreaTriggersMap())
+            if (IsContinent(trigger.map_id))
+                triggerIds.push_back(id);
+        std::sort(triggerIds.begin(), triggerIds.end());
+        for (uint32_t i : triggerIds)
         {
-            AreaTriggerEntry const* atEntry = sAreaTriggerStore.LookupEntry(i);
-            if (!atEntry || !IsContinent(atEntry->mapid))
+            AreaTriggerEntry const* atEntry = sObjectMgr.GetAreaTrigger(i);
+            if (!atEntry)
                 continue;
 
             AreaTriggerTeleport const* at = sObjectMgr.GetAreaTriggerTeleport(i);
-            if (!at || !IsContinent(at->destination.mapId) || atEntry->mapid == at->destination.mapId)
+            if (!at || !IsContinent(at->destination.mapId) || atEntry->map_id == at->destination.mapId)
                 continue;
 
             Crossing c;
             c.kind     = CrossKind::Trigger;
             c.entry    = i;
             c.name     = "portal trigger";
-            c.enter    = { atEntry->mapid, atEntry->x, atEntry->y, atEntry->z };
+            c.enter    = { atEntry->map_id, atEntry->x, atEntry->y, atEntry->z };
             c.exit     = { at->destination.mapId, at->destination.x, at->destination.y, at->destination.z };
             c.alliance = true;
             c.horde    = true;

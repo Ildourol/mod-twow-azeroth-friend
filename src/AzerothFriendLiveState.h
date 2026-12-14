@@ -8,6 +8,7 @@
 #include <ctime>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -176,7 +177,7 @@ namespace AzerothFriend
         LiveStateService() = default;
         ~LiveStateService();
         void WorkerLoop(LiveStateConfigSnapshot cfg);
-        void OnBotControlLoaded(QueryResult* result);
+        void OnBotControlLoaded(std::unique_ptr<QueryResult> res);
         void ApplyRuntimeStateLocked(BotControlRecord& rec) const;
 
         struct StandingDirectiveState

@@ -1,6 +1,10 @@
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendBotAdapter.h"
+#include "Objects/TradeData.h"
+#include "Server/Packets/Group.h"
+#include "Server/Packets/Npc.h"
+#include "Server/Packets/Quest.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendHunt.h"
@@ -18,6 +22,7 @@
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
 #include "LootMgr.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -33,7 +38,6 @@
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "SharedDefines.h"
-#include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "World.h"
 
@@ -483,8 +487,12 @@ namespace AzerothFriendBotController
             std::lock_guard<std::mutex> lock(s_pendingNpcMutex);
             s_pendingNpcInteractions.erase(botGuid);
         }
-        Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid));
-        PlayerbotAI* ai = (bot && bot->IsInWorld()) ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+        PlayerbotAI* ai = nullptr;
+#if HAVE_TORTOISEBOTS
+        if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid)))
+            if (bot->IsInWorld())
+                ai = PlayerbotAIStorage::Instance().GetAI(bot);
+#endif
         StopActiveTravel(botGuid, ai);
     }
 
@@ -500,8 +508,12 @@ namespace AzerothFriendBotController
         std::lock_guard<std::mutex> lock(s_travelMutex);
         for (auto& kv : s_activeTravels)
         {
-            Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, kv.first));
-            PlayerbotAI* ai = (bot && bot->IsInWorld()) ? PlayerbotAIStorage::Instance().GetAI(bot) : nullptr;
+            PlayerbotAI* ai = nullptr;
+#if HAVE_TORTOISEBOTS
+            if (Player* bot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, kv.first)))
+                if (bot->IsInWorld())
+                    ai = PlayerbotAIStorage::Instance().GetAI(bot);
+#endif
             AzerothFriendTravel::Stop(ai, kv.second);
         }
         s_activeTravels.clear();
@@ -729,8 +741,8 @@ namespace AzerothFriendBotController
                 {
                     if (bot->GetSession())
                     {
-                        WorldPacket p1;
-                        p1 << targetNpc->GetObjectGuid();
+                        WorldPackets::Npc::GossipHello p1;
+                        p1.npcGuid = targetNpc->GetObjectGuid();
                         bot->GetSession()->HandleGossipHelloOpcode(p1);
                     }
                     bot->TalkedToCreature(targetNpc->GetEntry(), targetNpc->GetObjectGuid());
@@ -947,6 +959,7 @@ namespace AzerothFriendBotController
 
     bool CastSpell(Player* bot, uint32 spellId, uint32 targetGuid, Unit* resolvedTarget)
     {
+#if HAVE_TORTOISEBOTS
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !spellId || !bot->HasSpell(spellId))
             return false;
 
@@ -972,7 +985,7 @@ namespace AzerothFriendBotController
 
         if (!target)
         {
-            if (!IsPositiveSpell(spellId))
+            if (!Spells::IsPositiveSpell(spellId))
             {
                 target = bot->GetSelectedUnit();
                 if (!target)
@@ -1002,9 +1015,9 @@ namespace AzerothFriendBotController
 
         bot->SetFacingToObject(target);
 
-#if HAVE_TORTOISEBOTS
         if (ai->CanCastSpell(spellId, target, 0, true))
             return ai->CastSpell(spellId, target);
+
 #endif
         return false;
     }
@@ -1072,6 +1085,7 @@ namespace AzerothFriendBotController
 
     bool Interact(Player* bot, uint32 targetGuid)
     {
+#if HAVE_TORTOISEBOTS
         if (!bot || !bot->GetMap() || !targetGuid)
             return false;
 
@@ -1092,12 +1106,10 @@ namespace AzerothFriendBotController
             }
 
             bot->SetFacingToObject(c);
-#if HAVE_TORTOISEBOTS
             bool const ok = ExecuteNpcGossipWithFallback(bot, ai, c);
             if (ok)
                 AzerothFriendAiControl::AcquireNpcHold(bot);
             return ok;
-#endif
         }
 
         if (GameObject* go = AzerothFriendShared::FindGameObjectByCounter(bot, targetGuid))
@@ -1113,13 +1125,13 @@ namespace AzerothFriendBotController
             }
 
             bot->SetFacingToObject(go);
-#if HAVE_TORTOISEBOTS
             GameObjectInfo const* goInfo = go->GetGOInfo();
             ai::Event event("", goInfo ? goInfo->name : "");
             return ai->DoSpecificAction("use", event);
-#endif
         }
 
+
+#endif
         return false;
     }
 
@@ -1645,7 +1657,7 @@ namespace AzerothFriendBotController
                 return false;
             if (targetItemId != 0)
                 return proto->ItemId == targetItemId;
-            return !proto->Name1.empty() && ContainsCi(proto->Name1, cleanName);
+            return proto->Name1 && *proto->Name1 && ContainsCi(proto->Name1, cleanName);
         };
 
         for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
@@ -1662,7 +1674,7 @@ namespace AzerothFriendBotController
             for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
             {
                 Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                 {
                     for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                     {
@@ -1727,7 +1739,7 @@ namespace AzerothFriendBotController
                 {
                     if (ItemPrototype const* proto = tradedItem->GetProto())
                     {
-                        if (!proto->Name1.empty() && ContainsCi(proto->Name1, itemQuery))
+                        if (proto->Name1 && *proto->Name1 && ContainsCi(proto->Name1, itemQuery))
                         {
                             clearSlot = i;
                             break;
@@ -1825,7 +1837,7 @@ namespace AzerothFriendBotController
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+            if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
             {
                 for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                     processItem(bag->GetItemByPos(s));
@@ -2048,6 +2060,7 @@ namespace AzerothFriendBotController
 
     bool GotoPlayer(Player* bot, std::string const& playerName, std::string& outMessage)
     {
+#if HAVE_TORTOISEBOTS
         PlayerbotAI* ai = GetVerifiedAi(bot);
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !ai)
         {
@@ -2080,6 +2093,10 @@ namespace AzerothFriendBotController
         bool const ok = MoveTo(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f);
         outMessage = ok ? ("goto_player: moving to " + std::string(target->GetName()) + ".") : "goto_player: movement failed.";
         return ok;
+#else
+        outMessage = "goto_player: bot is unavailable or dead.";
+        return false;
+#endif
     }
 
     bool GotoZone(Player* bot, std::string const& zoneName, std::string& outMessage)
@@ -2285,7 +2302,7 @@ namespace AzerothFriendBotController
         {
             if (!bot || !c || !c->IsAlive() || !bot->IsValidAttackTarget(c) || bot->IsFriendlyTo(c))
                 return false;
-            uint32 const lootId = c->GetLootId();
+            uint32 const lootId = c->GetCreatureInfo()->loot_id;
             if (!lootId)
                 return false;
             for (uint32 itemId : neededItems)
@@ -3312,7 +3329,7 @@ namespace AzerothFriendBotController
             std::vector<uint32_t> eligibleObjects;
             for (uint32_t entry : AzerothFriendWorldIndex::ObjectsHolding(itemId))
             {
-                GameObjectInfo const* info = sObjectMgr.GetGameObjectInfo(entry);
+                GameObjectInfo const* info = sObjectMgr.GetGameObjectTemplate(entry);
                 uint32_t const lootId = info ? info->GetLootId() : 0;
                 if (lootId &&
                     AzerothFriendWorldIndex::HasEligibleGameObjectLootForItem(bot, lootId, itemId, nullptr))
@@ -3387,10 +3404,8 @@ namespace AzerothFriendBotController
                 return false;
             }
         }
-        WorldPacket p;
-        uint32 rolesMask = 0;
-        p << std::string(target->GetName());
-        p << rolesMask;
+        WorldPackets::Group::GroupInvite p;
+        p.memberName = target->GetName();
         bot->GetSession()->HandleGroupInviteOpcode(p);
         bool const ok = (target->GetGroupInvite() != nullptr);
         outMessage = ok ? ("group_invite: invited " + std::string(target->GetName()) + ".") : "group_invite: invite did not take effect.";
@@ -3415,10 +3430,7 @@ namespace AzerothFriendBotController
             outMessage = "group_accept: pending invite is not from issuing owner.";
             return false;
         }
-        WorldPacket p;
-        uint32 rolesMask = 0;
-        p << rolesMask;
-        bot->GetSession()->HandleGroupAcceptOpcode(p);
+        bot->GetSession()->HandleGroupAcceptOpcode(NullClientPacket(CMSG_GROUP_ACCEPT));
         bool const ok = (bot->GetGroup() != nullptr && bot->GetGroupInvite() == nullptr);
         outMessage = ok ? "group_accept: joined group." : "group_accept: failed to join group.";
         return ok;
@@ -3442,8 +3454,7 @@ namespace AzerothFriendBotController
             outMessage = "group_decline: pending invite is not from issuing owner.";
             return false;
         }
-        WorldPacket p;
-        bot->GetSession()->HandleGroupDeclineOpcode(p);
+        bot->GetSession()->HandleGroupDeclineOpcode(NullClientPacket(CMSG_GROUP_DECLINE));
         bool const ok = (bot->GetGroupInvite() == nullptr);
         outMessage = ok ? "group_decline: declined group invite." : "group_decline: failed to decline invite.";
         return ok;
@@ -3468,8 +3479,8 @@ namespace AzerothFriendBotController
                 outMessage = "group_share: quest is not in bot quest log.";
                 return false;
             }
-            WorldPacket p;
-            p << questId;
+            WorldPackets::Quest::PushQuestToParty p;
+            p.questId = questId;
             bot->GetSession()->HandlePushQuestToParty(p);
             outMessage = "group_share: pushed quest " + std::to_string(questId) + " to party.";
             return true;
@@ -3581,7 +3592,7 @@ namespace AzerothFriendBotController
                 return false;
             if (targetItemId != 0)
                 return proto->ItemId == targetItemId;
-            return !proto->Name1.empty() && ContainsCi(proto->Name1, cleanName);
+            return proto->Name1 && *proto->Name1 && ContainsCi(proto->Name1, cleanName);
         };
 
         for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END && !matchedItem; ++i)
@@ -3594,7 +3605,8 @@ namespace AzerothFriendBotController
         }
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END && !matchedItem; ++b)
         {
-            if (Bag* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b) ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b)->ToBag() : nullptr)
+            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+            if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
             {
                 for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                 {
@@ -3619,7 +3631,7 @@ namespace AzerothFriendBotController
         std::string const param = "13262 " + FormatItemHyperlink(matchedItem->GetProto(), 1);
         ai::Event event("cast", param, bot);
         bool const ok = ai->DoSpecificAction("cast", event);
-        outMessage = ok ? ("disenchant: casting on " + matchedItem->GetProto()->Name1 + ".") : "disenchant: cast failed.";
+        outMessage = ok ? (std::string("disenchant: casting on ") + matchedItem->GetProto()->Name1 + ".") : "disenchant: cast failed.";
         return ok;
 #else
         outMessage = "disenchant: TortoiseBots unavailable.";
@@ -3656,7 +3668,7 @@ namespace AzerothFriendBotController
             ItemPrototype const* proto = item->GetProto();
             if (targetItemId != 0)
                 return proto->ItemId == targetItemId;
-            return !proto->Name1.empty() && ContainsCi(proto->Name1, cleanName);
+            return proto->Name1 && *proto->Name1 && ContainsCi(proto->Name1, cleanName);
         }
 
         Item* FindBagItemForOwner(Player* bot, std::string const& itemQuery)
@@ -3677,7 +3689,7 @@ namespace AzerothFriendBotController
             for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
             {
                 Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                 {
                     for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                     {
@@ -3829,7 +3841,7 @@ namespace AzerothFriendBotController
             outMessage = "destroy_item: refused (quest items are protected).";
             return false;
         }
-        if (Bag* bag = item->ToBag())
+        if (Bag* bag = item->IsBag() ? static_cast<Bag*>(item) : nullptr)
         {
             if (!bag->IsEmpty())
             {
@@ -4115,7 +4127,19 @@ namespace AzerothFriendBotController
         std::ostringstream ss;
         ss << "{";
 
-        uint32 const avgIlvl = static_cast<uint32>(bot->GetAverageItemLevel());
+        uint32 equippedCount = 0;
+        uint32 totalIlvl = 0;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD)
+                continue;
+            if (Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                totalIlvl += item->GetProto()->ItemLevel;
+                ++equippedCount;
+            }
+        }
+        uint32 const avgIlvl = equippedCount ? totalIlvl / equippedCount : 0;
         ss << "\"avg_item_level\":" << avgIlvl
            << ",\"avg_ilvl\":" << avgIlvl;
 
@@ -4130,7 +4154,7 @@ namespace AzerothFriendBotController
             if (!item)
                 return;
             ItemPrototype const* tmpl = item->GetProto();
-            if (!tmpl || tmpl->Class != ITEM_CLASS_CONSUMABLE || tmpl->Name1.empty())
+            if (!tmpl || tmpl->Class != ITEM_CLASS_CONSUMABLE || (!tmpl->Name1 || !*tmpl->Name1))
                 return;
             std::string nl = tmpl->Name1;
             std::transform(nl.begin(), nl.end(), nl.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -4154,7 +4178,7 @@ namespace AzerothFriendBotController
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+            if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
             {
                 uint32 const bSlots = bag->GetBagSize();
                 totalSlots += bSlots;
@@ -4172,7 +4196,7 @@ namespace AzerothFriendBotController
 
         ss << ",\"active_quests\":[";
         uint32 questCount = 0;
-        for (auto const& pair : bot->getQuestStatusMap())
+        for (auto const& pair : bot->GetQuestStatusMap())
         {
             if (pair.second.m_status == QUEST_STATUS_INCOMPLETE)
             {
@@ -4218,7 +4242,7 @@ namespace AzerothFriendBotController
                 ss << "{\"id\":" << prof.first
                    << ",\"name\":\"" << prof.second << "\""
                    << ",\"value\":" << static_cast<uint32>(bot->GetSkillValue(prof.first))
-                   << ",\"max\":" << static_cast<uint32>(bot->GetPureMaxSkillValue(prof.first)) << "}";
+                   << ",\"max\":" << static_cast<uint32>(bot->GetSkillMaxPure(prof.first)) << "}";
                 firstProf = false;
             }
         }
@@ -4259,7 +4283,7 @@ namespace AzerothFriendBotController
         std::ostringstream ss;
         ss << "[";
         uint32 questCount = 0;
-        for (auto const& pair : bot->getQuestStatusMap())
+        for (auto const& pair : bot->GetQuestStatusMap())
         {
             if (questCount >= maxQuests)
                 break;
@@ -4335,7 +4359,7 @@ namespace AzerothFriendBotController
                 else
                 {
                     uint32 const entry = static_cast<uint32>(-q->ReqCreatureOrGOId[j]);
-                    GameObjectInfo const* info = sObjectMgr.GetGameObjectInfo(entry);
+                    GameObjectInfo const* info = sObjectMgr.GetGameObjectTemplate(entry);
                     char const* kind = (q->ReqSpell[j] != 0) ? "spell" : "object";
                     emitObjective(kind, entry, info ? info->name : "", qStatus.m_creatureOrGOcount[j], q->ReqCreatureOrGOCount[j]);
                 }
@@ -4416,7 +4440,7 @@ namespace AzerothFriendBotController
         {
             for (auto const& kv : sObjectMgr.GetGameObjectInfoMap())
             {
-                uint32 const lootId = kv.second.GetLootId();
+                uint32 const lootId = kv.second->GetLootId();
                 if (lootId != 0 && goLootIds.count(lootId))
                 {
                     goEntries.push_back(kv.first);
@@ -4457,7 +4481,7 @@ namespace AzerothFriendBotController
         if (!bot || !bot->IsInWorld())
             return sources;
 
-        for (auto const& pair : bot->getQuestStatusMap())
+        for (auto const& pair : bot->GetQuestStatusMap())
         {
             QuestStatusData const& qStatus = pair.second;
             if (qStatus.m_rewarded || qStatus.m_status != QUEST_STATUS_INCOMPLETE)
@@ -5122,11 +5146,11 @@ namespace AzerothFriendBotController
                         nearby.emplace_back(distance, radius);
                 }
                 std::sort(nearby.begin(), nearby.end());
-                outMessage = fmt::format("{} tracked hazard(s) nearby.", nearby.size());
+                outMessage = AzerothFriendCompat::FormatMessage("{} tracked hazard(s) nearby.", nearby.size());
                 for (size_t i = 0; i < std::min<size_t>(nearby.size(), 5); ++i)
                 {
                     auto const [distance, radius] = nearby[i];
-                    outMessage += fmt::format(" {:.1f} y away (radius {:.1f} y{}).",
+                    outMessage += AzerothFriendCompat::FormatMessage(" {:.1f} y away (radius {:.1f} y{}).",
                         distance, radius, distance <= radius ? ", inside" : "");
                 }
                 HostileAreaSurvey live{bot, {}, false};
@@ -5137,11 +5161,11 @@ namespace AzerothFriendBotController
                     {
                         return left.distance < right.distance;
                     });
-                    outMessage += fmt::format(" {}{} hostile ground spell(s).", live.areas.size(), live.truncated ? "+" : "");
+                    outMessage += AzerothFriendCompat::FormatMessage(" {}{} hostile ground spell(s).", live.areas.size(), live.truncated ? "+" : "");
                     for (size_t i = 0; i < std::min<size_t>(live.areas.size(), 3); ++i)
                     {
                         auto const& area = live.areas[i];
-                        outMessage += fmt::format(" Spell {}: {:.1f} y away (radius {:.1f} y).", area.spellId, area.distance, area.radius);
+                        outMessage += AzerothFriendCompat::FormatMessage(" Spell {}: {:.1f} y away (radius {:.1f} y).", area.spellId, area.distance, area.radius);
                     }
                 }
                 return true;
@@ -5352,7 +5376,7 @@ namespace AzerothFriendBotController
             if (!count)
                 return;
             breakdown += breakdown.empty() ? " (" : ", ";
-            breakdown += fmt::format("{} {}", count, label);
+            breakdown += AzerothFriendCompat::FormatMessage("{} {}", count, label);
         };
         appendReason(packCount, "pack");
         appendReason(walkCount, "walk");
@@ -5364,7 +5388,7 @@ namespace AzerothFriendBotController
         char const* modeNote = usedLocalFallback
             ? " Local estimate at engagement."
             : (usedFallbackPath ? " Route-aware estimate (straight-line fallback)." : " Route-aware estimate.");
-        outMessage = fmt::format("{}: approximately {} hostile(s), including {} joiner(s){}.{}{}{}",
+        outMessage = AzerothFriendCompat::FormatMessage("{}: approximately {} hostile(s), including {} joiner(s){}.{}{}{}",
             target->GetName(), estimate.bodies, estimate.joiners, breakdown,
             truncated ? " Scan capped." : "",
             estimate.losBudgetSpent ? " LOS capped." : "",

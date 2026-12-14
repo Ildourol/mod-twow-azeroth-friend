@@ -1,5 +1,6 @@
 #include "AzerothFriendProgress.h"
 #include "AzerothFriendCompat.h"
+#include "Maps/Map.h"
 #include "AzerothFriendConfig.h"
 #include "Database/DatabaseEnv.h"
 #include "Database/DatabaseImpl.h"
@@ -150,8 +151,8 @@ namespace
 
             if (!out.empty())
                 out += ',';
-            out += fmt::format("{}:{}/{}", skill, bot->GetSkillValue(skill),
-                               bot->GetPureMaxSkillValue(skill));
+            out += AzerothFriendCompat::FormatMessage("{}:{}/{}", skill, bot->GetSkillValue(skill),
+                               bot->GetSkillMaxPure(skill));
         }
         return out;
     }
@@ -160,7 +161,7 @@ namespace
     {
         char const* sign = copper < 0 ? "-" : "";
         uint64_t const c = static_cast<uint64_t>(copper < 0 ? -copper : copper);
-        return fmt::format("{}{}g {}s {}c", sign, c / 10000, (c / 100) % 100, c % 100);
+        return AzerothFriendCompat::FormatMessage("{}{}g {}s {}c", sign, c / 10000, (c / 100) % 100, c % 100);
     }
 
     std::vector<std::string> SplitStr(std::string const& input, char delim)
@@ -218,7 +219,7 @@ namespace AzerothFriendProgress
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+            if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                 freeSlots += bag->GetFreeSlots();
         }
         return static_cast<uint16_t>(std::min<uint32>(freeSlots, 0xFFFF));
@@ -242,7 +243,7 @@ namespace AzerothFriendProgress
         s.freeBagSlots   = FreeBagSlots(bot);
         uint32_t rewarded = 0;
         uint32_t active = 0;
-        for (auto const& pair : bot->getQuestStatusMap())
+        for (auto const& pair : bot->GetQuestStatusMap())
         {
             if (pair.second.m_rewarded)
                 ++rewarded;
@@ -347,7 +348,7 @@ namespace AzerothFriendProgress
             while (i < snapshots.size() && count < kRowsPerInsert)
             {
                 ProgressSnapshot const& s = snapshots[i];
-                std::string const row = fmt::format(
+                std::string const row = AzerothFriendCompat::FormatMessage(
                     "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}')",
                     s.botGuid, s.takenAt, uint32_t(s.level), s.xp, s.money, uint32_t(s.mapId),
                     s.zoneId, s.areaId, uint32_t(s.durabilityPct), uint32_t(s.freeBagSlots),
@@ -376,7 +377,7 @@ namespace AzerothFriendProgress
             while (i < events.size() && count < kRowsPerInsert)
             {
                 ProgressEvent const& e = events[i];
-                std::string const row = fmt::format("({}, {}, '{}', '{}')", e.botGuid, e.at,
+                std::string const row = AzerothFriendCompat::FormatMessage("({}, {}, '{}', '{}')", e.botGuid, e.at,
                                                     Escape(TruncateUtf8(e.type, 32)), Escape(TruncateUtf8(e.detail, 255)));
                 if (!values.empty() && values.size() + 1 + row.size() > kMaxBatchSqlBytes)
                     break;
@@ -407,7 +408,7 @@ namespace AzerothFriendProgress
 
             if (now > kDay)
             {
-                std::string const q = fmt::format(
+                std::string const q = AzerothFriendCompat::FormatMessage(
                     "DELETE s FROM azeroth_friend_autopilot_snapshots s "
                     "JOIN (SELECT MIN(id) AS keep_id, taken_at DIV 3600 AS bucket "
                     "FROM azeroth_friend_autopilot_snapshots WHERE bot_guid = {0} AND taken_at >= {1} AND taken_at < {2} GROUP BY bucket) k "
@@ -418,7 +419,7 @@ namespace AzerothFriendProgress
             }
             if (maxSnapshotsPerBot > 0)
             {
-                std::string const q = fmt::format(
+                std::string const q = AzerothFriendCompat::FormatMessage(
                     "DELETE FROM azeroth_friend_autopilot_snapshots WHERE bot_guid = {0} AND id < "
                     "(SELECT id FROM (SELECT id FROM azeroth_friend_autopilot_snapshots WHERE bot_guid = {0} ORDER BY id DESC LIMIT 1 OFFSET {1}) t)",
                     guid, maxSnapshotsPerBot - 1);
@@ -426,7 +427,7 @@ namespace AzerothFriendProgress
             }
             if (maxEventsPerBot > 0)
             {
-                std::string const q = fmt::format(
+                std::string const q = AzerothFriendCompat::FormatMessage(
                     "DELETE FROM azeroth_friend_autopilot_events WHERE bot_guid = {0} AND id < "
                     "(SELECT id FROM (SELECT id FROM azeroth_friend_autopilot_events WHERE bot_guid = {0} ORDER BY id DESC LIMIT 1 OFFSET {1}) t)",
                     guid, maxEventsPerBot - 1);
@@ -457,9 +458,8 @@ namespace AzerothFriendProgress
         uint32_t limit     = 0;
     };
 
-    void OnSnapshotsLoaded(QueryResult* rawResult, SnapshotQueryKey key)
+    void OnSnapshotsLoaded(std::unique_ptr<QueryResult> result, SnapshotQueryKey key)
     {
-        std::unique_ptr<QueryResult> result(rawResult);
         std::vector<ProgressSnapshot> loaded;
         if (result)
         {
@@ -505,7 +505,7 @@ namespace AzerothFriendProgress
 
         if (refresh && sAzerothFriendConfig->sqlCompatibilityMode)
         {
-            std::string const sql = fmt::format(
+            std::string const sql = AzerothFriendCompat::FormatMessage(
                 "SELECT {} FROM azeroth_friend_autopilot_snapshots WHERE bot_guid = {} AND taken_at >= {} ORDER BY taken_at ASC LIMIT {}",
                 SnapshotColumns(), botGuid, sinceUnix, limit);
             SnapshotQueryKey const key{ botGuid, sinceUnix, limit };
@@ -578,14 +578,14 @@ namespace AzerothFriendProgress
         if (span < 60)
             return "";
 
-        std::string const window = span >= 7200 ? fmt::format("{}h", span / 3600) : fmt::format("{}m", span / 60);
-        std::string out = fmt::format("Over the last {}: ", window);
-        out += a.level == b.level ? fmt::format("still level {}", uint32_t(b.level))
-                                  : fmt::format("level {} -> {}", uint32_t(a.level), uint32_t(b.level));
+        std::string const window = span >= 7200 ? AzerothFriendCompat::FormatMessage("{}h", span / 3600) : AzerothFriendCompat::FormatMessage("{}m", span / 60);
+        std::string out = AzerothFriendCompat::FormatMessage("Over the last {}: ", window);
+        out += a.level == b.level ? AzerothFriendCompat::FormatMessage("still level {}", uint32_t(b.level))
+                                  : AzerothFriendCompat::FormatMessage("level {} -> {}", uint32_t(a.level), uint32_t(b.level));
 
         int64_t const money = int64_t(b.money) - int64_t(a.money);
         out += money >= 0 ? ", +" + FormatMoney(money) : ", " + FormatMoney(money);
-        out += fmt::format(", {} quests done, {} kills, {} deaths.",
+        out += AzerothFriendCompat::FormatMessage(", {} quests done, {} kills, {} deaths.",
                            b.questsTotal - a.questsTotal, b.killsTotal - a.killsTotal,
                            b.deathsTotal - a.deathsTotal);
 
@@ -648,7 +648,7 @@ namespace AzerothFriendProgress
                 if (line->name[0] && *line->name[0])
                     name = line->name[0];
             }
-            skills += fmt::format("{}{} {} -> {}", skills.empty() ? " " : ", ", name, was, kv.second);
+            skills += AzerothFriendCompat::FormatMessage("{}{} {} -> {}", skills.empty() ? " " : ", ", name, was, kv.second);
         }
         if (!skills.empty())
             out += skills + ".";

@@ -4,10 +4,16 @@
 #include "AzerothFriendShared.h"
 #include "Database/DatabaseEnv.h"
 #include "Database/DatabaseImpl.h"
-#include <ace/INET_Addr.h>
-#include <ace/SOCK_Acceptor.h>
-#include <ace/SOCK_Stream.h>
-#include <ace/Time_Value.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -93,19 +99,139 @@ namespace
         return frame;
     }
 
-    bool SendFrame(ACE_SOCK_Stream& peer, std::string const& body, uint32 capBytes)
+    using Clock = std::chrono::steady_clock;
+
+#ifdef _WIN32
+    using SocketHandle = SOCKET;
+    constexpr SocketHandle InvalidSocket = INVALID_SOCKET;
+
+    struct SocketRuntime
+    {
+        WSADATA data{};
+        bool const ready = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        ~SocketRuntime() { if (ready) WSACleanup(); }
+    };
+#else
+    using SocketHandle = int;
+    constexpr SocketHandle InvalidSocket = -1;
+#endif
+
+    class Socket
+    {
+    public:
+        explicit Socket(SocketHandle handle) : _handle(handle) {}
+        ~Socket() { Close(); }
+        Socket(Socket const&) = delete;
+        Socket& operator=(Socket const&) = delete;
+
+        SocketHandle Get() const { return _handle; }
+        bool IsOpen() const { return _handle != InvalidSocket; }
+
+        void Close()
+        {
+            if (!IsOpen())
+                return;
+#ifdef _WIN32
+            closesocket(_handle);
+#else
+            close(_handle);
+#endif
+            _handle = InvalidSocket;
+        }
+
+        bool SetNonBlocking() const
+        {
+#ifdef _WIN32
+            u_long enabled = 1;
+            return ioctlsocket(_handle, FIONBIO, &enabled) == 0;
+#else
+            int const flags = fcntl(_handle, F_GETFL);
+            return flags >= 0 && fcntl(_handle, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+        }
+
+        int Wait(bool writing, std::chrono::milliseconds timeout) const
+        {
+#ifdef _WIN32
+            WSAPOLLFD fd{_handle, static_cast<short>(writing ? POLLWRNORM : POLLRDNORM), 0};
+            int const ready = WSAPoll(&fd, 1, static_cast<int>(timeout.count()));
+            return ready < 0 && WSAGetLastError() == WSAEINTR ? 0 : ready;
+#else
+            pollfd fd{_handle, static_cast<short>(writing ? POLLOUT : POLLIN), 0};
+            int const ready = poll(&fd, 1, static_cast<int>(timeout.count()));
+            return ready < 0 && errno == EINTR ? 0 : ready;
+#endif
+        }
+
+        static bool CanRetry()
+        {
+#ifdef _WIN32
+            int const error = WSAGetLastError();
+            return error == WSAEWOULDBLOCK || error == WSAEINTR;
+#else
+            return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+        }
+
+    private:
+        SocketHandle _handle;
+    };
+
+    bool BindLoopback(Socket const& listener, LiveStateConfigSnapshot const& cfg)
+    {
+        if (!listener.IsOpen() || !listener.SetNonBlocking())
+            return false;
+#ifndef _WIN32
+        int reuse = 1;
+        if (setsockopt(listener.Get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0)
+            return false;
+#endif
+        if (cfg.host == "::1")
+        {
+            sockaddr_in6 addr{};
+            addr.sin6_family = AF_INET6;
+            addr.sin6_port = htons(cfg.port);
+            addr.sin6_addr = in6addr_loopback;
+            return bind(listener.Get(), reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) == 0 &&
+                   listen(listener.Get(), SOMAXCONN) == 0;
+        }
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(cfg.port);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        return bind(listener.Get(), reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) == 0 &&
+               listen(listener.Get(), SOMAXCONN) == 0;
+    }
+
+    bool SendFrame(Socket const& peer, std::string const& body, uint32 capBytes)
     {
         if (body.empty() || body.size() > capBytes)
             return false;
         std::string const frame = EncodeFrame(body);
-        ACE_Time_Value timeout(0, 250000);
-        ssize_t const sent = peer.send_n(frame.data(), frame.size(), &timeout);
-        return sent == static_cast<ssize_t>(frame.size());
+        auto const deadline = Clock::now() + std::chrono::milliseconds(250);
+        size_t offset = 0;
+        while (offset < frame.size())
+        {
+            auto const remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (remaining.count() <= 0 || peer.Wait(true, remaining) <= 0)
+                return false;
+#ifdef MSG_NOSIGNAL
+            constexpr int flags = MSG_NOSIGNAL;
+#else
+            constexpr int flags = 0;
+#endif
+            auto const sent = send(peer.Get(), frame.data() + offset, static_cast<int>(frame.size() - offset), flags);
+            if (sent > 0)
+                offset += sent;
+            else if (sent == 0 || !Socket::CanRetry())
+                return false;
+        }
+        return true;
     }
 
     // Reads available bytes into rxBuf and pops one complete frame if ready.
     // Handles partial TCP reads and socket timeouts without dropping valid streams.
-    bool TryPopFrame(ACE_SOCK_Stream& peer, std::vector<unsigned char>& rxBuf, std::string& outBody,
+    bool TryPopFrame(Socket const& peer, std::vector<unsigned char>& rxBuf, std::string& outBody,
                      uint32 capBytes, bool& protocolError)
     {
         protocolError = false;
@@ -113,18 +239,21 @@ namespace
         {
             if (rxBuf.size() >= size)
                 return true;
+            int const ready = peer.Wait(false, std::chrono::milliseconds(50));
+            if (ready <= 0)
+            {
+                protocolError = ready < 0;
+                return false;
+            }
             unsigned char chunk[4096];
-            ACE_Time_Value timeout(0, 50000);
-            ssize_t const received = peer.recv(chunk, std::min(sizeof(chunk), size - rxBuf.size()), &timeout);
+            auto const received = recv(peer.Get(), reinterpret_cast<char*>(chunk),
+                                       static_cast<int>(std::min(sizeof(chunk), size - rxBuf.size())), 0);
             if (received > 0)
                 rxBuf.insert(rxBuf.end(), chunk, chunk + received);
             else if (received == 0)
                 protocolError = true;
             else
-            {
-                int const error = ACE_OS::last_error();
-                protocolError = error != ETIME && error != EWOULDBLOCK && error != EAGAIN && error != EINTR;
-            }
+                protocolError = !Socket::CanRetry();
             return rxBuf.size() >= size;
         };
 
@@ -231,9 +360,16 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
 {
     try
     {
-    ACE_INET_Addr listenAddr;
-    ACE_SOCK_Acceptor acceptor;
-    if (listenAddr.set(cfg.port, cfg.host.c_str()) == -1 || acceptor.open(listenAddr, 1) == -1)
+#ifdef _WIN32
+    SocketRuntime runtime;
+    if (!runtime.ready)
+    {
+        AF_LOG_ERROR("[AzerothFriend] LiveState could not initialize Winsock.");
+        return;
+    }
+#endif
+    Socket acceptor(socket(cfg.host == "::1" ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP));
+    if (!BindLoopback(acceptor, cfg))
     {
         AF_LOG_ERROR("[AzerothFriend] LiveState loopback listener failed to bind {}:{}", cfg.host, cfg.port);
         return;
@@ -241,10 +377,19 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
 
     while (!_stopWorker.load(std::memory_order_acquire))
     {
-        ACE_SOCK_Stream peer;
-        ACE_Time_Value acceptTimeout(0, 200000); // 200ms bounded shutdown poll
-        if (acceptor.accept(peer, nullptr, &acceptTimeout) == -1)
+        int const ready = acceptor.Wait(false, std::chrono::milliseconds(200));
+        if (ready < 0)
+            break;
+        if (ready == 0)
             continue;
+        Socket peer(accept(acceptor.Get(), nullptr, nullptr));
+        if (!peer.IsOpen() || !peer.SetNonBlocking())
+            continue;
+#ifdef SO_NOSIGPIPE
+        int noSignal = 1;
+        if (setsockopt(peer.Get(), SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal)) != 0)
+            continue;
+#endif
 
         std::string const sessionId = MakeSessionId();
         {
@@ -294,7 +439,6 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
 
         if (!authed)
         {
-            peer.close();
             std::lock_guard<std::mutex> lock(_mutex);
             _status.bridgeConnected = false;
             _status.bridgeAuthorized = false;
@@ -313,7 +457,6 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
                   << ",\"seq\":" << (globalSeq++) << "}";
             if (!SendFrame(peer, hello.str(), cfg.frameCapBytes))
             {
-                peer.close();
                 std::lock_guard<std::mutex> lock(_mutex);
                 _status.bridgeConnected = false;
                 _status.bridgeAuthorized = false;
@@ -331,13 +474,13 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
                 std::string const type = ExtractJsonField(rx, "type");
                 if (type == "refresh")
                 {
-                    std::lock_guard<std::mutex> lock(_mutex);
+                std::lock_guard<std::mutex> lock(_mutex);
                     ++_status.refreshesRequested;
                     _status.lastClientActivity = std::time(nullptr);
                 }
                 else if (type == "diag")
                 {
-                    std::lock_guard<std::mutex> lock(_mutex);
+                std::lock_guard<std::mutex> lock(_mutex);
                     _diagnostics.lastDiagnostic = ExtractJsonField(rx, "diagnostic");
                     _diagnostics.receivedAt = std::time(nullptr);
                     _status.lastDiagnostics = _diagnostics.receivedAt;
@@ -401,13 +544,11 @@ void LiveStateService::WorkerLoop(LiveStateConfigSnapshot cfg)
             std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32>(cfg.publishIntervalMs, 250)));
         }
 
-        peer.close();
         std::lock_guard<std::mutex> lock(_mutex);
         _status.bridgeConnected = false;
         _status.bridgeAuthorized = false;
     }
 
-    acceptor.close();
     }
     catch (std::exception const& ex)
     {
@@ -495,10 +636,9 @@ bool LiveStateService::HasInitialControlLoaded() const
     return _initialControlLoaded;
 }
 
-void LiveStateService::OnBotControlLoaded(QueryResult* result)
+void LiveStateService::OnBotControlLoaded(std::unique_ptr<QueryResult> res)
 {
     _controlRefreshPending = false;
-    std::unique_ptr<QueryResult> res(result);
     if (!sAzerothFriendConfig->enable)
     {
         std::lock_guard<std::mutex> lock(_mutex);

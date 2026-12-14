@@ -5,6 +5,7 @@
 #include "Database/DBCStores.h"
 #include "Database/DatabaseEnv.h"
 #include "LootMgr.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridMap.h"
 #include "Maps/GridNotifiers.h"
@@ -80,6 +81,7 @@ namespace
     using LootRulesByLootId = std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::vector<LootDropRule>>>;
     LootRulesByLootId g_creatureLootRules;
     LootRulesByLootId g_objectLootRules;
+    std::unordered_set<uint32_t> g_questLootItems;
 
     struct RawLootRow
     {
@@ -137,6 +139,28 @@ namespace
         return table;
     }
 
+    void BuildQuestLootItemIndex()
+    {
+        g_questLootItems.clear();
+        LootStore const* stores[] = {
+            &LootTemplates_Creature, &LootTemplates_Disenchant, &LootTemplates_Fishing,
+            &LootTemplates_Gameobject, &LootTemplates_Item, &LootTemplates_Mail,
+            &LootTemplates_Pickpocketing, &LootTemplates_Reference, &LootTemplates_Skinning
+        };
+        for (auto const* store : stores)
+        {
+            auto result = std::unique_ptr<QueryResult>(WorldDatabase.PQuery(
+                "SELECT DISTINCT item FROM %s WHERE ChanceOrQuestChance < 0 AND mincountOrRef > 0",
+                store->GetName()));
+            if (!result)
+                continue;
+            do
+            {
+                g_questLootItems.insert(result->Fetch()[0].GetUInt32());
+            } while (result->NextRow());
+        }
+    }
+
     void BuildLootRulesForTable(char const* tableName, RawLootTable const& refs, LootRulesByLootId& outRules)
     {
         RawLootTable const raw = QueryRawLootTable(tableName);
@@ -174,7 +198,7 @@ namespace
                 continue;
 
             if (rule.conditionId != 0 &&
-                !sObjectMgr.IsConditionSatisfied(rule.conditionId, bot, bot->GetMap(), lootTarget, CONDITION_FROM_LOOT))
+                !IsConditionSatisfied(rule.conditionId, bot, bot->GetMap(), lootTarget, CONDITION_FROM_LOOT))
                 continue;
 
             return true;
@@ -231,7 +255,7 @@ namespace
         if (!bot)
             return nullptr;
         if (ChrRacesEntry const* race = sChrRacesStore.LookupEntry(bot->GetRace()))
-            if (FactionTemplateEntry const* f = sFactionTemplateStore.LookupEntry(race->FactionID))
+            if (FactionTemplateEntry const* f = sObjectMgr.GetFactionTemplateEntry(race->FactionID))
                 return f;
         return bot->GetFactionTemplateEntry();
     }
@@ -239,7 +263,7 @@ namespace
     bool Usable(Player* bot, const Spawn& s)
     {
         FactionTemplateEntry const* mine = OwnFaction(bot);
-        FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(s.faction);
+        FactionTemplateEntry const* theirs = sObjectMgr.GetFactionTemplateEntry(s.faction);
         return mine && theirs && !mine->IsHostileTo(*theirs) && !theirs->IsHostileTo(*mine);
     }
 
@@ -271,7 +295,7 @@ namespace
 
     std::string ObjectNameOf(uint32_t entry)
     {
-        if (GameObjectInfo const* t = sObjectMgr.GetGameObjectInfo(entry))
+        if (GameObjectInfo const* t = sObjectMgr.GetGameObjectTemplate(entry))
             return t->name;
         return std::to_string(entry);
     }
@@ -393,6 +417,7 @@ namespace AzerothFriendWorldIndex
         g_itemFromObjects.clear();
         g_creatureLootRules.clear();
         g_objectLootRules.clear();
+        BuildQuestLootItemIndex();
         g_focusById.clear();
         g_focusName.clear();
         g_mailboxes.clear();
@@ -430,7 +455,7 @@ namespace AzerothFriendWorldIndex
         for (auto const& kv : sObjectMgr.GetGameObjectInfoMap())
         {
             uint32_t const goEntry = kv.first;
-            uint32_t const lootId = kv.second.GetLootId();
+            uint32_t const lootId = kv.second->GetLootId();
             if (!lootId)
                 continue;
             auto it = g_objectLootRules.find(lootId);
@@ -482,7 +507,7 @@ namespace AzerothFriendWorldIndex
                 if (questObjects.count(entry) || questLootObjects.count(entry))
                     g_goByEntry[entry].push_back(SpawnAt{ mapId, x, y, z });
 
-                GameObjectInfo const* t = sObjectMgr.GetGameObjectInfo(entry);
+                GameObjectInfo const* t = sObjectMgr.GetGameObjectTemplate(entry);
                 if (!t)
                     continue;
                 if (t->type == GAMEOBJECT_TYPE_MAILBOX)
@@ -515,7 +540,7 @@ namespace AzerothFriendWorldIndex
                     g_byName[Lower(t->name)].push_back(entry);
 
                 if (!t->npc_flags && t->rank == CREATURE_ELITE_NORMAL && t->type != CREATURE_TYPE_CRITTER &&
-                    !(t->unit_flags & (UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PLAYER)))
+                    !(t->static_flags1 & (CREATURE_STATIC_FLAG_UNINTERACTIBLE | CREATURE_STATIC_FLAG_IMMUNE_TO_PC)))
                 {
                     auto const cell = SpatialCoords(x, y);
                     g_mobs[mapId][SpatialCellKey(cell.first, cell.second)].push_back(
@@ -526,7 +551,7 @@ namespace AzerothFriendWorldIndex
                 if (!flags)
                     continue;
                 if ((!t->name.empty() && t->name[0] == '[') || (t->flags_extra & CREATURE_FLAG_EXTRA_INVISIBLE) ||
-                    (t->unit_flags & UNIT_FLAG_NOT_SELECTABLE))
+                    (t->static_flags1 & CREATURE_STATIC_FLAG_UNINTERACTIBLE))
                     continue;
 
                 Spawn s;
@@ -829,8 +854,8 @@ namespace AzerothFriendWorldIndex
 
             std::string name = area->Name;
             if (map != bot->GetMapId())
-                if (MapEntry const* m = sMapStore.LookupEntry(map))
-                    name += SafeFormat(" [{}]", m->name[0]);
+                if (MapEntry const* m = sMapStorage.LookupEntry<MapEntry>(map))
+                    name += SafeFormat(" [{}]", m->name);
             zones.emplace_back(area->AreaLevel, std::move(name));
         }
 
@@ -903,6 +928,11 @@ namespace AzerothFriendWorldIndex
     {
         auto it = g_itemFromObjects.find(item);
         return it == g_itemFromObjects.end() ? kNone : it->second;
+    }
+
+    bool IsQuestLootItem(uint32_t itemId)
+    {
+        return g_questLootItems.count(itemId) != 0;
     }
 
     bool HasEligibleCreatureLootForItem(Player* bot, uint32_t lootId, uint32_t itemId,
@@ -989,7 +1019,7 @@ namespace AzerothFriendWorldIndex
                         {
                             if (m.maxLevel < level - band.first || m.minLevel > level + band.second)
                                 continue;
-                            FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(m.faction);
+                            FactionTemplateEntry const* theirs = sObjectMgr.GetFactionTemplateEntry(m.faction);
                             if (!theirs || !theirs->IsHostileTo(*mine))
                                 continue;
                             const float d = bot->GetDistance(m.x, m.y, m.z);
@@ -1209,7 +1239,7 @@ namespace AzerothFriendWorldIndex
             if (!c || !c->IsAlive() || !c->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER))
                 continue;
             CreatureInfo const* t = c->GetCreatureInfo();
-            FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
+            FactionTemplateEntry const* theirs = t ? sObjectMgr.GetFactionTemplateEntry(t->faction) : nullptr;
             if (!theirs || mine->IsHostileTo(*theirs) || theirs->IsHostileTo(*mine))
                 continue;
             uint32_t const entry = c->GetEntry();

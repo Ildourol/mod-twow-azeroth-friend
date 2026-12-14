@@ -3,14 +3,14 @@
 
 #include "AzerothFriendActionRegistry.h"
 #include "Common.h"
-#include "fmt/format.h"
+#include "AzerothFriendCompat.h"
 #include <string>
 
 namespace AzerothFriendPlanClaimSqlDetail
 {
     inline std::string BuildOwnerJsonBindingPredicate(char const* actionAlias, char const* controlAlias)
     {
-        return fmt::format(
+        return AzerothFriendCompat::FormatMessage(
             "JSON_VALID({0}.params_json) "
             "AND JSON_TYPE(JSON_EXTRACT({0}.params_json, '$._plan_owner_guid')) IN ('INTEGER', 'UNSIGNED INTEGER') "
             "AND CAST(JSON_UNQUOTE(JSON_EXTRACT({0}.params_json, '$._plan_owner_guid')) AS UNSIGNED) = {1}.master_guid",
@@ -22,13 +22,13 @@ namespace AzerothFriendPlanClaimSqlDetail
     {
         std::string const ownerJsonPred = BuildOwnerJsonBindingPredicate(actionAlias, controlAlias);
         std::string const autoActions = includeActionAllowlist
-            ? fmt::format(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("autonomous"))
+            ? AzerothFriendCompat::FormatMessage(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("autonomous"))
             : "";
         std::string const ownerActions = includeActionAllowlist
-            ? fmt::format(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("owner_command"))
+            ? AzerothFriendCompat::FormatMessage(" AND {0}.action_type IN ({1})", actionAlias, AzerothFriendActionRegistry::QueuedSqlInList("owner_command"))
             : "";
 
-        std::string const ownerBranch = fmt::format(
+        std::string const ownerBranch = AzerothFriendCompat::FormatMessage(
             "({0}.authority = 'owner_command' "
             "AND {0}.origin_source_guid IS NOT NULL AND {0}.origin_source_guid > 0 "
             "AND {0}.origin_source_guid = {1}.master_guid{2})",
@@ -37,7 +37,7 @@ namespace AzerothFriendPlanClaimSqlDetail
         if (!autonomyEnable)
             return ownerBranch;
 
-        return fmt::format(
+        return AzerothFriendCompat::FormatMessage(
             "(({0}.authority = 'autonomous' AND {1}.autonomy_enabled = 1{2} AND {3}) OR {4})",
             actionAlias, controlAlias, autoActions, ownerJsonPred, ownerBranch);
     }
@@ -49,7 +49,7 @@ inline std::string BuildAzerothFriendPlanCleanupSql(uint32 botGuid, bool autonom
     std::string const memberEligibility = AzerothFriendPlanClaimSqlDetail::BuildAuthorityEligibilityPredicate(
         "member", "control", autonomyEnable, true);
     std::string const maxStepsClause = (maxPlanSteps > 0)
-        ? fmt::format(" OR member.total_steps > {}", maxPlanSteps)
+        ? AzerothFriendCompat::FormatMessage(" OR member.total_steps > {}", maxPlanSteps)
         : "";
     std::string const bridgeClause = requireBridgeEnabled
         ? "    OR control.bridge_enabled = 0 "
@@ -59,7 +59,7 @@ inline std::string BuildAzerothFriendPlanCleanupSql(uint32 botGuid, bool autonom
     // Interrupts any pending step whose control/enrollment/revision is invalid, whose plan
     // has a failed/interrupted/missing predecessor or mismatched metadata, or whose tail
     // contains an expired, out-of-bounds, unauthorized, or owner-mismatched step.
-    return fmt::format(
+    return AzerothFriendCompat::FormatMessage(
         "UPDATE azeroth_friend_actions pending "
         "LEFT JOIN azeroth_friend_actions member "
         "  ON pending.plan_id IS NOT NULL "
@@ -123,7 +123,7 @@ inline std::string BuildAzerothFriendPlanClaimSql(std::string const& escapedToke
     std::string const outerEligibility = AzerothFriendPlanClaimSqlDetail::BuildAuthorityEligibilityPredicate(
         "a", "control", autonomyEnable, false);
     std::string const maxStepsClause = (maxPlanSteps > 0)
-        ? fmt::format("AND p.total_steps <= {} ", maxPlanSteps)
+        ? AzerothFriendCompat::FormatMessage("AND p.total_steps <= {} ", maxPlanSteps)
         : "";
     std::string const innerBridgeClause = requireBridgeEnabled
         ? "    AND b.bridge_enabled = 1 "
@@ -135,7 +135,7 @@ inline std::string BuildAzerothFriendPlanClaimSql(std::string const& escapedToke
     // The ORDER BY + LIMIT 1 materializes the derived table `candidate` in MySQL 8
     // (preventing Error 1093). The outer UPDATE claims only while the row is still
     // pending and its persistent control/enrollment/revision/owner record still agrees.
-    return fmt::format(
+    return AzerothFriendCompat::FormatMessage(
         "UPDATE azeroth_friend_actions a "
         "JOIN ("
         "  SELECT p.id "

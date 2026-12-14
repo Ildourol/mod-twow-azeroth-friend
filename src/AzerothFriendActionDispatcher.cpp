@@ -4,6 +4,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
+#include "Group/Group.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendHunt.h"
@@ -35,7 +36,7 @@
 
 #if HAVE_TORTOISEBOTS
 #include "Group/Group.h"
-#include "json.hpp"
+#include "nlohmann/json.hpp"
 #include "ai/playerbot/ChatHelper.h"
 #include "ai/playerbot/PlayerbotAIConfig.h"
 #include "ai/playerbot/PlayerbotDbStore.h"
@@ -369,7 +370,7 @@ namespace
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0,
                                               static_cast<uint8>(INVENTORY_SLOT_BAG_START + bag - 1));
-            Bag* pBag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* pBag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!pBag)
                 return nullptr;
             if (slot >= 1 && slot <= pBag->GetBagSize())
@@ -381,7 +382,7 @@ namespace
         if (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, static_cast<uint8>(bag));
-            Bag* pBag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* pBag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!pBag || slot >= pBag->GetBagSize())
                 return nullptr;
             return pBag->GetItemByPos(static_cast<uint8>(slot));
@@ -449,7 +450,7 @@ namespace
             for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
             {
                 Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                 {
                     for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                         consider(bag->GetItemByPos(static_cast<uint8>(s)), false);
@@ -755,7 +756,7 @@ namespace
 
         bool const isCompleted = (std::string(status) == "completed");
         std::string const code = outcomeCode.empty() ? (isCompleted ? "ok" : status) : outcomeCode;
-        std::string escapedResult = fmt::format(
+        std::string escapedResult = AzerothFriendCompat::FormatMessage(
             "{{\"ok\":{},\"verified\":{},\"action\":\"{}\",\"outcome_code\":\"{}\",\"message\":\"{}\"}}",
             isCompleted ? "true" : "false", (isCompleted && code == "ok") ? "true" : "false",
             EscapeJson(actionType), EscapeJson(code), EscapeJson(detail));
@@ -764,7 +765,7 @@ namespace
         std::string sql;
         if (isCompleted)
         {
-            sql = fmt::format(
+            sql = AzerothFriendCompat::FormatMessage(
                 "UPDATE azeroth_friend_actions "
                 "SET status = 'completed', result_json = '{}', completed_at = NOW() "
                 "WHERE id = {} AND status = 'in_progress' AND claim_token = '{}'",
@@ -774,7 +775,7 @@ namespace
         {
             std::string escapedReason = detail.substr(0, kMaxEventDetailChars);
             CharacterDatabase.escape_string(escapedReason);
-            sql = fmt::format(
+            sql = AzerothFriendCompat::FormatMessage(
                 "UPDATE azeroth_friend_actions current_step "
                 "LEFT JOIN azeroth_friend_actions tail ON tail.bot_guid = current_step.bot_guid "
                 "AND tail.plan_id = current_step.plan_id AND tail.control_revision = current_step.control_revision "
@@ -834,7 +835,7 @@ void AzerothFriendActionDispatcher::Initialize()
     {
         // Never replay leftover in_progress rows from a prior crash/restart.
         // Limited to eligible tokened rows; assumes a single worldserver process owns this character DB.
-        std::string const cleanupSql = fmt::format(
+        std::string const cleanupSql = AzerothFriendCompat::FormatMessage(
             "UPDATE azeroth_friend_actions current_step "
             "LEFT JOIN azeroth_friend_actions tail ON tail.bot_guid = current_step.bot_guid "
             "AND tail.plan_id = current_step.plan_id AND tail.control_revision = current_step.control_revision "
@@ -1029,7 +1030,7 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                                  active.controlRevision, "plan_interrupted",
                                  "interrupted_expired", detail);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
-                                                  fmt::format("{}: {}", active.actionType, detail));
+                                                  AzerothFriendCompat::FormatMessage("{}: {}", active.actionType, detail));
             it = _activeActions.erase(it);
             continue;
         }
@@ -1089,7 +1090,7 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                                  active.totalSteps, active.actionType, active.authority,
                                  active.controlRevision, "plan_step_failed", failCode, msg);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
-                                                  fmt::format("{}: {} ({})", active.actionType, msg, failCode));
+                                                  AzerothFriendCompat::FormatMessage("{}: {} ({})", active.actionType, msg, failCode));
             it = _activeActions.erase(it);
             continue;
         }
@@ -1141,7 +1142,7 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                                  active.totalSteps, active.actionType, active.authority,
                                  active.controlRevision, "plan_step_failed", "timeout", msg);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
-                                                  fmt::format("{}: {}", active.actionType, msg));
+                                                  AzerothFriendCompat::FormatMessage("{}: {}", active.actionType, msg));
             it = _activeActions.erase(it);
             continue;
         }
@@ -1196,7 +1197,7 @@ void AzerothFriendActionDispatcher::PollActionQueue(uint32 diff)
         if (AzerothFriendBotController::IsBotClaimed(bot))
             continue;
 
-        std::string const claimToken = fmt::format("{:016x}-{}-{}", _bootNonce, rec.botGuid, ++_claimSeq);
+        std::string const claimToken = AzerothFriendCompat::FormatMessage("{:016x}-{}-{}", _bootNonce, rec.botGuid, ++_claimSeq);
         std::string escapedToken = claimToken;
         CharacterDatabase.escape_string(escapedToken);
 
@@ -1208,7 +1209,7 @@ void AzerothFriendActionDispatcher::PollActionQueue(uint32 diff)
             escapedToken, rec.botGuid, sAzerothFriendConfig->autonomyEnable,
             sAzerothFriendConfig->multiActionPlanMaxSteps, requireBridge);
 
-        std::string const selectSql = fmt::format(
+        std::string const selectSql = AzerothFriendCompat::FormatMessage(
             "SELECT id, plan_id, step_index, total_steps, action_type, params_json, "
             "       control_revision, authority, origin_event_id, origin_source_guid, "
             "       COALESCE(UNIX_TIMESTAMP(expires_at), 0), claim_token "
@@ -1242,7 +1243,7 @@ void AzerothFriendActionDispatcher::PollActionQueue(uint32 diff)
     }
 }
 
-void AzerothFriendActionDispatcher::OnActionClaimed(QueryResult* /*result*/, SqlQueryHolder* rawHolder, uint32 botGuid)
+void AzerothFriendActionDispatcher::OnActionClaimed(std::unique_ptr<QueryResult> /*result*/, SqlQueryHolder* rawHolder, uint32 botGuid)
 {
     sAFDispatcher->HandleActionClaimed(rawHolder, botGuid);
 }
@@ -1256,9 +1257,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         return;
     }
 
-    std::unique_ptr<QueryResult> slot0(holder->GetResult(0));
-    std::unique_ptr<QueryResult> slot1(holder->GetResult(1));
-    std::unique_ptr<QueryResult> res(holder->GetResult(2));
+    auto res = holder->TakeResult(2);
 
     if (sAzerothFriendConfig->debug)
         AF_LOG_DEBUG("[AzerothFriend] Action claim callback for bot {}: {}.", botGuid,
@@ -1346,7 +1345,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                              authority, controlRevision, "plan_interrupted",
                              "rejected_expired", detail);
         AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                              fmt::format("{}: {}", actionType, detail));
+                                              AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
         return;
     }
 
@@ -1359,7 +1358,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                              authority, controlRevision, "plan_step_failed",
                              "rejected_invalid_step", detail);
         AzerothFriendShared::RecordDiagnostic("error", "action_claim", botGuid,
-                                              fmt::format("{}: {}", actionType, detail));
+                                              AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
         return;
     }
 
@@ -1372,7 +1371,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                              authority, controlRevision, "plan_step_failed",
                              "rejected_busy", detail);
         AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                              fmt::format("{}: {}", actionType, detail));
+                                              AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
         return;
     }
 
@@ -1389,7 +1388,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                              authority, controlRevision, "plan_step_failed",
                              outcomeCode, denyReason);
         AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                              fmt::format("{}: {} ({})", actionType, denyReason, outcomeCode));
+                                              AzerothFriendCompat::FormatMessage("{}: {} ({})", actionType, denyReason, outcomeCode));
         return;
     }
 
@@ -1402,7 +1401,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                              authority, controlRevision, "plan_step_failed", "rejected_allowlist", detail);
         AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                              fmt::format("{}: {}", actionType, detail));
+                                              AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
         return;
     }
 
@@ -1421,7 +1420,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                                  authority, controlRevision, "plan_step_completed",
                                  "skipped_action_on_hold", detail);
             AzerothFriendShared::RecordDiagnostic("info", "action_claim", botGuid,
-                                                  fmt::format("{}: {}", actionType, detail));
+                                                  AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
             return;
         }
         std::string const detail = "Rejected: action is currently on failure hold.";
@@ -1429,7 +1428,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                              authority, controlRevision, "plan_step_failed", "action_on_hold", detail);
         AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                              fmt::format("{}: {}", actionType, detail));
+                                              AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
         return;
     }
 
@@ -1452,7 +1451,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         }
         else if (actionType == "duel_accept" || actionType == "duel_decline")
         {
-            if (!bot->m_duel || bot->m_duel->finished || bot->m_duel->opponent != issuer->GetObjectGuid())
+            if (!bot->m_duel || bot->m_duel->finished || bot->m_duel->opponent != issuer)
             {
                 std::string const detail = "Rejected: no active duel with issuing owner.";
                 WriteTokenGuardedOutcome(actionId, pending.claimToken, false, actionType,
@@ -1734,7 +1733,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
             std::string const holdReason = execMessage.empty() ? code : execMessage;
             sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, holdReason);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
-                                                  fmt::format("{}: {}", actionType, execMessage));
+                                                  AzerothFriendCompat::FormatMessage("{}: {}", actionType, execMessage));
         }
         return;
     }
@@ -1800,7 +1799,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
             RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                                  authority, controlRevision, "plan_step_failed", startCode, detail);
             AzerothFriendShared::RecordDiagnostic("error", "action_dispatch", botGuid,
-                                                  fmt::format("{}: {} ({})", actionType, detail, startCode));
+                                                  AzerothFriendCompat::FormatMessage("{}: {} ({})", actionType, detail, startCode));
             return;
         }
 
@@ -1820,7 +1819,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
     RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                          authority, controlRevision, "plan_step_failed", "rejected_allowlist", detail);
     AzerothFriendShared::RecordDiagnostic("warn", "action_claim", botGuid,
-                                          fmt::format("{}: {}", actionType, detail));
+                                          AzerothFriendCompat::FormatMessage("{}: {}", actionType, detail));
 }
 
 void AzerothFriendActionDispatcher::InterruptBotPlan(uint32 botGuid, std::string const& reason, bool emitEvent)
@@ -3074,7 +3073,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         dist = hasDist ? std::clamp(dist, 2.0f, 25.0f) : 8.0f;
         ai->GetAiObjectContext()->GetValue<float>("spread distance")->Set(dist);
         ai->ChangeStrategy("+spread", BotState::BOT_STATE_COMBAT);
-        outMessage = fmt::format("disperse set to {:.1f}y.", dist);
+        outMessage = AzerothFriendCompat::FormatMessage("disperse set to {:.1f}y.", dist);
         return true;
     }
 
@@ -3107,7 +3106,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         }
         ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::ChoiceOrderKey(kindIdx))->Set(value);
         sPlayerbotDbStore.Save(ai);
-        outMessage = fmt::format("class_choice {}={} saved.", kind, value);
+        outMessage = AzerothFriendCompat::FormatMessage("class_choice {}={} saved.", kind, value);
         return true;
     }
 
@@ -3140,7 +3139,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         {
             ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderKey(classIdx))->Set(blessing);
             sPlayerbotDbStore.Save(ai);
-            outMessage = fmt::format("blessing_assign {}={}.", target, blessing);
+            outMessage = AzerothFriendCompat::FormatMessage("blessing_assign {}={}.", target, blessing);
             return true;
         }
         bool inGroup = false;
@@ -3161,7 +3160,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         std::string updated = ai::SetBlessingPlayerOrder(existing, target, blessing);
         ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::BlessingOrderPlayersKey())->Set(updated);
         sPlayerbotDbStore.Save(ai);
-        outMessage = fmt::format("blessing_assign {}={}.", target, blessing);
+        outMessage = AzerothFriendCompat::FormatMessage("blessing_assign {}={}.", target, blessing);
         return true;
     }
 
@@ -3256,7 +3255,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             ai::TotemDropMode const mode = ai::ParseTotemDropMode(value);
             ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemModeKey())->Set(ai::TotemDropModeName(mode));
             sPlayerbotDbStore.Save(ai);
-            outMessage = fmt::format("totem_preset mode={}.", ai::TotemDropModeName(mode));
+            outMessage = AzerothFriendCompat::FormatMessage("totem_preset mode={}.", ai::TotemDropModeName(mode));
             return true;
         }
         if (slot == "preset")
@@ -3298,7 +3297,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             for (int s = 0; s < 4; ++s)
                 ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemOrderKey(s))->Set(presets[s]);
             sPlayerbotDbStore.Save(ai);
-            outMessage = fmt::format("totem_preset preset={} saved.", value);
+            outMessage = AzerothFriendCompat::FormatMessage("totem_preset preset={} saved.", value);
             return true;
         }
         int const slotIdx = ai::TotemSlotIndex(slot);
@@ -3316,7 +3315,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         }
         ai->GetAiObjectContext()->GetValue<std::string>("manual saved string", ai::TotemOrderKey(slotIdx))->Set(normalized);
         sPlayerbotDbStore.Save(ai);
-        outMessage = fmt::format("totem_preset {}={}.", slot, normalized.empty() ? "none" : normalized);
+        outMessage = AzerothFriendCompat::FormatMessage("totem_preset {}={}.", slot, normalized.empty() ? "none" : normalized);
         return true;
     }
 
@@ -4939,7 +4938,8 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         }
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END && !matched; ++b)
         {
-            if (Bag* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b) ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b)->ToBag() : nullptr)
+            Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
+            if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
             {
                 for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                 {
@@ -5154,7 +5154,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             curTarget->Set(resolved);
         if (actionType == "inspect")
         {
-            outMessage = fmt::format("inspect: {} (level {}, hp {}/{}).",
+            outMessage = AzerothFriendCompat::FormatMessage("inspect: {} (level {}, hp {}/{}).",
                 resolved->GetName(), resolved->GetLevel(), resolved->GetHealth(), resolved->GetMaxHealth());
         }
         else
@@ -5248,7 +5248,7 @@ void AzerothFriendActionDispatcher::RecordLifecycleEvent(
         if (ch == '|' || ch == '\r' || ch == '\n')
             ch = ' ';
     AzerothFriendShared::SendTelemetry(bot, "FRIEND_EVENT",
-        fmt::format("Bot: {}|Seq: {}|Kind: {}|Outcome_Code: {}|Action_Type: {}|Plan_Id: {}|Step_Index: {}|Control_Revision: {}|Detail: {}",
+        AzerothFriendCompat::FormatMessage("Bot: {}|Seq: {}|Kind: {}|Outcome_Code: {}|Action_Type: {}|Plan_Id: {}|Step_Index: {}|Control_Revision: {}|Detail: {}",
             bot->GetName(), ev.seq, ev.kind, ev.outcomeCode, ev.actionType, ev.planId,
             ev.stepIndex, ev.controlRevision, ev.detail), owner);
 }
@@ -5295,7 +5295,7 @@ AFActionEventPage AzerothFriendActionDispatcher::GetBotEvents(uint32 botGuid, ui
 std::string AzerothFriendActionDispatcher::GetBotEventsJson(uint32 botGuid, uint64 sinceSeq, uint32 limit) const
 {
     AFActionEventPage const page = GetBotEvents(botGuid, sinceSeq, limit);
-    std::string out = fmt::format(
+    std::string out = AzerothFriendCompat::FormatMessage(
         "{{\"bot_guid\":{},\"since\":{},\"next\":{},\"oldest\":{},\"last\":{},\"dropped\":{},\"more\":{},\"events\":[",
         page.botGuid, sinceSeq, page.nextSeq, page.oldestSeq, page.lastSeq,
         page.dropped ? "true" : "false", page.more ? "true" : "false");
@@ -5305,7 +5305,7 @@ std::string AzerothFriendActionDispatcher::GetBotEventsJson(uint32 botGuid, uint
         AFActionLifecycleEvent const& ev = page.events[i];
         if (i > 0)
             out += ',';
-        out += fmt::format(
+        out += AzerothFriendCompat::FormatMessage(
             "{{\"seq\":{},\"ts\":{},\"bot_guid\":{},\"action_id\":{},\"plan_id\":\"{}\","
             "\"step_index\":{},\"total_steps\":{},\"action\":\"{}\",\"authority\":\"{}\","
             "\"control_revision\":{},\"kind\":\"{}\",\"outcome_code\":\"{}\",\"detail\":\"{}\"}}",

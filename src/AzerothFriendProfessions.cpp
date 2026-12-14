@@ -1,4 +1,6 @@
 #include "AzerothFriendProfessions.h"
+#include "Server/Packets/Item.h"
+#include "AzerothFriendCompat.h"
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
@@ -14,7 +16,9 @@
 #include "Chat/Chat.h"
 #include "Database/DBCStores.h"
 #include "Guild/Guild.h"
+#include "Guild/GuildBank.h"
 #include "Guild/GuildMgr.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiersImpl.h"
 #include "Maps/Map.h"
@@ -79,6 +83,14 @@ namespace
             return rec.controlRevision;
         return 0;
     }
+
+    enum class EconomyErrandKind : uint8
+    {
+        Bank,
+        GuildBank,
+        Mail,
+        Auction
+    };
 
 #if HAVE_TORTOISEBOTS
     struct FishingSession
@@ -254,13 +266,6 @@ namespace
         bool acquiredLease = false;
     };
 
-    enum class EconomyErrandKind : uint8
-    {
-        Bank,
-        GuildBank,
-        Mail,
-        Auction
-    };
 
     struct EconomyErrandTask
     {
@@ -296,8 +301,8 @@ namespace
         if (!bot || !bot->IsInWorld() || focusId == 0)
             return nullptr;
         std::list<GameObject*> objects;
-        MaNGOS::AllGameObjectsInRange check(bot, INTERACTION_DISTANCE);
-        MaNGOS::GameObjectListSearcher<MaNGOS::AllGameObjectsInRange> searcher(objects, check);
+        auto check = [bot](GameObject* go) { return bot->IsWithinDist(go, INTERACTION_DISTANCE, false); };
+        MaNGOS::GameObjectListSearcher<decltype(check)> searcher(objects, check);
         Cell::VisitGridObjects(bot, searcher, INTERACTION_DISTANCE);
         for (GameObject* go : objects)
         {
@@ -315,8 +320,8 @@ namespace
         if (!bot || !bot->IsInWorld())
             return nullptr;
         std::list<GameObject*> objects;
-        MaNGOS::AllGameObjectsInRange check(bot, INTERACTION_DISTANCE);
-        MaNGOS::GameObjectListSearcher<MaNGOS::AllGameObjectsInRange> searcher(objects, check);
+        auto check = [bot](GameObject* go) { return bot->IsWithinDist(go, INTERACTION_DISTANCE, false); };
+        MaNGOS::GameObjectListSearcher<decltype(check)> searcher(objects, check);
         Cell::VisitGridObjects(bot, searcher, INTERACTION_DISTANCE);
         for (GameObject* go : objects)
         {
@@ -423,7 +428,7 @@ namespace
         for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot);
-            Bag* bag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!bag)
                 continue;
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
@@ -483,7 +488,7 @@ namespace
                     bankParam = "-" + param1;
                 }
                 bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "bank", bankParam);
-                outMessage = fmt::format("{}: bank {} {}.", bot->GetName(), act, ok ? "executed" : "failed");
+                outMessage = AzerothFriendCompat::FormatMessage("{}: bank {} {}.", bot->GetName(), act, ok ? "executed" : "failed");
                 return ok;
             }
             case EconomyErrandKind::GuildBank:
@@ -494,7 +499,9 @@ namespace
                     return false;
                 }
                 Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
-                if (!guild || !guild->_Bank)
+                bool const inferno = bot->IsHC60();
+                GuildBank* bank = guild && (!bot->IsHardcore() || inferno) ? guild->GetBank(inferno) : nullptr;
+                if (!bank)
                 {
                     outMessage = std::string(bot->GetName()) + ": guildbank rejected (guild bank unavailable).";
                     return false;
@@ -509,9 +516,9 @@ namespace
 
                 if (act == "list" || act == "?" || act == "info")
                 {
-                    guild->_Bank->HandleAddonMessages("GetBankInfo:", bot);
-                    guild->_Bank->HandleAddonMessages("GetTabItems:" + std::to_string(safeTab), bot);
-                    outMessage = fmt::format("{}: guildbank queried tab {}.", bot->GetName(), safeTab);
+                    bank->HandleAddonMessages("GetBankInfo:", bot);
+                    bank->HandleAddonMessages("GetTabItems:" + std::to_string(safeTab), bot);
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank queried tab {}.", bot->GetName(), safeTab);
                     return true;
                 }
                 if (act == "deposit" || act == "put")
@@ -521,13 +528,13 @@ namespace
                     Item* item = FindBagItemByQueryForEconomy(bot, param1, clientBag, clientSlot);
                     if (!item)
                     {
-                        outMessage = fmt::format("{}: guildbank deposit item '{}' not found in bags.", bot->GetName(), param1);
+                        outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank deposit item '{}' not found in bags.", bot->GetName(), param1);
                         return false;
                     }
-                    std::string const msg = fmt::format("DepositItem:{}:{}:{}:0:{}",
+                    std::string const msg = AzerothFriendCompat::FormatMessage("DepositItem:{}:{}:{}:0:{}",
                         clientBag, clientSlot, safeTab, item->GetCount());
-                    guild->_Bank->HandleAddonMessages(msg, bot);
-                    outMessage = fmt::format("{}: guildbank deposited '{}' (x{}) to tab {}.",
+                    bank->HandleAddonMessages(msg, bot);
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank deposited '{}' (x{}) to tab {}.",
                         bot->GetName(), item->GetProto()->Name1, item->GetCount(), safeTab);
                     return true;
                 }
@@ -538,14 +545,14 @@ namespace
                     std::istringstream iss(param1);
                     if (!(iss >> bankSlot) || bankSlot == 0)
                     {
-                        outMessage = fmt::format("{}: guildbank withdraw requires '<slot> [count]'.", bot->GetName());
+                        outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank withdraw requires '<slot> [count]'.", bot->GetName());
                         return false;
                     }
                     if (!(iss >> count) || count == 0)
                         count = 1;
-                    std::string const msg = fmt::format("WithdrawItem:{}:{}:0:0:{}", safeTab, bankSlot, count);
-                    guild->_Bank->HandleAddonMessages(msg, bot);
-                    outMessage = fmt::format("{}: guildbank withdraw requested (tab={}, slot={}, count={}).",
+                    std::string const msg = AzerothFriendCompat::FormatMessage("WithdrawItem:{}:{}:0:0:{}", safeTab, bankSlot, count);
+                    bank->HandleAddonMessages(msg, bot);
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank withdraw requested (tab={}, slot={}, count={}).",
                         bot->GetName(), safeTab, bankSlot, count);
                     return true;
                 }
@@ -558,8 +565,8 @@ namespace
                         outMessage = std::string(bot->GetName()) + ": guildbank deposit_money invalid or insufficient funds.";
                         return false;
                     }
-                    guild->_Bank->HandleAddonMessages("DepositMoney:" + std::to_string(copper), bot);
-                    outMessage = fmt::format("{}: guildbank deposited {}c.", bot->GetName(), copper);
+                    bank->HandleAddonMessages("DepositMoney:" + std::to_string(copper), bot);
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank deposited {}c.", bot->GetName(), copper);
                     return true;
                 }
                 if (act == "withdraw_money" || act == "withdrawgold")
@@ -571,11 +578,11 @@ namespace
                         outMessage = std::string(bot->GetName()) + ": guildbank withdraw_money requires copper amount.";
                         return false;
                     }
-                    guild->_Bank->HandleAddonMessages("WithdrawMoney:" + std::to_string(copper), bot);
-                    outMessage = fmt::format("{}: guildbank withdraw_money {}c requested.", bot->GetName(), copper);
+                    bank->HandleAddonMessages("WithdrawMoney:" + std::to_string(copper), bot);
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: guildbank withdraw_money {}c requested.", bot->GetName(), copper);
                     return true;
                 }
-                outMessage = fmt::format("{}: unsupported guildbank action '{}'.", bot->GetName(), act);
+                outMessage = AzerothFriendCompat::FormatMessage("{}: unsupported guildbank action '{}'.", bot->GetName(), act);
                 return false;
             }
             case EconomyErrandKind::Mail:
@@ -589,14 +596,14 @@ namespace
                     }
                     std::string const sendParam = param2.empty() ? param1 : (param1 + " " + param2);
                     bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "sendmail", sendParam);
-                    outMessage = fmt::format("{}: sendmail '{}' {}.", bot->GetName(), sendParam, ok ? "sent" : "failed");
+                    outMessage = AzerothFriendCompat::FormatMessage("{}: sendmail '{}' {}.", bot->GetName(), sendParam, ok ? "sent" : "failed");
                     return ok;
                 }
                 std::string mailParam = "?";
                 if (act == "take" || act == "read" || act == "delete")
                     mailParam = param1.empty() ? act : (act + " " + param1);
                 bool const ok = AzerothFriendPlayerbotActions::DoAction(bot, "mail", mailParam);
-                outMessage = fmt::format("{}: mail '{}' {}.", bot->GetName(), mailParam, ok ? "executed" : "failed");
+                outMessage = AzerothFriendCompat::FormatMessage("{}: mail '{}' {}.", bot->GetName(), mailParam, ok ? "executed" : "failed");
                 return ok;
             }
             case EconomyErrandKind::Auction:
@@ -605,7 +612,7 @@ namespace
                     return AzerothFriendBotController::AhSell(bot, param1, param2, outMessage);
                 if (act == "buy" || act == "bid")
                     return AzerothFriendBotController::AhBuy(bot, param1, param2, outMessage);
-                outMessage = fmt::format("{}: unsupported auction action '{}' (use sell or buy).", bot->GetName(), act);
+                outMessage = AzerothFriendCompat::FormatMessage("{}: unsupported auction action '{}' (use sell or buy).", bot->GetName(), act);
                 return false;
             }
         }
@@ -654,7 +661,7 @@ namespace
         for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot);
-            Bag* bag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!bag)
                 continue;
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
@@ -865,7 +872,7 @@ namespace
     {
         if (!bot || itemEntry == 0)
             return false;
-        for (auto const& kv : bot->getQuestStatusMap())
+        for (auto const& kv : bot->GetQuestStatusMap())
         {
             uint32 const questId = kv.first;
             if (!questId || !bot->IsCurrentQuest(questId))
@@ -921,7 +928,7 @@ namespace
             proto->Bonding == BIND_QUEST_ITEM ||
             proto->Bonding == BIND_QUEST_ITEM1 ||
             proto->StartQuest != 0 ||
-            proto->IsQuestItem ||
+            AzerothFriendWorldIndex::IsQuestLootItem(proto->ItemId) ||
             IsActiveQuestRequiredItem(bot, proto->ItemId))
         {
             return JunkCheckResult::ProtectedQuest;
@@ -932,8 +939,8 @@ namespace
 
         if (item->IsBag())
         {
-            Bag const* bag = item->ToBag();
-            if (!bag || !bag->IsEmpty())
+            Bag const* bag = static_cast<Bag const*>(item);
+            if (!bag->IsEmpty())
                 return JunkCheckResult::ProtectedOther;
         }
 
@@ -1002,7 +1009,7 @@ namespace
         for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
         {
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot);
-            Bag* bag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!bag)
                 continue;
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
@@ -1034,8 +1041,10 @@ namespace
                 continue;
             }
 
-            WorldPacket pkt(CMSG_SELL_ITEM);
-            pkt << vendor->GetObjectGuid() << itemGuid << static_cast<uint8>(count);
+            WorldPackets::Item::SellItem pkt;
+            pkt.vendorGuid = vendor->GetObjectGuid();
+            pkt.itemGuid = itemGuid;
+            pkt.count = static_cast<uint8>(count);
             bot->GetSession()->HandleSellItemOpcode(pkt);
 
             Item* remaining = bot->GetItemByGuid(itemGuid);
@@ -1252,7 +1261,7 @@ bool StartGather(Player* issuer, Player* bot, std::string const& kind,
     ai->ChangeStrategy("+gather,+loot,-stay", BotState::BOT_STATE_NON_COMBAT);
     g_gatherSessions[botGuid] = session;
 
-    outMessage = fmt::format("{}: started bounded {} gather session ({}s, radius {:.0f}y).",
+    outMessage = AzerothFriendCompat::FormatMessage("{}: started bounded {} gather session ({}s, radius {:.0f}y).",
                              bot->GetName(), normKind, boundedDuration, boundedRadius);
     return true;
 #endif
@@ -1279,7 +1288,7 @@ bool GatherStatus(Player* issuer, Player* bot, std::string& outMessage)
 
     uint64 const now = NowSteadyMs();
     uint64 const remSec = it->second.expiresAtMs > now ? (it->second.expiresAtMs - now) / 1000ULL : 0ULL;
-    outMessage = fmt::format("{}: gather active (kind={}, nodes_looted={}, remaining={}s).",
+    outMessage = AzerothFriendCompat::FormatMessage("{}: gather active (kind={}, nodes_looted={}, remaining={}s).",
                              bot->GetName(), it->second.kind, it->second.nodesLooted, remSec);
     return true;
 #endif
@@ -1308,7 +1317,7 @@ bool CancelGather(Player* issuer, Player* bot, std::string& outMessage)
     g_gatherSessions.erase(it);
     CleanupGatherSession(bot, session);
 
-    outMessage = fmt::format("{}: gather cancelled (nodes_looted={}).", bot->GetName(), session.nodesLooted);
+    outMessage = AzerothFriendCompat::FormatMessage("{}: gather cancelled (nodes_looted={}).", bot->GetName(), session.nodesLooted);
     return true;
 #endif
 }
@@ -1352,17 +1361,17 @@ bool LootSweep(Player* issuer, Player* bot, float radius, std::string& outMessag
                 ? AzerothFriendPlayerbotActions::DoAction(bot, "open loot")
                 : AzerothFriendPlayerbotActions::DoAction(bot, "move to loot");
             outMessage = ok
-                ? fmt::format("{}: loot sweep dispatched ({}).", bot->GetName(),
+                ? AzerothFriendCompat::FormatMessage("{}: loot sweep dispatched ({}).", bot->GetName(),
                               loot.IsInLootRange(bot) ? "open loot" : "move to loot")
-                : fmt::format("{}: loot target found but action returned false.", bot->GetName());
+                : AzerothFriendCompat::FormatMessage("{}: loot target found but action returned false.", bot->GetName());
             return ok;
         }
     }
 
     bool const fallback = AzerothFriendPlayerbotActions::DoAction(bot, "loot");
     outMessage = fallback
-        ? fmt::format("{}: loot sweep executed.", bot->GetName())
-        : fmt::format("{}: no reachable loot or gathering nodes within {:.0f}y.", bot->GetName(), boundedRadius);
+        ? AzerothFriendCompat::FormatMessage("{}: loot sweep executed.", bot->GetName())
+        : AzerothFriendCompat::FormatMessage("{}: no reachable loot or gathering nodes within {:.0f}y.", bot->GetName(), boundedRadius);
     return fallback;
 #endif
 }
@@ -1871,7 +1880,7 @@ bool StartCraft(Player* issuer, Player* bot, std::string const& recipeOrItem,
 
     if (!matchedSpell)
     {
-        outMessage = fmt::format("{}: no known crafting recipe matching '{}'.", bot->GetName(), recipeOrItem);
+        outMessage = AzerothFriendCompat::FormatMessage("{}: no known crafting recipe matching '{}'.", bot->GetName(), recipeOrItem);
         return false;
     }
 
@@ -1879,12 +1888,12 @@ bool StartCraft(Player* issuer, Player* bot, std::string const& recipeOrItem,
     uint32 const maxCraftable = ComputeMaxCraftable(bot, matchedSpell, missingTools);
     if (missingTools)
     {
-        outMessage = fmt::format("{}: missing required crafting tool for '{}'.", bot->GetName(), matchedSpell->SpellName[0]);
+        outMessage = AzerothFriendCompat::FormatMessage("{}: missing required crafting tool for '{}'.", bot->GetName(), matchedSpell->SpellName[0]);
         return false;
     }
     if (maxCraftable == 0)
     {
-        outMessage = fmt::format("{}: insufficient reagents for '{}'.", bot->GetName(), matchedSpell->SpellName[0]);
+        outMessage = AzerothFriendCompat::FormatMessage("{}: insufficient reagents for '{}'.", bot->GetName(), matchedSpell->SpellName[0]);
         return false;
     }
 
@@ -1913,14 +1922,14 @@ bool StartCraft(Player* issuer, Player* bot, std::string const& recipeOrItem,
         AutopilotPlace focusPlace;
         if (!AzerothFriendWorldIndex::NearestSpellFocus(bot, matchedSpell->RequiresSpellFocus, focusPlace))
         {
-            outMessage = fmt::format("{}: '{}' requires spell focus ({}), none found on current map.",
+            outMessage = AzerothFriendCompat::FormatMessage("{}: '{}' requires spell focus ({}), none found on current map.",
                                      bot->GetName(), session.spellName,
                                      AzerothFriendWorldIndex::SpellFocusName(matchedSpell->RequiresSpellFocus));
             return false;
         }
         if (!IsDestinationReachable(bot, focusPlace.x, focusPlace.y, focusPlace.z))
         {
-            outMessage = fmt::format("{}: nearest spell focus '{}' is unreachable.", bot->GetName(), focusPlace.name);
+            outMessage = AzerothFriendCompat::FormatMessage("{}: nearest spell focus '{}' is unreachable.", bot->GetName(), focusPlace.name);
             return false;
         }
         session.waitingFocus = true;
@@ -1930,7 +1939,7 @@ bool StartCraft(Player* issuer, Player* bot, std::string const& recipeOrItem,
         session.focusName = focusPlace.name;
         if (!AzerothFriendBotController::MoveToNpcInteractRangeCoords(bot, focusPlace.x, focusPlace.y, focusPlace.z))
         {
-            outMessage = fmt::format("{}: failed to start movement to '{}'.", bot->GetName(), focusPlace.name);
+            outMessage = AzerothFriendCompat::FormatMessage("{}: failed to start movement to '{}'.", bot->GetName(), focusPlace.name);
             return false;
         }
         session.nextStepAtMs = session.startedAtMs + 2000ULL;
@@ -1945,7 +1954,7 @@ bool StartCraft(Player* issuer, Player* bot, std::string const& recipeOrItem,
     session.acquiredLease = true;
 
     g_craftSessions[botGuid] = session;
-    outMessage = fmt::format("{}: crafting '{}' x{}{}.",
+    outMessage = AzerothFriendCompat::FormatMessage("{}: crafting '{}' x{}{}.",
                              bot->GetName(), session.spellName, session.requestedCount,
                              session.waitingFocus ? (" (travelling to " + session.focusName + ")") : "");
     return true;
@@ -1972,7 +1981,7 @@ bool CraftStatus(Player* issuer, Player* bot, std::string& outMessage)
     }
 
     CraftSession const& s = it->second;
-    outMessage = fmt::format("{}: crafting '{}' ({}/{}{}).",
+    outMessage = AzerothFriendCompat::FormatMessage("{}: crafting '{}' ({}/{}{}).",
                              bot->GetName(), s.spellName, s.completedCount, s.requestedCount,
                              s.waitingFocus ? ", moving to spell focus" : "");
     return true;
@@ -2001,7 +2010,7 @@ bool CancelCraft(Player* issuer, Player* bot, std::string& outMessage)
     CraftSession const copy = it->second;
     g_craftSessions.erase(it);
     CleanupCraftSession(bot, copy);
-    outMessage = fmt::format("{}: craft '{}' cancelled ({}/{} completed).",
+    outMessage = AzerothFriendCompat::FormatMessage("{}: craft '{}' cancelled ({}/{} completed).",
                              bot->GetName(), copy.spellName, copy.completedCount, copy.requestedCount);
     return true;
 #endif
@@ -2033,7 +2042,7 @@ namespace
 
         if (!bot->IsAlive() || bot->IsInCombat() || bot->IsBeingTeleported())
         {
-            outMessage = fmt::format("{}: {} errand rejected (bot must be alive, out of combat, and not teleporting).",
+            outMessage = AzerothFriendCompat::FormatMessage("{}: {} errand rejected (bot must be alive, out of combat, and not teleporting).",
                                      bot->GetName(), EconomyKindName(kind));
             return false;
         }
@@ -2046,7 +2055,7 @@ namespace
                 return false;
             }
             Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
-            if (!guild || !guild->_Bank)
+            if (!guild || (bot->IsHardcore() && !bot->IsHC60()))
             {
                 outMessage = std::string(bot->GetName()) + ": guildbank rejected (guild bank unavailable).";
                 return false;
@@ -2086,21 +2095,21 @@ namespace
 
         if (!found)
         {
-            outMessage = fmt::format("{}: {} errand rejected (no service found on current map).",
+            outMessage = AzerothFriendCompat::FormatMessage("{}: {} errand rejected (no service found on current map).",
                                      bot->GetName(), EconomyKindName(kind));
             return false;
         }
 
         if (!IsDestinationReachable(bot, place.x, place.y, place.z))
         {
-            outMessage = fmt::format("{}: {} errand rejected (nearest '{}' is unreachable).",
+            outMessage = AzerothFriendCompat::FormatMessage("{}: {} errand rejected (nearest '{}' is unreachable).",
                                      bot->GetName(), EconomyKindName(kind), place.name);
             return false;
         }
 
         if (!AzerothFriendBotController::MoveToNpcInteractRangeCoords(bot, place.x, place.y, place.z))
         {
-            outMessage = fmt::format("{}: {} errand failed to start movement to {}.",
+            outMessage = AzerothFriendCompat::FormatMessage("{}: {} errand failed to start movement to {}.",
                                      bot->GetName(), EconomyKindName(kind), place.name);
             return false;
         }
@@ -2126,7 +2135,7 @@ namespace
         task.nextMoveAtMs = now + 2000ULL;
 
         g_economyTasks[botGuid] = task;
-        outMessage = fmt::format("{}: {} errand travelling to {}.",
+        outMessage = AzerothFriendCompat::FormatMessage("{}: {} errand travelling to {}.",
                                  bot->GetName(), EconomyKindName(kind), place.name);
         return true;
 #endif
@@ -2386,7 +2395,7 @@ void Update(uint32 /*diffMs*/)
             if (bot)
                 CleanupGatherSession(bot, copy);
             if (owner && bot)
-                NotifyOwner(owner, !invalid, fmt::format("{}: gather ended ({}; nodes_looted={}).",
+                NotifyOwner(owner, !invalid, AzerothFriendCompat::FormatMessage("{}: gather ended ({}; nodes_looted={}).",
                                                          bot->GetName(), reason, copy.nodesLooted));
             continue;
         }
@@ -2471,7 +2480,7 @@ void Update(uint32 /*diffMs*/)
             if (owner && bot)
             {
                 NotifyOwner(owner, completed,
-                            fmt::format("{}: craft '{}' ended ({}; {}/{}).",
+                            AzerothFriendCompat::FormatMessage("{}: craft '{}' ended ({}; {}/{}).",
                                         bot->GetName(), copy.spellName, reason,
                                         copy.completedCount, copy.requestedCount));
             }
@@ -2514,7 +2523,7 @@ void Update(uint32 /*diffMs*/)
                 it = g_craftSessions.erase(it);
                 CleanupCraftSession(bot, copy);
                 NotifyOwner(owner, copy.completedCount > 0,
-                            fmt::format("{}: craft '{}' stopped (reagents/tools exhausted; {}/{}).",
+                            AzerothFriendCompat::FormatMessage("{}: craft '{}' stopped (reagents/tools exhausted; {}/{}).",
                                         bot->GetName(), copy.spellName, copy.completedCount, copy.requestedCount));
                 continue;
             }
@@ -2564,7 +2573,7 @@ void Update(uint32 /*diffMs*/)
             if (bot)
                 bot->StopMoving();
             if (owner && bot)
-                NotifyOwner(owner, false, fmt::format("{}: {} errand cancelled ({}).",
+                NotifyOwner(owner, false, AzerothFriendCompat::FormatMessage("{}: {} errand cancelled ({}).",
                                                       bot->GetName(), EconomyKindName(task.kind), reason));
             it = g_economyTasks.erase(it);
             continue;

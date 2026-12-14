@@ -16,6 +16,7 @@
     #include "runtime/PlayerbotAIStorage.h"
     #define AF_HAS_PLAYERBOTS 1
 #else
+    class PlayerbotAI;
     #define AF_HAS_PLAYERBOTS 0
 #endif
 

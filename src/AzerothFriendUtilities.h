@@ -12,9 +12,9 @@ inline std::string SafeFormat(std::string const& templ, Args&&... args)
 {
     try
     {
-        return fmt::vformat(templ, fmt::make_format_args(args...));
+        return AzerothFriendCompat::FormatMessage(templ, args...);
     }
-    catch (fmt::format_error const& e)
+    catch (std::invalid_argument const& e)
     {
         AF_LOG_ERROR("Format error: {} | Template: {}", e.what(), templ);
         return "[Format Error]";

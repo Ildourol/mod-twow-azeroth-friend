@@ -5,6 +5,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCompat.h"
+#include "Objects/TradeData.h"
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendInspector.h"
 #include "AzerothFriendLiveState.h"
@@ -20,6 +21,7 @@
 #include "Database/DatabaseEnv.h"
 #include "WorldSession.h"
 #include "Group/Group.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -31,7 +33,6 @@
 #include "Objects/GameObject.h"
 #include "Objects/Item.h"
 #include "Objects/Player.h"
-#include "Spells/Spell.h"
 #include "World.h"
 
 #include <algorithm>
@@ -982,7 +983,7 @@ void AzerothFriendEnvironment::BroadcastNativeSuggestions(Player* bot, Player* o
 
     uint32 activeQuestId = 0;
     bool activeQuestComplete = false;
-    for (auto const& pair : bot->getQuestStatusMap())
+    for (auto const& pair : bot->GetQuestStatusMap())
     {
         if (pair.second.m_rewarded)
             continue;
@@ -1143,7 +1144,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                 {
                     state.lastMaintenanceCheckTime = notifyNow;
 
-                    for (auto const& qPair : bot->getQuestStatusMap())
+                    for (auto const& qPair : bot->GetQuestStatusMap())
                     {
                         uint32 const questId = qPair.first;
                         bool const isComplete = !qPair.second.m_rewarded &&
@@ -1201,7 +1202,7 @@ void AzerothFriendEnvironment::UpdateBotEnvironment(Player* bot, Player* verifie
                     for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
                     {
                         Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                        if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                        if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                             freeSlots += bag->GetFreeSlots();
                     }
                     if (freeSlots == 0 && notifyNow - state.lastFullBagsNotifyTime >= 180)

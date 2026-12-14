@@ -1,5 +1,6 @@
 #include "AzerothFriendNeeds.h"
 #include "Group/Group.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -82,7 +83,7 @@ namespace
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
         {
             Item const* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag const* bag = bagItem ? bagItem->ToBag() : nullptr)
+            if (Bag const* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag const*>(bagItem) : nullptr)
             {
                 for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                     checkItem(bag->GetItemByPos(static_cast<uint8>(s)));
@@ -267,7 +268,7 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
         for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
         {
             Item const* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            if (Bag const* bag = bagItem ? bagItem->ToBag() : nullptr)
+            if (Bag const* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag const*>(bagItem) : nullptr)
             {
                 for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                 {

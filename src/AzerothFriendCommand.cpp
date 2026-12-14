@@ -2159,7 +2159,7 @@ namespace
             AzerothFriendCompat::GetConfigInt32("AzerothFriend.QueueMaxPerPlayer", 8));
         auto* native = sAFNativeProvider;
         auto const diagnostics = native->GetDiagnostics();
-        handler->SendSysMessage(fmt::format(
+        handler->SendSysMessage(AzerothFriendCompat::FormatMessage(
             "Native planner: {} | Eligible bots: {} | Requests: {} | Valid responses: {} | Failed responses: {}",
             native->IsRunning() ? "running" : "stopped", diagnostics.eligibleBots, diagnostics.requestsScheduled,
             diagnostics.validResponses, diagnostics.failedResponses).c_str());
@@ -4859,60 +4859,63 @@ AzerothFriendCommandScript::AzerothFriendCommandScript()
 
 std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
 {
+    auto moduleCommand = [](char const* name, uint8 security, char const* help,
+                            bool (*handler)(ChatHandler*, char*))
+    {
+        ChatCommand command(name, security, false, nullptr, help, nullptr);
+        command.ModuleHandler = handler;
+        return command;
+    };
     static ChatCommand azerothFriendSubCommandTable[] = {
-        { "guide",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend guide", nullptr, 0, "", 0, &HandleGuide },
-        { "bots",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend bots", nullptr, 0, "", 0, &HandleBots },
-        { "bot",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", nullptr, 0, "", 0, &HandleBotAction },
-        { "mode",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", nullptr, 0, "", 0, &HandleMode },
-        { "memory",    SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend memory <botName> [clear|<note>]", nullptr, 0, "", 0, &HandleMemory },
-        { "personality", SEC_PLAYER,  false, nullptr, "Syntax: .azerothfriend personality <list|<botName> [preset]>", nullptr, 0, "", 0, &HandlePersonality },
-        { "control", SEC_PLAYER, false, nullptr, "Syntax: .azerothfriend control <botName> <automatic|manual>", nullptr, 0, "", 0, &HandleControl },
-        { "autonomy",  SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend autonomy <botName> <on|off|status>", nullptr, 0, "", 0, &HandleAutonomy },
-        { "autopilot", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend autopilot <botName> <on|off|auto|status>", nullptr, 0, "", 0, &HandleAutopilot },
-        { "monitor",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend monitor <HELLO|LIST|PAGE|WATCH|UNWATCH|GOTO|CMD> ...", nullptr, 0, "", 0, &HandleMonitor },
-        { "claim",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend claim <botName>", nullptr, 0, "", 0, &HandleClaim },
-        { "release",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend release <botName>", nullptr, 0, "", 0, &HandleRelease },
-        { "suggest",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend suggest <botName> [both|short|long|actions]", nullptr, 0, "", 0, &HandleSuggest },
-        { "inspect",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend inspect <botName>", nullptr, 0, "", 0, &HandleInspect },
-        { "sync",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend sync <botName>", nullptr, 0, "", 0, &HandleInspect },
-        { "results",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend results <botName>", nullptr, 0, "", 0, &HandleResults },
-        { "trace",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend trace [botName]", nullptr, 0, "", 0, &HandleTrace },
-        { "brain",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend brain [botName]", nullptr, 0, "", 0, &HandleBrain },
-        { "gear",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend gear <botName>", nullptr, 0, "", 0, &HandleGear },
-        { "bags",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend bags <botName> [page]", nullptr, 0, "", 0, &HandleBags },
-        { "craftlist", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend craftlist <botName>", nullptr, 0, "", 0, &HandleCraftList },
-        { "choices",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend choices <botName>", nullptr, 0, "", 0, &HandleChoices },
-        { "cadence",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend cadence [low|medium|high|status]", nullptr, 0, "", 0, &HandleCadence },
-        { "thinking",  SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend thinking [low|medium|high|status]", nullptr, 0, "", 0, &HandleCadence },
-        { "catalog",     SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend catalog [category|actionName]", nullptr, 0, "", 0, &HandleCatalog },
-        { "run",         SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend run <botName|@role|help> <action> [args]", nullptr, 0, "", 0, &HandleRun },
-        { "party_ready", SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend party_ready [@all|@tank|@heal|@dps|@melee|@ranged]", nullptr, 0, "", 0, &HandlePartyReady },
-        { "readiness",   SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend readiness [@all|@tank|@heal|@dps|@melee|@ranged]", nullptr, 0, "", 0, &HandlePartyReady },
-        { "order",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args]", nullptr, 0, "", 0, &HandleOrder },
-        { "cancel",      SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend cancel <botName|@role> [all|queue|plan|fishing|errands|hunt]", nullptr, 0, "", 0, &HandleCancel },
-        { "hunt",        SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", nullptr, 0, "", 0, &HandleHunt },
-        { "quests",      SEC_PLAYER,    false, nullptr, "Syntax: .af quests <bot> [nearby [radius] | accept <questId> | accept_all | turnin <questId> [reward slot]]", nullptr, 0, "", 0, &HandleQuests },
-        { "survey",      SEC_PLAYER,    false, nullptr, "Syntax: .af survey <bot> <hazards|pull|tactical|loot [before]>", nullptr, 0, "", 0, &HandleSurvey },
-        { "lft",         SEC_PLAYER,    false, nullptr, "Syntax: .af lft <status|join|role|leave>", nullptr, 0, "", 0, &HandleGroupFinder },
-        { "dungeon",     SEC_PLAYER,    false, nullptr, "Syntax: .af dungeon <start|pause|resume|skip|stop|status|list|mode|here>", nullptr, 0, "", 0, &HandleDungeon },
-        { "reset",       SEC_PLAYER,    false, nullptr, "Syntax: .azerothfriend reset", nullptr, 0, "", 0, &HandleReset },
-        { "noop",        SEC_PLAYER,    false, nullptr, "", nullptr, 0, "", 0, &HandleNoop },
-        { "status",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend status", nullptr, 0, "", 0, &HandleStatus },
-        { "context",   SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend context", nullptr, 0, "", 0, &HandleContext },
-        { "debug",     SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend debug [errors|clear|on|off|status]", nullptr, 0, "", 0, &HandleDebug },
-        { "reload",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend reload", nullptr, 0, "", 0, &HandleReload },
-        { "diag",      SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend diag", nullptr, 0, "", 0, &HandleDiag },
-        { "events",    SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend events", nullptr, 0, "", 0, &HandleEvents },
-        { "actions",   SEC_DEVELOPER, false, nullptr, "Syntax: .azerothfriend actions", nullptr, 0, "", 0, &HandleActions },
-        { nullptr,     0,             false, nullptr, "", nullptr, 0, "", 0, nullptr }
+        moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
+        moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
+        moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
+        moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),
+        moduleCommand("memory", SEC_PLAYER, "Syntax: .azerothfriend memory <botName> [clear|<note>]", &HandleMemory),
+        moduleCommand("personality", SEC_PLAYER, "Syntax: .azerothfriend personality <list|<botName> [preset]>", &HandlePersonality),
+        moduleCommand("control", SEC_PLAYER, "Syntax: .azerothfriend control <botName> <automatic|manual>", &HandleControl),
+        moduleCommand("autonomy", SEC_PLAYER, "Syntax: .azerothfriend autonomy <botName> <on|off|status>", &HandleAutonomy),
+        moduleCommand("autopilot", SEC_PLAYER, "Syntax: .azerothfriend autopilot <botName> <on|off|auto|status>", &HandleAutopilot),
+        moduleCommand("monitor", SEC_PLAYER, "Syntax: .azerothfriend monitor <HELLO|LIST|PAGE|WATCH|UNWATCH|GOTO|CMD> ...", &HandleMonitor),
+        moduleCommand("claim", SEC_PLAYER, "Syntax: .azerothfriend claim <botName>", &HandleClaim),
+        moduleCommand("release", SEC_PLAYER, "Syntax: .azerothfriend release <botName>", &HandleRelease),
+        moduleCommand("suggest", SEC_PLAYER, "Syntax: .azerothfriend suggest <botName> [both|short|long|actions]", &HandleSuggest),
+        moduleCommand("inspect", SEC_PLAYER, "Syntax: .azerothfriend inspect <botName>", &HandleInspect),
+        moduleCommand("sync", SEC_PLAYER, "Syntax: .azerothfriend sync <botName>", &HandleInspect),
+        moduleCommand("results", SEC_PLAYER, "Syntax: .azerothfriend results <botName>", &HandleResults),
+        moduleCommand("trace", SEC_PLAYER, "Syntax: .azerothfriend trace [botName]", &HandleTrace),
+        moduleCommand("brain", SEC_PLAYER, "Syntax: .azerothfriend brain [botName]", &HandleBrain),
+        moduleCommand("gear", SEC_PLAYER, "Syntax: .azerothfriend gear <botName>", &HandleGear),
+        moduleCommand("bags", SEC_PLAYER, "Syntax: .azerothfriend bags <botName> [page]", &HandleBags),
+        moduleCommand("craftlist", SEC_PLAYER, "Syntax: .azerothfriend craftlist <botName>", &HandleCraftList),
+        moduleCommand("choices", SEC_PLAYER, "Syntax: .azerothfriend choices <botName>", &HandleChoices),
+        moduleCommand("cadence", SEC_PLAYER, "Syntax: .azerothfriend cadence [low|medium|high|status]", &HandleCadence),
+        moduleCommand("thinking", SEC_PLAYER, "Syntax: .azerothfriend thinking [low|medium|high|status]", &HandleCadence),
+        moduleCommand("catalog", SEC_PLAYER, "Syntax: .azerothfriend catalog [category|actionName]", &HandleCatalog),
+        moduleCommand("run", SEC_PLAYER, "Syntax: .azerothfriend run <botName|@role|help> <action> [args]", &HandleRun),
+        moduleCommand("party_ready", SEC_PLAYER, "Syntax: .azerothfriend party_ready [@all|@tank|@heal|@dps|@melee|@ranged]", &HandlePartyReady),
+        moduleCommand("readiness", SEC_PLAYER, "Syntax: .azerothfriend readiness [@all|@tank|@heal|@dps|@melee|@ranged]", &HandlePartyReady),
+        moduleCommand("order", SEC_PLAYER, "Syntax: .azerothfriend order <@all|@tank|@heal|@dps|@melee|@ranged> <action> [args]", &HandleOrder),
+        moduleCommand("cancel", SEC_PLAYER, "Syntax: .azerothfriend cancel <botName|@role> [all|queue|plan|fishing|errands|hunt]", &HandleCancel),
+        moduleCommand("hunt", SEC_PLAYER, "Syntax: .azerothfriend hunt <botName> [start [duration_s] [radius] [max_kills] | status | cancel]", &HandleHunt),
+        moduleCommand("quests", SEC_PLAYER, "Syntax: .af quests <bot> [nearby [radius] | accept <questId> | accept_all | turnin <questId> [reward slot]]", &HandleQuests),
+        moduleCommand("survey", SEC_PLAYER, "Syntax: .af survey <bot> <hazards|pull|tactical|loot [before]>", &HandleSurvey),
+        moduleCommand("lft", SEC_PLAYER, "Syntax: .af lft <status|join|role|leave>", &HandleGroupFinder),
+        moduleCommand("dungeon", SEC_PLAYER, "Syntax: .af dungeon <start|pause|resume|skip|stop|status|list|mode|here>", &HandleDungeon),
+        moduleCommand("reset", SEC_PLAYER, "Syntax: .azerothfriend reset", &HandleReset),
+        moduleCommand("noop", SEC_PLAYER, "", &HandleNoop),
+        moduleCommand("status", SEC_DEVELOPER, "Syntax: .azerothfriend status", &HandleStatus),
+        moduleCommand("context", SEC_DEVELOPER, "Syntax: .azerothfriend context", &HandleContext),
+        moduleCommand("debug", SEC_DEVELOPER, "Syntax: .azerothfriend debug [errors|clear|on|off|status]", &HandleDebug),
+        moduleCommand("reload", SEC_DEVELOPER, "Syntax: .azerothfriend reload", &HandleReload),
+        moduleCommand("diag", SEC_DEVELOPER, "Syntax: .azerothfriend diag", &HandleDiag),
+        moduleCommand("events", SEC_DEVELOPER, "Syntax: .azerothfriend events", &HandleEvents),
+        moduleCommand("actions", SEC_DEVELOPER, "Syntax: .azerothfriend actions", &HandleActions),
+        { nullptr,     0,             false, nullptr, "", nullptr }
     };
 
-    static std::vector<ChatCommand> afSubCommandTable;
-    if (afSubCommandTable.empty())
-    {
-        for (ChatCommand const& entry : azerothFriendSubCommandTable)
-            afSubCommandTable.push_back(entry);
-    }
+    static std::vector<ChatCommand> afSubCommandTable(
+        std::begin(azerothFriendSubCommandTable), std::end(azerothFriendSubCommandTable));
 
     static ChatCommand azerothFriendCommandTable[] = {
         {
@@ -4921,11 +4924,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
             false,
             nullptr,
             "Syntax: .azerothfriend <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|brain|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
-            azerothFriendSubCommandTable,
-            0,
-            "",
-            0,
-            nullptr
+            azerothFriendSubCommandTable
         },
         {
             "af",
@@ -4933,13 +4932,9 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
             false,
             nullptr,
             "Syntax: .af <guide|bots|bot|mode|memory|personality|control|autonomy|autopilot|monitor|claim|release|suggest|inspect|sync|results|brain|gear|bags|craftlist|choices|cadence|thinking|catalog|run|party_ready|readiness|order|cancel|hunt|quests|reset|status|context|debug|reload|diag|events|actions>",
-            afSubCommandTable.data(),
-            0,
-            "",
-            0,
-            nullptr
+            afSubCommandTable.data()
         },
-        { nullptr, 0, false, nullptr, "", nullptr, 0, "", 0, nullptr }
+        { nullptr, 0, false, nullptr, "", nullptr }
     };
 
     return { azerothFriendCommandTable[0], azerothFriendCommandTable[1] };

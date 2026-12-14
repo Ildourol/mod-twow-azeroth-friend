@@ -38,6 +38,7 @@ struct AutopilotPlace
 namespace AzerothFriendWorldIndex
 {
     void Build();
+    bool IsQuestLootItem(uint32_t itemId);
     bool NearestService(Player* bot, AutopilotService service, AutopilotPlace& out);
     uint32_t ProfessionSkill(const std::string& name, std::string& display);
     std::string ProfessionNames();

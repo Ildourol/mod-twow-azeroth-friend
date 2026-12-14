@@ -37,6 +37,7 @@ elseif(TORTOISE_MODULE_CMAKE_PHASE STREQUAL "POST_TARGETS")
         "${CMAKE_SOURCE_DIR}/dep/windows/include"
         "${CMAKE_SOURCE_DIR}/dep/include-windows")
       target_compile_definitions("${_af_target}" PRIVATE ZLIB_INTERNAL)
+      target_link_libraries("${_af_target}" PUBLIC winhttp)
       if(OPENSSL_DEBUG_LIBRARIES)
         target_link_libraries("${_af_target}" PUBLIC
           $<$<CONFIG:Debug>:${OPENSSL_DEBUG_LIBRARIES}>

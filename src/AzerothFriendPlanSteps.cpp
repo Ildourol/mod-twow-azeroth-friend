@@ -247,7 +247,7 @@ namespace
             uint32 const expected = hasMap ? mapId : mapIdAlt;
             if (bot->GetMapId() != expected)
             {
-                outMessage = fmt::format("move_to map mismatch (bot on {}, expected {}).", bot->GetMapId(), expected);
+                outMessage = AzerothFriendCompat::FormatMessage("move_to map mismatch (bot on {}, expected {}).", bot->GetMapId(), expected);
                 return false;
             }
         }
@@ -316,7 +316,7 @@ bool StartAzerothFriendPlanStepImpl(Player* bot, BotActiveAction& step, std::str
         SaveStepMeta(bot, step, meta);
 
         AzerothFriendMovement::Stop(ai);
-        outMessage = fmt::format("wait started ({}s).", seconds);
+        outMessage = AzerothFriendCompat::FormatMessage("wait started ({}s).", seconds);
         return true;
     }
 

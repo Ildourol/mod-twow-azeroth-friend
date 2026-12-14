@@ -338,7 +338,7 @@ namespace AzerothFriendErrands
     {
         if (!bot || !bot->IsInWorld())
             return "";
-        return fmt::format("map={} zone={} pos=({:.1f},{:.1f},{:.1f})",
+        return AzerothFriendCompat::FormatMessage("map={} zone={} pos=({:.1f},{:.1f},{:.1f})",
                            bot->GetMapId(), bot->GetZoneId(),
                            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     }

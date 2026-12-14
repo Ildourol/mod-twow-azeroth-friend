@@ -121,7 +121,7 @@ namespace
 
     bool IsPasserByBuff(SpellEntry const* info, Player* /*caster*/)
     {
-        if (!info || info->IsPassiveSpell() || !IsPositiveSpell(info->Id))
+        if (!info || info->IsPassiveSpell() || !info->IsPositiveSpell())
             return false;
         if (info->GetDuration() < int32(10 * MINUTE * IN_MILLISECONDS))
             return false;

@@ -283,7 +283,7 @@ namespace
             cs.bagIndex = bagNum;
 
             Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-            Bag* bag = bagItem ? bagItem->ToBag() : nullptr;
+            Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr;
             if (!bag)
             {
                 cs.name = "Empty Bag Slot";
@@ -558,7 +558,7 @@ std::vector<std::string> CollectBagUpgradeSummary(Player* bot)
     for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
     {
         Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+        if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
         {
             for (uint32 index = 0; index < bag->GetBagSize(); ++index)
                 consider(bag->GetItemByPos(static_cast<uint8>(index)));

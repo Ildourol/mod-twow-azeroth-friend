@@ -20,6 +20,7 @@
 #include "AzerothFriendWorldIndex.h"
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -32,7 +33,15 @@
 #include "Objects/Player.h"
 #include "World.h"
 
-#include "json.hpp"
+#include "nlohmann/json.hpp"
+#if defined(_WIN32)
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER < 0x10101000L || !__has_include("httplib.h")
+#define AF_USE_WINHTTP
+#include <winhttp.h>
+#endif
+#endif
+#ifndef AF_USE_WINHTTP
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #endif
@@ -40,6 +49,7 @@
 // core TUs (e.g. Master.cpp) that include httplib.h without OpenSSL support.
 #define httplib af_httplib
 #include "httplib.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -87,7 +97,7 @@ namespace
                 auto const details = usage->find(output >= 0 ? "output_tokens_details" : "completion_tokens_details");
                 auto const reasoning = details != usage->end() && details->is_object()
                     ? readCount(*details, "reasoning_tokens") : -1;
-                return fmt::format("Total={} P={} C={} R={}", total,
+                return AzerothFriendCompat::FormatMessage("Total={} P={} C={} R={}", total,
                                    std::max<int64>(0, prompt), std::max<int64>(0, completion), std::max<int64>(0, reasoning));
             }
         }
@@ -103,7 +113,7 @@ namespace
             auto const reasoning = readCount(*geminiUsage, "thoughtsTokenCount");
             if (total >= 0)
             {
-                return fmt::format("Total={} P={} C={} R={}", total,
+                return AzerothFriendCompat::FormatMessage("Total={} P={} C={} R={}", total,
                                    std::max<int64>(0, prompt), std::max<int64>(0, completion), std::max<int64>(0, reasoning));
             }
         }
@@ -114,7 +124,7 @@ namespace
         {
             int64 const p = std::max<int64>(0, ollamaPrompt);
             int64 const c = std::max<int64>(0, ollamaCompletion);
-            return fmt::format("Total={} P={} C={} R=0", p + c, p, c);
+            return AzerothFriendCompat::FormatMessage("Total={} P={} C={} R=0", p + c, p, c);
         }
 
         return {};
@@ -165,7 +175,7 @@ namespace
         AzerothFriendBotController::QuestItemDropSources const questSources =
             AzerothFriendBotController::CollectActiveQuestNeededItemSources(bot);
         std::unordered_map<uint32, uint32> creatureEntryToQuestId;
-        for (auto const& pair : bot->getQuestStatusMap())
+        for (auto const& pair : bot->GetQuestStatusMap())
         {
             uint32 const questId = pair.first;
             QuestStatusData const& qStatus = pair.second;
@@ -317,6 +327,7 @@ namespace
         return true;
     }
 
+#ifndef AF_USE_WINHTTP
     std::mutex s_activeClientsMutex;
     std::unordered_set<httplib::Client*> s_activeClients;
 
@@ -340,6 +351,8 @@ namespace
             }
         }
     };
+
+#endif
 
     std::string Trim(std::string value)
     {
@@ -539,6 +552,7 @@ namespace
         std::string host;
         std::string path;
         bool isHttps = false;
+        uint16 port = 0;
     };
 
     bool ParseProviderUrl(std::string const& rawUrl, ParsedUrl& out)
@@ -594,6 +608,7 @@ namespace
             }
         }
 
+        out.port = out.isHttps ? 443 : 80;
         if (!portStr.empty())
         {
             if (portStr.size() > 5 ||
@@ -602,10 +617,105 @@ namespace
             unsigned long const portVal = std::strtoul(portStr.c_str(), nullptr, 10);
             if (portVal == 0 || portVal > 65535)
                 return false;
+            out.port = static_cast<uint16>(portVal);
         }
 
         return !out.host.empty();
     }
+
+#ifdef AF_USE_WINHTTP
+    struct CloseHttpHandle
+    {
+        void operator()(void* handle) const { WinHttpCloseHandle(handle); }
+    };
+
+    std::wstring ToWide(std::string const& utf8)
+    {
+        int const size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, nullptr, 0);
+        if (!size)
+            throw std::invalid_argument("Invalid UTF-8 in provider URL or headers");
+        std::wstring wide(size, L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, wide.data(), size);
+        wide.pop_back();
+        return wide;
+    }
+
+    template <typename AcceptResponse, typename ReceiveContent, typename ContinueRequest>
+    int SendWinHttp(ParsedUrl const& url, std::string const& apiKey, std::string const& body,
+                    uint32 connectTimeoutSec, uint32 requestTimeoutSec, std::string& error,
+                    AcceptResponse acceptResponse, ReceiveContent receiveContent, ContinueRequest continueRequest)
+    {
+        using HttpHandle = std::unique_ptr<void, CloseHttpHandle>;
+        auto fail = [&error]()
+        {
+            error = "HTTP transport error (WinHTTP " + std::to_string(GetLastError()) + ").";
+            return 0;
+        };
+        auto timeoutMs = [](uint32 timeoutSec)
+        {
+            return static_cast<int>(std::min<uint64>(INT_MAX, uint64(timeoutSec) * 1000));
+        };
+
+        HttpHandle session(WinHttpOpen(L"AzerothFriend", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        if (!session || !WinHttpSetTimeouts(session.get(), timeoutMs(connectTimeoutSec),
+                                           timeoutMs(connectTimeoutSec), timeoutMs(requestTimeoutSec),
+                                           timeoutMs(requestTimeoutSec)))
+            return fail();
+        HttpHandle connection(WinHttpConnect(session.get(), ToWide(url.host).c_str(), url.port, 0));
+        if (!connection)
+            return fail();
+        HttpHandle request(WinHttpOpenRequest(connection.get(), L"POST", ToWide(url.path).c_str(),
+                                             nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             url.isHttps ? WINHTTP_FLAG_SECURE : 0));
+        DWORD disabledFeatures = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+        if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE,
+                                          &disabledFeatures, sizeof(disabledFeatures)))
+            return fail();
+
+        if (apiKey.find_first_of("\r\n") != std::string::npos)
+        {
+            error = "Invalid line break in provider API key.";
+            return 0;
+        }
+        std::wstring headers = L"Accept: application/json\r\nContent-Type: application/json\r\n";
+        if (!apiKey.empty())
+            headers += L"Authorization: Bearer " + ToWide(apiKey) + L"\r\n";
+        DWORD const bodySize = static_cast<DWORD>(body.size());
+        if (!continueRequest())
+            return 0;
+        if (!WinHttpSendRequest(request.get(), headers.c_str(), static_cast<DWORD>(headers.size()),
+                                const_cast<char*>(body.data()), bodySize, bodySize, 0) ||
+            !WinHttpReceiveResponse(request.get(), nullptr))
+            return fail();
+
+        DWORD status = 0;
+        DWORD length = sizeof(status);
+        if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX))
+            return fail();
+
+        DWORD contentLength = 0;
+        length = sizeof(contentLength);
+        WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &contentLength, &length, WINHTTP_NO_HEADER_INDEX);
+        if (!acceptResponse(contentLength))
+            return 0;
+
+        char chunk[8192];
+        while (continueRequest())
+        {
+            DWORD received = 0;
+            if (!WinHttpReadData(request.get(), chunk, sizeof(chunk), &received))
+                return fail();
+            if (!received)
+                return static_cast<int>(status);
+            if (!receiveContent(chunk, received))
+                break;
+        }
+        return 0;
+    }
+#endif
 
     std::string ResolveApiKey(NativeProviderConfigSnapshot const& cfg)
     {
@@ -902,7 +1012,7 @@ namespace
     {
         std::random_device rd;
         uint32 const r = static_cast<uint32>(rd());
-        return fmt::format("native-{}-{}-{:08x}", botGuid, static_cast<uint64>(std::time(nullptr)), r);
+        return AzerothFriendCompat::FormatMessage("native-{}-{}-{:08x}", botGuid, static_cast<uint64>(std::time(nullptr)), r);
     }
 
     bool IsValidPosture(std::string const& posture)
@@ -2213,12 +2323,14 @@ NativeProviderService::~NativeProviderService()
 
 void NativeProviderService::CancelAllHttp()
 {
+#ifndef AF_USE_WINHTTP
     std::lock_guard<std::mutex> lock(s_activeClientsMutex);
     for (httplib::Client* c : s_activeClients)
     {
         if (c)
             c->stop();
     }
+#endif
 }
 
 void NativeProviderService::Start()
@@ -2350,7 +2462,7 @@ void NativeProviderService::ObserveBotOutcomes(uint32 botGuid, BotNativeState& s
                 state.correlatedOutcomes.erase(state.correlatedOutcomes.begin());
         }
 
-        std::string summary = fmt::format(
+        std::string summary = AzerothFriendCompat::FormatMessage(
             "#{} [{}:{}/{}] {} stage={} code={} obj_done=false",
             ev.seq, ev.planId.empty() ? "-" : ev.planId,
             static_cast<uint32>(ev.stepIndex) + 1, static_cast<uint32>(ev.totalSteps),
@@ -2428,7 +2540,7 @@ std::string NativeProviderService::GetLatestPromptTraceTelemetry(uint32 botGuid)
     std::string const rejected = cleanField(entry.rejectedReason, 140);
     std::string const snippet = cleanField(entry.rawResponse, 180);
 
-    return fmt::format("Bracket: {}|Tokens: {}|Steps: {}|Rejected: {}|Response: {}",
+    return AzerothFriendCompat::FormatMessage("Bracket: {}|Tokens: {}|Steps: {}|Rejected: {}|Response: {}",
                        bracket.empty() ? "unknown" : bracket,
                        entry.promptTokensEst,
                        steps.empty() ? "none" : steps,
@@ -2447,7 +2559,7 @@ std::vector<std::string> NativeProviderService::FormatPromptTraceLines(uint32 bo
     if (it == _botStates.end() || it->second.promptTraces.empty())
         return lines;
 
-    lines.push_back(fmt::format("Azeroth Friend Prompt Trace (last {}, debug={}):",
+    lines.push_back(AzerothFriendCompat::FormatMessage("Azeroth Friend Prompt Trace (last {}, debug={}):",
                                 it->second.promptTraces.size(),
                                 sAzerothFriendConfig->debugPromptTrace ? "on" : "off"));
 
@@ -2473,7 +2585,7 @@ std::vector<std::string> NativeProviderService::FormatPromptTraceLines(uint32 bo
         if (snippet.size() > 160)
             snippet.resize(160);
 
-        lines.push_back(fmt::format("[{}] #{} bracket={} tokens={} steps=[{}] rejected=[{}] resp={}",
+        lines.push_back(AzerothFriendCompat::FormatMessage("[{}] #{} bracket={} tokens={} steps=[{}] rejected=[{}] resp={}",
                                     timeBuf,
                                     idx,
                                     entry.thinkingBracket.empty() ? "unknown" : entry.thinkingBracket,
@@ -2773,7 +2885,7 @@ std::string NativeProviderService::DescribeCompanion(Player* bot, Player* owner)
         if (!state->second.lastSkipReason.empty())
             return state->second.lastSkipReason;
         if (state->second.nextAllowedPlanAt > now)
-            return fmt::format("Next planning attempt in {} seconds.", state->second.nextAllowedPlanAt - now);
+            return AzerothFriendCompat::FormatMessage("Next planning attempt in {} seconds.", state->second.nextAllowedPlanAt - now);
     }
     return "Eligible for the next planning attempt.";
 }
@@ -3062,7 +3174,7 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
                 for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
                 {
                     Item* bagItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, b);
-                    if (Bag* bag = bagItem ? bagItem->ToBag() : nullptr)
+                    if (Bag* bag = (bagItem && bagItem->IsBag()) ? static_cast<Bag*>(bagItem) : nullptr)
                     {
                         for (uint32 s = 0; s < bag->GetBagSize(); ++s)
                             countItem(bag->GetItemByPos(static_cast<uint8>(s)));
@@ -3407,7 +3519,7 @@ void NativeProviderService::DrainResponses()
             state.lastSkipReason = reason;
             publishThought(false, {}, reason ? std::string(reason) : std::string());
             AzerothFriendShared::SendTelemetry(bot, "FRIEND_ERROR",
-                fmt::format("Bot: {}|Error: {}", bot->GetName(), reason), owner);
+                AzerothFriendCompat::FormatMessage("Bot: {}|Error: {}", bot->GetName(), reason), owner);
         };
 
         if (!resp.ok || (resp.steps.empty() && resp.posture.empty()))
@@ -3485,8 +3597,8 @@ void NativeProviderService::DrainResponses()
                 failedStepAction = step.actionType;
                 failedStepTargetGuid = stepTargetGuid;
                 rejectReason = stepTargetGuid != 0
-                    ? fmt::format("Native plan rejected: {}({}) is currently on failure hold.", step.actionType, stepTargetGuid)
-                    : fmt::format("Native plan rejected: {} is currently on failure hold.", step.actionType);
+                    ? AzerothFriendCompat::FormatMessage("Native plan rejected: {}({}) is currently on failure hold.", step.actionType, stepTargetGuid)
+                    : AzerothFriendCompat::FormatMessage("Native plan rejected: {} is currently on failure hold.", step.actionType);
                 break;
             }
             if (step.actionType == "attack_my_target" && !IsValidHostileUnit(bot, owner->GetSelectedUnit()))
@@ -3787,7 +3899,7 @@ void NativeProviderService::DrainResponses()
 
             if (idx)
                 sql += ',';
-            sql += fmt::format(
+            sql += AzerothFriendCompat::FormatMessage(
                 "({}, '{}', {}, {}, '{}', '{}', '{}', {}, 'autonomous', {}, DATE_ADD(NOW(), INTERVAL {} SECOND), 'pending')",
                 resp.botGuid, planId, static_cast<uint32>(idx), static_cast<uint32>(totalSteps),
                 escapedAction, escapedParams, escapedThought,
@@ -4020,6 +4132,44 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         uint32 const connectTimeoutSec = std::max<uint32>(1, cfg.connectTimeoutSeconds);
         uint32 const requestTimeoutSec = std::max<uint32>(1, cfg.requestTimeoutSeconds);
 
+        std::string responseBody;
+        std::string transportError;
+        std::string const requestBody = SanitizeUtf8(payload.dump());
+        bool exceededMaxBytes = false;
+        bool deadlineExceeded = false;
+        bool aborted = false;
+        auto const deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(requestTimeoutSec);
+
+        auto continueRequest = [&]()
+        {
+            aborted = shouldAbort();
+            deadlineExceeded = std::chrono::steady_clock::now() > deadline;
+            return !aborted && !deadlineExceeded;
+        };
+        auto acceptResponse = [&](uint64_t contentLength)
+        {
+            exceededMaxBytes = contentLength > cfg.maxResponseBytes;
+            return continueRequest() && !exceededMaxBytes;
+        };
+        auto receiveContent = [&](char const* data, size_t len)
+        {
+            exceededMaxBytes = len > cfg.maxResponseBytes - responseBody.size();
+            if (!continueRequest() || exceededMaxBytes)
+                return false;
+            responseBody.append(data, len);
+            return true;
+        };
+
+#ifdef AF_USE_WINHTTP
+        if (parsed.isHttps && !cfg.caCertFile.empty())
+        {
+            resp.error = "This Windows build uses the Windows certificate store. Import the CA there and clear CaCertFile.";
+            return resp;
+        }
+        int const status = SendWinHttp(parsed, apiKey, requestBody, connectTimeoutSec, requestTimeoutSec,
+                                       transportError, acceptResponse, receiveContent, continueRequest);
+#else
         httplib::Client client(parsed.base);
         ScopedClient scoped(&client);
         if (shouldAbort())
@@ -4045,67 +4195,31 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         if (!apiKey.empty())
             headers.emplace("Authorization", "Bearer " + apiKey);
 
-        std::string responseBody;
-        bool exceededMaxBytes = false;
-        bool deadlineExceeded = false;
-        bool aborted = false;
-        auto const deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(requestTimeoutSec);
-
         httplib::Request req;
         req.method = "POST";
         req.path = parsed.path;
         req.headers = std::move(headers);
-        req.body = SanitizeUtf8(payload.dump());
-        req.response_handler = [&](httplib::Response const& res) -> bool {
-            if (shouldAbort())
-            {
-                aborted = true;
-                return false;
-            }
-            if (res.has_header("Content-Length") &&
-                res.get_header_value_u64("Content-Length") > cfg.maxResponseBytes)
-            {
-                exceededMaxBytes = true;
-                return false;
-            }
-            return true;
+        req.body = requestBody;
+        req.response_handler = [&](httplib::Response const& res)
+        {
+            return acceptResponse(res.get_header_value_u64("Content-Length"));
         };
-        req.content_receiver = [&](char const* data, size_t len, uint64_t, uint64_t) -> bool {
-            if (shouldAbort())
-            {
-                aborted = true;
-                return false;
-            }
-            if (std::chrono::steady_clock::now() > deadline)
-            {
-                deadlineExceeded = true;
-                return false;
-            }
-            if (responseBody.size() + len > cfg.maxResponseBytes)
-            {
-                exceededMaxBytes = true;
-                return false;
-            }
-            responseBody.append(data, len);
-            return true;
+        req.content_receiver = [&](char const* data, size_t len, uint64_t, uint64_t)
+        {
+            return receiveContent(data, len);
         };
-        req.progress = [&](uint64_t, uint64_t) -> bool {
-            if (shouldAbort())
-            {
-                aborted = true;
-                return false;
-            }
-            if (std::chrono::steady_clock::now() > deadline)
-            {
-                deadlineExceeded = true;
-                return false;
-            }
-            return true;
-        };
+        req.progress = [&](uint64_t, uint64_t) { return continueRequest(); };
 
         auto res = client.send(req);
-        if (aborted || exceededMaxBytes || deadlineExceeded || !res || res->status < 200 || res->status >= 300)
+        int const status = res ? res->status : 0;
+        if (!res)
+        {
+            transportError = std::string("HTTP transport error: ") + httplib::to_string(res.error());
+            if (res.error() == httplib::Error::Connection)
+                transportError += "; check provider DNS, port and listening address from the mangosd network environment";
+        }
+#endif
+        if (aborted || exceededMaxBytes || deadlineExceeded || status < 200 || status >= 300)
         {
             if (aborted)
                 resp.error = "Native provider request aborted due to shutdown or reload.";
@@ -4113,12 +4227,8 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
                 resp.error = "Provider response exceeded MaxResponseBytes.";
             else if (deadlineExceeded)
                 resp.error = "Provider request exceeded deadline.";
-            else if (!res)
-            {
-                resp.error = std::string("HTTP transport error: ") + httplib::to_string(res.error());
-                if (res.error() == httplib::Error::Connection)
-                    resp.error += "; check provider DNS, port and listening address from the mangosd network environment";
-            }
+            else if (!status)
+                resp.error = transportError;
             else
             {
                 std::string snippet = Trim(responseBody);
@@ -4129,15 +4239,15 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
                 }
                 if (snippet.size() > 240)
                     snippet.resize(240);
-                resp.error = "Provider returned HTTP " + std::to_string(res->status);
+                resp.error = "Provider returned HTTP " + std::to_string(status);
                 if (!snippet.empty())
                     resp.error += ": " + snippet;
                 AzerothFriendShared::RecordDiagnostic(
                     "ERROR", "native_plan", snap.botGuid,
-                    "Native HTTP " + std::to_string(res->status) + " path=" + req.path +
-                    " body_bytes=" + std::to_string(req.body.size()) +
-                    " head=" + req.body.substr(0, 240) +
-                    " tail=" + (req.body.size() > 240 ? req.body.substr(req.body.size() - 240) : std::string()));
+                    "Native HTTP " + std::to_string(status) + " path=" + parsed.path +
+                    " body_bytes=" + std::to_string(requestBody.size()) +
+                    " head=" + requestBody.substr(0, 240) +
+                    " tail=" + (requestBody.size() > 240 ? requestBody.substr(requestBody.size() - 240) : std::string()));
             }
             resp.error = RedactSecret(resp.error, apiKey);
             if (!responseBody.empty())
@@ -4226,7 +4336,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             }
             if (!ValidateAndNormalizeStep(stepToValidate, snap, step))
             {
-                resp.error = fmt::format("Plan step {} has an unsupported action or invalid parameters.", resp.steps.size() + 1);
+                resp.error = AzerothFriendCompat::FormatMessage("Plan step {} has an unsupported action or invalid parameters.", resp.steps.size() + 1);
                 resp.steps.clear();
                 return resp;
             }
@@ -4278,7 +4388,7 @@ void AzerothFriendEventScript::OnCreatureKill(Player* killer, Creature* killed)
     {
         sAFNativeProvider->NotifyChatHeard(
             killer->GetGUIDLow(), "event", killer->GetName(),
-            fmt::format("Slain {}", killed->GetName()), false);
+            AzerothFriendCompat::FormatMessage("Slain {}", killed->GetName()), false);
     }
 }
 
@@ -4292,7 +4402,7 @@ void AzerothFriendEventScript::OnLevelChanged(Player* player, uint8 oldLevel)
     {
         sAFNativeProvider->NotifyChatHeard(
             player->GetGUIDLow(), "event", player->GetName(),
-            fmt::format("Reached level {} (was {})", static_cast<uint32>(player->GetLevel()), static_cast<uint32>(oldLevel)),
+            AzerothFriendCompat::FormatMessage("Reached level {} (was {})", static_cast<uint32>(player->GetLevel()), static_cast<uint32>(oldLevel)),
             false);
     }
 }

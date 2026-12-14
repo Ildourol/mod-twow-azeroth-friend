@@ -7,6 +7,7 @@
 #include "Chat/Chat.h"
 #include "Database/DatabaseEnv.h"
 #include "Group/Group.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -400,7 +401,7 @@ namespace AzerothFriendShared
             if (ch == '|' || std::iscntrl(static_cast<unsigned char>(ch)))
                 ch = ' ';
         }
-        SendTelemetry(bot, "FRIEND_ORDER_RESULT", fmt::format("{} {} {}", stage, action, message), owner);
+        SendTelemetry(bot, "FRIEND_ORDER_RESULT", AzerothFriendCompat::FormatMessage("{} {} {}", stage, action, message), owner);
     }
 
     void SendAddonError(Player* recipient, std::string const& errorMsg, std::string const& botName)

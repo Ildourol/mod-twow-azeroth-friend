@@ -13,6 +13,7 @@
 #include "AzerothFriendShared.h"
 #include "AzerothFriendUtilities.h"
 #include "Group/Group.h"
+#include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
 #include "Maps/GridNotifiers.h"
 #include "Maps/GridNotifiersImpl.h"
@@ -21,7 +22,6 @@
 #include "Objects/Creature.h"
 #include "Objects/DynamicObject.h"
 #include "Objects/Player.h"
-#include "Spells/Spell.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellMgr.h"
 #include "World.h"
@@ -301,7 +301,7 @@ namespace AzerothFriend
             if (!spellInfo)
                 return 0;
 
-            if (!isChanneled && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) == 0)
+            if (!isChanneled && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_STUN) == 0)
                 return 0;
 
             // The core's GetCastedTime returns its countdown timer.
