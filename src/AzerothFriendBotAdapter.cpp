@@ -1,3 +1,4 @@
+#include "AzerothFriendCompat.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendAiControl.h"
 #include "AzerothFriendActionDispatcher.h"

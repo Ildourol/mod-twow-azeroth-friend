@@ -31,6 +31,7 @@ elseif(TORTOISE_MODULE_CMAKE_PHASE STREQUAL "POST_TARGETS")
   endif()
 
   if(_af_target AND TARGET "${_af_target}")
+    target_compile_features("${_af_target}" PRIVATE cxx_std_17)
     if(WIN32)
       target_include_directories("${_af_target}" BEFORE PRIVATE
         "${CMAKE_SOURCE_DIR}/dep/windows/include/zlib"

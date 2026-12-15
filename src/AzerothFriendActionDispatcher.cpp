@@ -28,6 +28,7 @@
 #include "Objects/Bag.h"
 #include "Objects/Creature.h"
 #include "Objects/Item.h"
+#include "Objects/TradeData.h"
 #include "SharedDefines.h"
 #include "World.h"
 #ifndef HAVE_TORTOISEBOTS

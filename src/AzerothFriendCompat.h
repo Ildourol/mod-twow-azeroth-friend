@@ -2,7 +2,13 @@
 
 #include "Common.h"
 #include "Config/Config.h"
+#include "Database/DBCStructure.h"
 #include "Log.h"
+#include "Maps/Map.h"
+#include "Maps/MapManager.h"
+#include "Objects/ItemPrototype.h"
+#include "Objects/TradeData.h"
+#include "Spells/SpellDefines.h"
 #include <array>
 #include <charconv>
 #include <functional>
@@ -20,6 +26,34 @@
 
 #ifndef SEC_GAMEMASTER
 #define SEC_GAMEMASTER SEC_DEVELOPER
+#endif
+
+// VMaNGOS compatibility aliases previously supplied by TortoiseBots's cmangos-compat-shim.h
+#if HAVE_TORTOISEBOTS
+#ifndef TORTOISEBOTS_VMANGOS_HOST
+#define TORTOISEBOTS_VMANGOS_HOST 1
+#endif
+#ifndef MANGOSBOT_ZERO
+#define MANGOSBOT_ZERO 1
+#endif
+#ifndef CMANGOS
+#define CMANGOS 1
+#endif
+#include "ai/botpch.h"
+#else
+using AreaTableEntry = AreaEntry;
+
+#ifndef AREA_FLAG_CAPITAL
+#define AREA_FLAG_CAPITAL AREA_FLAG_LINKED_CHAT
+#endif
+#endif
+
+#ifndef ITEM_FLAG_HAS_LOOT
+#define ITEM_FLAG_HAS_LOOT ITEM_FLAG_LOOTABLE
+#endif
+
+#ifndef SPELL_ATTR_OUTDOORS_ONLY
+#define SPELL_ATTR_OUTDOORS_ONLY SPELL_ATTR_ONLY_OUTDOORS
 #endif
 
 namespace AzerothFriendCompat
