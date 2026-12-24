@@ -1,0 +1,577 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/ ..\FrameXML\UI.xsd">
+
+    <!-- 1. Bot State Frame -->
+    <Frame name="AzerothFriendStateFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="360" y="220"/></Size>
+        <Anchors>
+            <Anchor point="TOPLEFT">
+                <Offset><AbsDimension x="50" y="-120"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <Frame name="AzerothFriendStateFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="24"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendStateFrameTitle" inherits="GameFontNormal" text="AzerothFriend: Bot State">
+                            <Anchors>
+                                <Anchor point="CENTER"/>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendStateFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+            <ScrollFrame name="AzerothFriendStateScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="12" y="-32"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-28" y="10"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendStateFrameHTML">
+                        <Size><AbsDimension x="310" y="170"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendStateFrameHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="310" y="0"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="0" y="0"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+        </Frames>
+    </Frame>
+
+    <!-- 2. Cognitive Thoughts & LLM Reasoning Frame -->
+    <Frame name="AzerothFriendThoughtFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="360" y="170"/></Size>
+        <Anchors>
+            <Anchor point="TOPLEFT" relativeTo="AzerothFriendStateFrame" relativePoint="BOTTOMLEFT">
+                <Offset><AbsDimension x="0" y="-15"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <Frame name="AzerothFriendThoughtFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="24"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendThoughtFrameTitle" inherits="GameFontNormal" text="AzerothFriend: Cognitive Thoughts">
+                            <Anchors>
+                                <Anchor point="CENTER"/>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendThoughtFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+            <ScrollFrame name="AzerothFriendThoughtScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="12" y="-32"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-28" y="10"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendThoughtFrameHTML">
+                        <Size><AbsDimension x="310" y="120"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendThoughtFrameHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="310" y="0"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="0" y="0"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+        </Frames>
+    </Frame>
+
+    <!-- 3. Action Pipeline Frame -->
+    <Frame name="AzerothFriendActionFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="360" y="140"/></Size>
+        <Anchors>
+            <Anchor point="TOPLEFT" relativeTo="AzerothFriendThoughtFrame" relativePoint="BOTTOMLEFT">
+                <Offset><AbsDimension x="0" y="-15"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <Frame name="AzerothFriendActionFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="24"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendActionFrameTitle" inherits="GameFontNormal" text="AzerothFriend: Action Pipeline">
+                            <Anchors>
+                                <Anchor point="CENTER"/>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendActionFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+            <ScrollFrame name="AzerothFriendActionScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="12" y="-32"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-28" y="10"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendActionFrameHTML">
+                        <Size><AbsDimension x="310" y="90"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendActionFrameHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="310" y="0"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="0" y="0"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+        </Frames>
+    </Frame>
+
+    <!-- 4. Environment & Nearby Entities Frame -->
+    <Frame name="AzerothFriendEnvFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="360" y="180"/></Size>
+        <Anchors>
+            <Anchor point="TOPLEFT" relativeTo="AzerothFriendStateFrame" relativePoint="TOPRIGHT">
+                <Offset><AbsDimension x="25" y="0"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <Frame name="AzerothFriendEnvFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="24"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendEnvFrameTitle" inherits="GameFontNormal" text="AzerothFriend: Nearby Environment">
+                            <Anchors>
+                                <Anchor point="CENTER"/>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendEnvFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+            <ScrollFrame name="AzerothFriendEnvScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="12" y="-32"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-28" y="10"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendEnvFrameHTML">
+                        <Size><AbsDimension x="310" y="130"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendEnvFrameHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="310" y="0"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="0" y="0"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+        </Frames>
+    </Frame>
+
+    <!-- 5. Cognitive Mindset & Debug Telemetry Frame -->
+    <Frame name="AzerothFriendMemoryFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="360" y="220"/></Size>
+        <Anchors>
+            <Anchor point="TOPLEFT" relativeTo="AzerothFriendEnvFrame" relativePoint="BOTTOMLEFT">
+                <Offset><AbsDimension x="0" y="-15"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <Frame name="AzerothFriendMemoryFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="24"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendMemoryFrameTitle" inherits="GameFontNormal" text="AzerothFriend: Mindset &amp; Debug Telemetry">
+                            <Anchors>
+                                <Anchor point="CENTER"/>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendMemoryFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+            <ScrollFrame name="AzerothFriendMemoryScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="12" y="-32"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-28" y="10"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendMemoryFrameHTML">
+                        <Size><AbsDimension x="310" y="170"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendMemoryFrameHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="310" y="0"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="0" y="0"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+        </Frames>
+    </Frame>
+
+    <!-- 6. Unified Tabbed Master HUD Frame -->
+    <Frame name="AzerothFriendMasterFrame" parent="UIParent" movable="true" enableMouse="true" resizable="true" frameStrata="HIGH" hidden="true">
+        <Size><AbsDimension x="980" y="640"/></Size>
+        <Anchors>
+            <Anchor point="CENTER">
+                <Offset><AbsDimension x="0" y="20"/></Offset>
+            </Anchor>
+        </Anchors>
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\Tooltips\UI-Tooltip-Border" tile="true">
+            <BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+            <TileSize><AbsValue val="16"/></TileSize>
+            <EdgeSize><AbsValue val="16"/></EdgeSize>
+        </Backdrop>
+        <Frames>
+            <!-- Title Bar -->
+            <Frame name="AzerothFriendMasterFrameTitleBar" enableMouse="true">
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="4" y="-4"/></Offset>
+                    </Anchor>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-4" y="-4"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Size><AbsDimension x="0" y="28"/></Size>
+                <Backdrop bgFile="Interface\Tooltips\UI-Tooltip-Background" tile="true">
+                    <TileSize><AbsValue val="16"/></TileSize>
+                </Backdrop>
+                <Layers>
+                    <Layer level="OVERLAY">
+                        <FontString name="AzerothFriendMasterFrameTitle" inherits="GameFontNormal" justifyH="LEFT" text="AzerothFriend Companion &amp; Autopilot HUD">
+                            <Anchors>
+                                <Anchor point="LEFT">
+                                    <Offset><AbsDimension x="12" y="0"/></Offset>
+                                </Anchor>
+                                <Anchor point="RIGHT">
+                                    <Offset><AbsDimension x="-200" y="0"/></Offset>
+                                </Anchor>
+                            </Anchors>
+                        </FontString>
+                    </Layer>
+                </Layers>
+            </Frame>
+            <Button name="AzerothFriendMasterFrameCloseBtn" inherits="UIPanelCloseButton">
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="2" y="2"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <Scripts>
+                    <OnClick>
+                        this:GetParent():Hide();
+                    </OnClick>
+                </Scripts>
+            </Button>
+
+            <!-- Navigation Tabs (Row 3: y = -128) -->
+            <Button name="AzerothFriendMasterTab1" inherits="UIPanelButtonTemplate" text="Overview &amp; Context">
+                <Size><AbsDimension x="124" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="296" y="-128"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+            <Button name="AzerothFriendMasterTab3" inherits="UIPanelButtonTemplate" text="Mindset &amp; Thoughts">
+                <Size><AbsDimension x="130" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab1" relativePoint="RIGHT">
+                        <Offset><AbsDimension x="2" y="0"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+            <Button name="AzerothFriendMasterTab8" inherits="UIPanelButtonTemplate" text="Planner &amp; Events">
+                <Size><AbsDimension x="118" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab3" relativePoint="RIGHT">
+                        <Offset><AbsDimension x="2" y="0"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+            <Button name="AzerothFriendMasterTab5" inherits="UIPanelButtonTemplate" text="Bot API v1">
+                <Size><AbsDimension x="78" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="LEFT" relativeTo="AzerothFriendMasterTab8" relativePoint="RIGHT">
+                        <Offset><AbsDimension x="2" y="0"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+
+            <!-- Content Area ScrollFrame -->
+            <ScrollFrame name="AzerothFriendMasterScrollFrame" inherits="UIPanelScrollFrameTemplate" enableMouseWheel="true">
+                <Scripts>
+                    <OnMouseWheel>
+                        AF_ScrollFrameByWheel(this, arg1);
+                    </OnMouseWheel>
+                </Scripts>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="296" y="-154"/></Offset>
+                    </Anchor>
+                    <Anchor point="BOTTOMRIGHT">
+                        <Offset><AbsDimension x="-26" y="44"/></Offset>
+                    </Anchor>
+                </Anchors>
+                <ScrollChild>
+                    <Frame name="AzerothFriendMasterHTML">
+                        <Size><AbsDimension x="650" y="460"/></Size>
+                        <Layers>
+                            <Layer level="ARTWORK">
+                                <FontString name="AzerothFriendMasterHTMLText" inherits="GameFontHighlightSmall" justifyH="LEFT" justifyV="TOP">
+                                    <Size><AbsDimension x="646" y="460"/></Size>
+                                    <Anchors>
+                                        <Anchor point="TOPLEFT">
+                                            <Offset><AbsDimension x="4" y="-4"/></Offset>
+                                        </Anchor>
+                                    </Anchors>
+                                </FontString>
+                            </Layer>
+                        </Layers>
+                    </Frame>
+                </ScrollChild>
+            </ScrollFrame>
+
+            <!-- Automation switch -->
+            <Button name="AzerothFriendBtnControl" inherits="UIPanelButtonTemplate" text="Resume Full Automation">
+                <Size><AbsDimension x="172" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="TOPRIGHT">
+                        <Offset><AbsDimension x="-20" y="-72"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+            <Button name="AzerothFriendBtnThinking" inherits="UIPanelButtonTemplate" text="Think: MED">
+                <Size><AbsDimension x="84" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="RIGHT" relativeTo="AzerothFriendBtnControl" relativePoint="LEFT">
+                        <Offset><AbsDimension x="-4" y="0"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+
+            <!-- Row 2 Utility Buttons (re-anchored beside Status in Lua, y = -98) -->
+            <Button name="AzerothFriendBtnSync" inherits="UIPanelButtonTemplate" text="Sync">
+                <Size><AbsDimension x="48" y="22"/></Size>
+                <Anchors>
+                    <Anchor point="TOPLEFT">
+                        <Offset><AbsDimension x="540" y="-98"/></Offset>
+                    </Anchor>
+                </Anchors>
+            </Button>
+        </Frames>
+    </Frame>
+
+</Ui>
