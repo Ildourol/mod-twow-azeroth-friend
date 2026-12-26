@@ -63,3 +63,9 @@ python tools/azeroth_friend_bridge.py --help
 ## Database Setup (VMaNGOS)
 
 `Database.AutoUpdate.Enabled = 1` in `mangosd.conf` does **not** auto-import this module's SQL files. Import all files under `data/sql/character/` in filename order into your `characters` database manually before starting `mangosd` (otherwise `mangosd` will fail on startup when `azeroth_friend_actions` is missing).
+
+## License
+
+This module is licensed under the **GNU General Public License v2 or later (`GPL-2.0-or-later`)**, matching `Ildourol/core`. See [LICENSE](LICENSE) for the full text.
+
+Repository owner: `Ildourol` (`https://github.com/Ildourol/mod-twow-azeroth-friend`). Existing commit author recorded in git history: `AGY4 <agy4@local>`.
