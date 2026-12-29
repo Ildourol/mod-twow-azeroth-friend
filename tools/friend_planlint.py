@@ -18,6 +18,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
+try:
+    from . import friend_integrity_checks as _integrity
+except ImportError:
+    import friend_integrity_checks as _integrity
+
 SHORT_HOP_YD = 8.0
 SAME_SPOT_YD = 5.0
 AGGRO_MARGIN_YD = 8.0
@@ -63,6 +68,7 @@ def lint_plan(
     state: Optional[Dict[str, Any]],
     *,
     authority: str = "autonomous",
+    expected_sha: Optional[str] = None,
     short_hop_yd: float = SHORT_HOP_YD,
     same_spot_yd: float = SAME_SPOT_YD,
     aggro_margin_yd: float = AGGRO_MARGIN_YD,
@@ -70,10 +76,28 @@ def lint_plan(
 ) -> List[LintIssue]:
     """Run deterministic lint checks on validated plan steps against LiveState."""
     issues: List[LintIssue] = []
+    if expected_sha:
+        drift = _integrity.check_plan_sha_drift(expected_sha, list(steps))
+        if drift is not None:
+            issues.append(
+                LintIssue(
+                    code=drift.code,
+                    severity=drift.severity,
+                    step_index=drift.index,
+                    message=drift.message,
+                    detail=dict(drift.detail),
+                )
+            )
     state = state or {}
     bot_map = state.get("map_id")
     bot_x = state.get("pos_x")
     bot_y = state.get("pos_y")
+    bot_level: Optional[int] = None
+    if state.get("level") is not None:
+        try:
+            bot_level = int(state["level"])
+        except (ValueError, TypeError):
+            bot_level = None
     env = state.get("environment") if isinstance(state.get("environment"), dict) else {}
     nearby = env.get("nearby") or []
     vitals = state.get("vitals") if isinstance(state.get("vitals"), dict) else {}
@@ -280,7 +304,20 @@ def lint_plan(
                 except (ValueError, TypeError):
                     continue
                 dist_to_mob = math.hypot(tx - ux, ty - uy)
-                if dist_to_mob < aggro_margin_yd:
+                effective_margin = aggro_margin_yd
+                mob_level_raw = unit.get("level")
+                if bot_level is not None and mob_level_raw is not None:
+                    try:
+                        mob_level = int(mob_level_raw)
+                        det_raw = unit.get("detection_yd")
+                        det_yd = 20.0 if det_raw is None else float(det_raw)
+                        effective_margin = max(
+                            aggro_margin_yd,
+                            _integrity.compute_aggro_reach(det_yd, mob_level, bot_level),
+                        )
+                    except (ValueError, TypeError):
+                        effective_margin = aggro_margin_yd
+                if dist_to_mob < effective_margin:
                     level_diff = int(unit.get("level_diff", 0) or 0)
                     severity = "error" if level_diff >= 3 else "warn"
                     issues.append(
@@ -296,9 +333,39 @@ def lint_plan(
                                 "distance": round(dist_to_mob, 2),
                                 "unit": str(unit.get("name", "")),
                                 "level_diff": level_diff,
+                                "threshold": round(effective_margin, 2),
                             },
                         )
                     )
                     break
+
+    norm_steps: List[Dict[str, Any]] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            norm_steps.append({})
+            continue
+        params = step.get("params") if isinstance(step.get("params"), dict) else {}
+        if params:
+            merged = dict(step)
+            for key in ("x", "y", "z", "floor_dz", "straggler_dz", "requires", "produces"):
+                if merged.get(key) is None and params.get(key) is not None:
+                    merged[key] = params[key]
+            norm_steps.append(merged)
+        else:
+            norm_steps.append(step)
+
+    _integ_codes = ("prerequisite_order", "off_floor", "straggler_dz", "too_far_leg")
+    for integ_issue in _integrity.check_plan_integrity(norm_steps):
+        if integ_issue.code not in _integ_codes:
+            continue
+        issues.append(
+            LintIssue(
+                code=integ_issue.code,
+                severity=integ_issue.severity,
+                step_index=integ_issue.index,
+                message=integ_issue.message,
+                detail=dict(integ_issue.detail),
+            )
+        )
 
     return issues

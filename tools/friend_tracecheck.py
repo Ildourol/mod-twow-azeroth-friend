@@ -15,6 +15,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+try:
+    from . import friend_integrity_checks as _integrity
+except ImportError:
+    import friend_integrity_checks as _integrity
+
 STUCK_MOVED_YD = 1.0
 FOLLOW_DIST_YD = 10.0
 
@@ -535,6 +540,99 @@ def score_trace(records: Iterable[Dict[str, Any]], thresholds: Optional[Dict[str
                 {"idle_share": round(share, 3)},
             )
         )
+
+    # 7. Integrity checks (report-only: pass / warn / na)
+    action_events: List[Dict[str, Any]] = []
+    stuck_pair_events: List[Dict[str, Any]] = []
+    for ev in events:
+        data = _event_data(ev)
+        act = data.get("action") if data.get("action") is not None else ev.get("action")
+        if act is not None and str(act).strip():
+            item: Dict[str, Any] = {"action": str(act).strip()}
+            if data.get("ok") is not None:
+                item["ok"] = data["ok"]
+            elif ev.get("ok") is not None:
+                item["ok"] = ev["ok"]
+            elif data.get("reply") == "err" or ev.get("ev") in ("order_refused", "plan_step_failed", "refusal"):
+                item["ok"] = False
+            else:
+                item["ok"] = True
+            target = data.get("target") if data.get("target") is not None else ev.get("target")
+            if target is not None:
+                item["target"] = str(target)
+            action_events.append(item)
+        ev_name = str(ev.get("ev") or ev.get("kind") or ev.get("k") or "").strip().lower()
+        if ev_name in ("stuck", "unstuck"):
+            stuck_pair_events.append({"kind": ev_name})
+
+    if len(action_events) < 4:
+        checks.append(_make_check("action_ping_pong", "na", "fewer than 4 action events recorded"))
+    else:
+        pp_issues = _integrity.check_action_ping_pong(action_events)
+        if pp_issues:
+            checks.append(
+                _make_check(
+                    "action_ping_pong",
+                    "warn",
+                    f"{len(pp_issues)} ping-pong loop(s) detected",
+                    {"count": len(pp_issues), "first": pp_issues[0].message},
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "action_ping_pong",
+                    "pass",
+                    f"no ping-pong loops across {len(action_events)} action event(s)",
+                    {"action_events": len(action_events)},
+                )
+            )
+
+    if not action_events:
+        checks.append(_make_check("bounded_retry", "na", "no action events recorded"))
+    else:
+        br_issues = _integrity.check_bounded_retries(action_events)
+        if br_issues:
+            checks.append(
+                _make_check(
+                    "bounded_retry",
+                    "warn",
+                    f"{len(br_issues)} bounded-retry violation(s) detected",
+                    {"count": len(br_issues), "first": br_issues[0].message},
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "bounded_retry",
+                    "pass",
+                    f"retries bounded across {len(action_events)} action event(s)",
+                    {"action_events": len(action_events)},
+                )
+            )
+
+    if not stuck_pair_events:
+        checks.append(_make_check("stuck_unstuck_pairing", "na", "no stuck/unstuck events recorded"))
+    else:
+        su_issues = _integrity.check_stuck_unstuck_pairing(stuck_pair_events)
+        if su_issues:
+            checks.append(
+                _make_check(
+                    "stuck_unstuck_pairing",
+                    "warn",
+                    f"{len(su_issues)} stuck/unstuck pairing issue(s) detected",
+                    {"count": len(su_issues), "first": su_issues[0].message},
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "stuck_unstuck_pairing",
+                    "pass",
+                    f"all {len(stuck_pair_events)} stuck/unstuck event(s) paired",
+                    {"event_count": len(stuck_pair_events)},
+                )
+            )
 
     counts = {"pass": 0, "fail": 0, "na": 0}
     for chk in checks:
