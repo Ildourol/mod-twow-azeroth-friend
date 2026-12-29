@@ -1478,6 +1478,7 @@ void FeatureFlagRegistry::SeedDefaultsLocked()
     m_flags.emplace("voice_bridge", false);
     m_flags.emplace("companion_diary", true);
     m_flags.emplace("memory_condensation", true);
+    m_flags.emplace("tool_calls", true);
 }
 
 void FeatureFlagRegistry::Set(const std::string& name, bool value)
@@ -2308,6 +2309,184 @@ void CompanionDiary::Clear()
     m_nextId = 1ULL;
     m_totalCondensed = 0ULL;
     m_totalPruned = 0ULL;
+}
+
+// ---------------------------------------------------------------------------
+// v1.7.0 Validated Tool-Call Actions (closed allowlist)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+bool IsCombatDisallowedTool(AllowedToolAction action) noexcept
+{
+    switch (action)
+    {
+        case AllowedToolAction::HearthToInn:
+        case AllowedToolAction::SetCamp:
+        case AllowedToolAction::OfferTrade:
+        case AllowedToolAction::ChallengeDuel:
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
+const char* AllowedToolActionToString(AllowedToolAction a) noexcept
+{
+    switch (a)
+    {
+        case AllowedToolAction::InviteToParty:    return "invite_to_party";
+        case AllowedToolAction::BuffPlayer:       return "buff_player";
+        case AllowedToolAction::ChallengeDuel:    return "challenge_duel";
+        case AllowedToolAction::OfferTrade:       return "offer_trade";
+        case AllowedToolAction::ShareQuest:       return "share_quest";
+        case AllowedToolAction::HearthToInn:      return "hearth_to_inn";
+        case AllowedToolAction::SetCamp:          return "set_camp";
+        case AllowedToolAction::SendMailThankYou: return "send_mail_thank_you";
+        default:                                  return "unknown";
+    }
+}
+
+bool TryParseAllowedToolAction(std::string_view raw, AllowedToolAction& out) noexcept
+{
+    const std::string_view trimmed = TrimAsciiSpace(raw);
+    if (trimmed.empty())
+        return false;
+
+    if (EqualsIgnoreCaseAscii(trimmed, "invite_to_party") || EqualsIgnoreCaseAscii(trimmed, "InviteToParty"))
+    {
+        out = AllowedToolAction::InviteToParty;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "buff_player") || EqualsIgnoreCaseAscii(trimmed, "BuffPlayer"))
+    {
+        out = AllowedToolAction::BuffPlayer;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "challenge_duel") || EqualsIgnoreCaseAscii(trimmed, "ChallengeDuel"))
+    {
+        out = AllowedToolAction::ChallengeDuel;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "offer_trade") || EqualsIgnoreCaseAscii(trimmed, "OfferTrade"))
+    {
+        out = AllowedToolAction::OfferTrade;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "share_quest") || EqualsIgnoreCaseAscii(trimmed, "ShareQuest"))
+    {
+        out = AllowedToolAction::ShareQuest;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "hearth_to_inn") || EqualsIgnoreCaseAscii(trimmed, "HearthToInn"))
+    {
+        out = AllowedToolAction::HearthToInn;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "set_camp") || EqualsIgnoreCaseAscii(trimmed, "SetCamp"))
+    {
+        out = AllowedToolAction::SetCamp;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(trimmed, "send_mail_thank_you") || EqualsIgnoreCaseAscii(trimmed, "SendMailThankYou"))
+    {
+        out = AllowedToolAction::SendMailThankYou;
+        return true;
+    }
+    return false;
+}
+
+std::size_t ToolCallValidator::CooldownKeyHash::operator()(const CooldownKey& key) const noexcept
+{
+    uint64_t x = key.botGuid ^ (static_cast<uint64_t>(key.action) + 0x9e3779b97f4a7c15ULL +
+                                (key.botGuid << 6U) + (key.botGuid >> 2U));
+    return static_cast<std::size_t>(SplitMix64(x));
+}
+
+void ToolCallValidator::SetCooldownMs(uint64_t cooldownMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cooldownMs = cooldownMs;
+}
+
+ToolCallValidation ToolCallValidator::ValidateAndRecord(const ToolCallRequest& req)
+{
+    ToolCallValidation res;
+    res.sanitizedNote = SanitizeFreeText(req.note, kMaxNoteChars);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (req.botGuid == 0ULL)
+    {
+        res.rejectReason = "invalid_bot_guid";
+        ++m_rejectedCount;
+        return res;
+    }
+
+    AllowedToolAction action = AllowedToolAction::BuffPlayer;
+    if (!TryParseAllowedToolAction(req.toolName, action))
+    {
+        res.rejectReason = "tool_not_allowed";
+        ++m_rejectedCount;
+        return res;
+    }
+    res.action = action;
+
+    if (req.inCombat && IsCombatDisallowedTool(action))
+    {
+        res.rejectReason = "disallowed_in_combat";
+        ++m_rejectedCount;
+        return res;
+    }
+
+    const CooldownKey key{req.botGuid, action};
+    if (m_cooldownMs > 0ULL)
+    {
+        auto it = m_lastAllowedMs.find(key);
+        if (it != m_lastAllowedMs.end())
+        {
+            const uint64_t lastMs = it->second;
+            if (req.nowMs < lastMs || (req.nowMs - lastMs) < m_cooldownMs)
+            {
+                res.rejectReason = "cooldown_active";
+                ++m_rejectedCount;
+                return res;
+            }
+        }
+    }
+
+    m_lastAllowedMs[key] = req.nowMs;
+    res.allowed = true;
+    ++m_acceptedCount;
+    return res;
+}
+
+uint64_t ToolCallValidator::AcceptedCount() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_acceptedCount;
+}
+
+uint64_t ToolCallValidator::RejectedCount() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rejectedCount;
+}
+
+std::string ToolCallValidator::BuildToolPromptList() const
+{
+    return "TOOLS:invite_to_party,buff_player,challenge_duel,offer_trade,share_quest,hearth_to_inn,set_camp,send_mail_thank_you";
+}
+
+void ToolCallValidator::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cooldownMs = kDefaultCooldownMs;
+    m_acceptedCount = 0ULL;
+    m_rejectedCount = 0ULL;
+    m_lastAllowedMs.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -3147,6 +3326,8 @@ std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
         << "|llm_paused=" << (IsPaidLlmPaused() ? 1 : 0)
         << "|condensed=" << m_diary.TotalCondensed()
         << "|pruned=" << m_diary.TotalPruned()
+        << "|tools_ok=" << m_tools.AcceptedCount()
+        << "|tools_rej=" << m_tools.RejectedCount()
         << '\n';
 
     // DRIVES|..., PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|...
@@ -3237,6 +3418,7 @@ void AiMmoBridgeRuntime::ResetAll()
     m_fastPathHits.store(0ULL, std::memory_order_relaxed);
     m_diary.Clear();
     m_quotas.Clear();
+    m_tools.Clear();
     m_insights.Clear();
     m_replanGate.Clear();
     m_flags.ResetDefaults();

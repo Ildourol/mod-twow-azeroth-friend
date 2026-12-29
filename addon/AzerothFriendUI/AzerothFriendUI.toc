@@ -2,7 +2,7 @@
 ## Title: |cFF00BFFFAzerothFriend|r UI
 ## Notes: Companion HUD with live state, cognition, action pipeline, Autopilot Monitor, and Playerbot Semantic Bot API v1 inspection (Turtle WoW 1.18.1).
 ## Author: mod-azeroth-friend
-## Version: 1.6.0
+## Version: 1.7.0
 ## SavedVariables: AzerothFriendUIDB
 AzerothFriendProtocol.lua
 AzerothFriendMonitor.lua

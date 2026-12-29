@@ -1358,6 +1358,13 @@ AzerothFriend.AiMmo.Diary.Enable = 1
 AzerothFriend.AiMmo.Diary.MemoryCondensation = 1
 
 #
+#   AzerothFriend.AiMmo.ToolCalls.*
+#       Validated tool-call actions and per-bot cooldown controls.
+#
+AzerothFriend.AiMmo.ToolCalls.Enable = 1
+AzerothFriend.AiMmo.ToolCalls.CooldownSeconds = 30
+
+#
 #   AzerothFriend.AiMmo.CircuitBreaker.*
 #       Exponential backoff bounds (ms) for upstream router failures.
 #

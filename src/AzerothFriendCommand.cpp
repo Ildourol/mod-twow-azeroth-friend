@@ -5098,6 +5098,87 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         handler->PSendSysMessage("[AI-MMO] Condensed %u memories into diary for %s.",
                                  static_cast<unsigned>(memories.size()), botName.c_str());
     }
+    else if (sub == "tool")
+    {
+        std::string botName, toolRest, toolName, tail;
+        splitFirst(rest, botName, toolRest);
+        splitFirst(toolRest, toolName, tail);
+        if (botName.empty() || toolName.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo tool <botName> <toolName> [targetGuid] [note]");
+            return true;
+        }
+        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+
+        uint64_t argTargetGuid = 0;
+        std::string note;
+        if (!tail.empty())
+        {
+            std::string firstTok, afterTok;
+            splitFirst(tail, firstTok, afterTok);
+            bool allDigits = !firstTok.empty();
+            for (unsigned char ch : firstTok)
+            {
+                if (!std::isdigit(ch))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits)
+            {
+                argTargetGuid = static_cast<uint64_t>(std::strtoull(firstTok.c_str(), nullptr, 10));
+                note = afterTok;
+            }
+            else
+            {
+                note = tail;
+            }
+        }
+
+        if (!rt.Flags().Get("tool_calls", true))
+        {
+            rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=tool_calls_disabled", nowMs);
+            handler->PSendSysMessage("[AI-MMO] Tool '%s' REJECTED for %s (tool_calls_disabled).",
+                                     toolName.c_str(), botName.c_str());
+        }
+        else
+        {
+            AzerothFriend::AiMmo::ToolCallRequest req;
+            req.botGuid = targetGuid;
+            req.targetGuid = argTargetGuid;
+            req.toolName = toolName;
+            req.note = note;
+            req.inCombat = targetBot ? targetBot->IsInCombat() : false;
+            req.nowMs = nowMs;
+
+            auto const vr = rt.Tools().ValidateAndRecord(req);
+            if (vr.allowed)
+            {
+                char const* canon = AzerothFriend::AiMmo::AllowedToolActionToString(vr.action);
+                rt.Logs().Push("decision", "Tool OK bot=" + botName + " tool=" + canon, nowMs);
+                handler->PSendSysMessage("[AI-MMO] Tool '%s' ALLOWED for %s (target=%llu)%s%s.",
+                                         canon, botName.c_str(),
+                                         static_cast<unsigned long long>(argTargetGuid),
+                                         vr.sanitizedNote.empty() ? "" : " note=",
+                                         vr.sanitizedNote.c_str());
+            }
+            else
+            {
+                rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=" + vr.rejectReason, nowMs);
+                handler->PSendSysMessage("[AI-MMO] Tool '%s' REJECTED for %s (%s).",
+                                         toolName.c_str(), botName.c_str(), vr.rejectReason.c_str());
+            }
+        }
+    }
     else if (sub == "bot" && !rest.empty())
     {
         if (Player* p = sObjectAccessor.FindPlayerByName(rest.c_str()))
@@ -5117,7 +5198,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
 
 static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
-        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|logs [filter]|clearlogs>", &HandleAiMmo),
+        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|tool <bot> <toolName> [targetGuid] [note]|logs [filter]|clearlogs>", &HandleAiMmo),
         moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
         moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
         moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),

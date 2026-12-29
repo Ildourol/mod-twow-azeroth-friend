@@ -56,6 +56,7 @@ local FLAG_DEFS = {
     { key = "voice_bridge",           title = "Voice Bridge Hook",       desc = "Forward events to voice bridge addon", default = false },
     { key = "companion_diary",        title = "Companion Diary",         desc = "Record structured companion journal",   default = true },
     { key = "memory_condensation",    title = "Memory Condensation",     desc = "Auto-condense older diary memories",    default = true },
+    { key = "tool_calls",             title = "Validated Tool Calls",    desc = "Allow guarded companion tool actions",  default = true },
 }
 
 local RUNTIME_MODES = {
@@ -168,6 +169,8 @@ local state = {
         event_replan = true,
         fast_paths = true,
         two_tier = true,
+        tools_ok = 0,
+        tools_rej = 0,
     },
     ewma = {
         player_sales = 0,
@@ -595,9 +598,11 @@ local function RefreshDrivesTab()
         local ttStr = md.two_tier and (COLORS.SUCCESS .. "ON" .. COLORS.RESET) or (COLORS.MUTED .. "OFF" .. COLORS.RESET)
         mindSummaryText:SetText(
             COLORS.LABEL .. "Mind:  Fast Hits: " .. COLORS.CYAN .. tostring(md.fast_hits or 0) ..
-            COLORS.LABEL .. "    Replans Allowed/Skipped: " .. COLORS.VALUE .. tostring(md.replan_allowed or 0) ..
+            COLORS.LABEL .. "    Replans: " .. COLORS.VALUE .. tostring(md.replan_allowed or 0) ..
             COLORS.MUTED .. "/" .. COLORS.SUCCESS .. tostring(md.replan_skipped or 0) ..
-            COLORS.LABEL .. "    Prefix Cache: " .. pcStr ..
+            COLORS.LABEL .. "    Tools OK/Rej: " .. COLORS.SUCCESS .. tostring(md.tools_ok or 0) ..
+            COLORS.MUTED .. "/" .. COLORS.ALERT .. tostring(md.tools_rej or 0) ..
+            COLORS.LABEL .. "    Prefix: " .. pcStr ..
             COLORS.LABEL .. "    Two-Tier: " .. ttStr .. COLORS.RESET
         )
     end
@@ -1014,6 +1019,8 @@ local function ParseAimmoPayload(body)
             if f.fast_paths ~= nil then state.mind.fast_paths = ToBool(f.fast_paths) end
             if f.two_tier ~= nil then state.mind.two_tier = ToBool(f.two_tier) end
             if f.llm_paused ~= nil then state.llmPaused = ToBool(f.llm_paused) end
+            if f.tools_ok ~= nil then state.mind.tools_ok = tonumber(f.tools_ok) or state.mind.tools_ok end
+            if f.tools_rej ~= nil then state.mind.tools_rej = tonumber(f.tools_rej) or state.mind.tools_rej end
         elseif tag == "DIARY" then
             local entry = {
                 id = f.id or "",

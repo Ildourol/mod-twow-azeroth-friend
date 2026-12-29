@@ -870,6 +870,80 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// v1.7.0 Validated Tool-Call Actions (closed allowlist)
+// ---------------------------------------------------------------------------
+
+enum class AllowedToolAction : uint8_t
+{
+    InviteToParty = 0,
+    BuffPlayer = 1,
+    ChallengeDuel = 2,
+    OfferTrade = 3,
+    ShareQuest = 4,
+    HearthToInn = 5,
+    SetCamp = 6,
+    SendMailThankYou = 7
+};
+
+const char* AllowedToolActionToString(AllowedToolAction a) noexcept;
+bool TryParseAllowedToolAction(std::string_view raw, AllowedToolAction& out) noexcept;
+
+struct ToolCallRequest
+{
+    uint64_t botGuid = 0;
+    uint64_t targetGuid = 0;
+    std::string toolName;
+    std::string note;
+    bool inCombat = false;
+    uint64_t nowMs = 0;
+};
+
+struct ToolCallValidation
+{
+    bool allowed = false;
+    AllowedToolAction action = AllowedToolAction::BuffPlayer;
+    std::string sanitizedNote;
+    std::string rejectReason;
+};
+
+class ToolCallValidator
+{
+public:
+    static constexpr uint64_t kDefaultCooldownMs = 30000ULL;
+    static constexpr std::size_t kMaxNoteChars = 140U;
+
+    void SetCooldownMs(uint64_t cooldownMs);
+    ToolCallValidation ValidateAndRecord(const ToolCallRequest& req);
+    uint64_t AcceptedCount() const noexcept;
+    uint64_t RejectedCount() const noexcept;
+    std::string BuildToolPromptList() const;
+    void Clear();
+
+private:
+    struct CooldownKey
+    {
+        uint64_t botGuid = 0;
+        AllowedToolAction action = AllowedToolAction::BuffPlayer;
+
+        bool operator==(const CooldownKey& other) const noexcept
+        {
+            return botGuid == other.botGuid && action == other.action;
+        }
+    };
+
+    struct CooldownKeyHash
+    {
+        std::size_t operator()(const CooldownKey& key) const noexcept;
+    };
+
+    mutable std::mutex m_mutex;
+    uint64_t m_cooldownMs = kDefaultCooldownMs;
+    uint64_t m_acceptedCount = 0;
+    uint64_t m_rejectedCount = 0;
+    std::unordered_map<CooldownKey, uint64_t, CooldownKeyHash> m_lastAllowedMs;
+};
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -974,6 +1048,10 @@ public:
     HourlyQuotaTracker& Quotas() noexcept { return m_quotas; }
     const HourlyQuotaTracker& Quotas() const noexcept { return m_quotas; }
 
+    // v1.7.0 Validated Tool-Call Actions
+    ToolCallValidator& Tools() noexcept { return m_tools; }
+    const ToolCallValidator& Tools() const noexcept { return m_tools; }
+
     void SetPaidLlmPaused(bool paused);
     bool IsPaidLlmPaused() const noexcept;
 
@@ -1044,6 +1122,7 @@ private:
     EventDrivenReplanGate m_replanGate;
     CompanionDiary m_diary;
     HourlyQuotaTracker m_quotas;
+    ToolCallValidator m_tools;
     VoiceHookCallback m_voiceHookCallback;
     std::atomic<uint64_t> m_voiceLinesEmitted{0};
     std::unordered_map<uint64_t, GoalHierarchy> m_goalHierarchies;

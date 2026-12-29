@@ -114,6 +114,19 @@ Global execution mode defaults to **`native`** (`AzerothFriend.RuntimeMode = "na
 - **`PAUSE PAID LLM` Panic Button & Quotas**: Prominent panic button on the **Options & Budget** tab in `/afai` dispatching `.af aimmo panic on` / `.af aimmo panic off` (synced from `llm_paused=1|0` in `MIND|...` / `BUDGET|...`), paired with per-bot/player hourly quota enforcement.
 - **Companion Diary & Automatic Memory Condensation**: Adds `companion_diary` (default ON) and `memory_condensation` (default ON) toggles plus the 6th **Journal** (`diary`) tab in `/afai` with filter pills (`All | Dungeon | Boss | Wipe | Quest | Social | Condensed`), **Condense Now** (`.af aimmo condense <bot>`), **Refresh** (`.af aimmo diary <bot>`), and mood/type/importance journal entries.
 
+## v1.7.0 Validated Tool-Call Actions
+
+Adds a closed-allowlist `ToolCallValidator` gated by `tool_calls` (`AzerothFriend.AiMmo.ToolCalls.Enable = 1`, `AzerothFriend.AiMmo.ToolCalls.CooldownSeconds = 30`) and `.af aimmo tool <botName> <toolName> [targetGuid] [note]`, with `tools_ok` / `tools_rej` counters surfaced in `MIND|...` and on the **Drives & Rollup** tab in `/afai`:
+
+- **Allowed Tools (8):** `invite_to_party`, `buff_player`, `challenge_duel`, `offer_trade`, `share_quest`, `hearth_to_inn`, `set_camp`, `send_mail_thank_you`.
+- **Safety Rules:**
+  - **Closed allowlist:** Unknown tool names are rejected (`tool_not_allowed`).
+  - **Valid bot required:** `botGuid == 0` is rejected (`invalid_bot_guid`).
+  - **Combat restriction:** `hearth_to_inn`, `set_camp`, `offer_trade`, and `challenge_duel` are rejected while in combat (`disallowed_in_combat`).
+  - **Per-bot, per-tool cooldown:** Enforced via `CooldownSeconds` (default `30`s); repeat calls inside the window are rejected (`cooldown_active`).
+  - **Note sanitization:** Free-text notes are sanitized and capped at `140` characters.
+  - **Feature-flag gate:** Disabling `tool_calls` rejects tool invocations in `.af aimmo tool` (`tool_calls_disabled`).
+
 ## Optional Python Bridge (`tools/`)
 
 Native C++ planning is enabled by default and requires no Python process. For external LLM planning, memory condensation, or tactics plugins, configure the loopback LiveState listener in `mod-twow-azeroth-friend.conf` and run:

@@ -277,6 +277,10 @@ void AzerothFriendConfig::Load()
         flags.Set("voice_bridge", GetConfigBool("AzerothFriend.AiMmo.VoiceBridge.Enable", false));
         flags.Set("companion_diary", GetConfigBool("AzerothFriend.AiMmo.Diary.Enable", true));
         flags.Set("memory_condensation", GetConfigBool("AzerothFriend.AiMmo.Diary.MemoryCondensation", true));
+        flags.Set("tool_calls", GetConfigBool("AzerothFriend.AiMmo.ToolCalls.Enable", true));
+
+        uint32 const toolCooldownSec = GetConfigUInt32("AzerothFriend.AiMmo.ToolCalls.CooldownSeconds", 30);
+        rt.Tools().SetCooldownMs(static_cast<uint64_t>(toolCooldownSec) * 1000ULL);
 
         uint32 const perBotHourlyCalls = GetConfigUInt32("AzerothFriend.AiMmo.Budget.PerBotHourlyCalls", 30);
         uint32 const perPlayerHourlyCalls = GetConfigUInt32("AzerothFriend.AiMmo.Budget.PerPlayerHourlyCalls", 60);
