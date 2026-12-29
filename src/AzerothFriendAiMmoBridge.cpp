@@ -1454,6 +1454,10 @@ void FeatureFlagRegistry::SeedDefaultsLocked()
     m_flags.emplace("bg_cap", true);
     m_flags.emplace("raid_scaling", true);
     m_flags.emplace("auto_fallback", true);
+    m_flags.emplace("event_driven_replan", true);
+    m_flags.emplace("zero_token_fast_paths", true);
+    m_flags.emplace("prompt_prefix_caching", true);
+    m_flags.emplace("two_tier_models", true);
 }
 
 void FeatureFlagRegistry::Set(const std::string& name, bool value)
@@ -1744,6 +1748,217 @@ void AiMmoEventLog::Clear()
     std::lock_guard<std::mutex> lock(m_mutex);
     m_entries.clear();
     m_nextSeq = 1ULL;
+}
+
+// ---------------------------------------------------------------------------
+// v1.5.0 Mind & Efficiency primitives
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+std::string TruncateUtf8Safe(std::string_view input, std::size_t maxBytes)
+{
+    if (input.size() <= maxBytes)
+        return std::string(input);
+
+    std::size_t pos = 0;
+    while (pos < input.size())
+    {
+        const unsigned char lead = static_cast<unsigned char>(input[pos]);
+        const std::size_t charLen = (lead < 0x80U)
+            ? 1U
+            : (std::min)(Utf8CharLength(lead), input.size() - pos);
+        if (pos + charLen > maxBytes)
+            break;
+        pos += charLen;
+    }
+    return std::string(input.substr(0, pos));
+}
+
+bool HasWordToken(std::string_view haystack, std::string_view token) noexcept
+{
+    if (token.empty() || haystack.size() < token.size())
+        return false;
+
+    auto isWordChar = [](unsigned char c) noexcept
+    {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    };
+
+    std::size_t pos = 0;
+    while ((pos = haystack.find(token, pos)) != std::string_view::npos)
+    {
+        const bool leftOk = (pos == 0U) || !isWordChar(static_cast<unsigned char>(haystack[pos - 1U]));
+        const std::size_t endPos = pos + token.size();
+        const bool rightOk = (endPos == haystack.size()) || !isWordChar(static_cast<unsigned char>(haystack[endPos]));
+        if (leftOk && rightOk)
+            return true;
+        pos += 1U;
+    }
+    return false;
+}
+
+} // namespace
+
+bool InsightStore::SetInsight(uint64_t botGuid, uint64_t peerGuid, std::string_view text, uint64_t nowMs)
+{
+    if (botGuid == 0ULL)
+        return false;
+
+    const std::string clean = SanitizeFreeText(text, kMaxInsightChars);
+    if (clean.empty())
+        return false;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto& q = m_insights[botGuid];
+    while (q.size() >= kMaxInsightsPerBot)
+        q.pop_front();
+    q.push_back(InsightEntry{peerGuid, clean, nowMs});
+    return true;
+}
+
+std::vector<std::string> InsightStore::GetInsights(uint64_t botGuid, uint64_t peerGuid, std::size_t maxCount) const
+{
+    std::vector<std::string> out;
+    if (botGuid == 0ULL || peerGuid == 0ULL || maxCount == 0U)
+        return out;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_insights.find(botGuid);
+    if (it == m_insights.end())
+        return out;
+
+    for (auto rit = it->second.rbegin(); rit != it->second.rend() && out.size() < maxCount; ++rit)
+    {
+        if (rit->peerGuid == peerGuid)
+            out.push_back(rit->text);
+    }
+    return out;
+}
+
+void InsightStore::ClearBot(uint64_t botGuid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_insights.erase(botGuid);
+}
+
+void InsightStore::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_insights.clear();
+}
+
+bool EventDrivenReplanGate::ShouldReplan(uint64_t botGuid,
+                                         uint64_t stateSignatureHash,
+                                         std::string_view triggerReason,
+                                         uint64_t nowMs,
+                                         uint64_t minCooldownMs)
+{
+    const std::string_view trimmedReason = TrimAsciiSpace(triggerReason);
+    const bool hasTrigger = !trimmedReason.empty();
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_states.find(botGuid);
+    if (it == m_states.end())
+    {
+        m_states.emplace(botGuid, BotPlanState{stateSignatureHash, nowMs});
+        ++m_allowedReplans;
+        return true;
+    }
+
+    BotPlanState& state = it->second;
+    const bool sigChanged = (state.lastSignatureHash != stateSignatureHash);
+
+    if (hasTrigger || sigChanged)
+    {
+        const bool inCooldown = !hasTrigger && (minCooldownMs > 0ULL) &&
+                                (nowMs >= state.lastReplanMs) &&
+                                ((nowMs - state.lastReplanMs) < minCooldownMs);
+        if (inCooldown)
+        {
+            ++m_skippedReplans;
+            return false;
+        }
+        state.lastSignatureHash = stateSignatureHash;
+        state.lastReplanMs = nowMs;
+        ++m_allowedReplans;
+        return true;
+    }
+
+    ++m_skippedReplans;
+    return false;
+}
+
+uint64_t EventDrivenReplanGate::AllowedReplans() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_allowedReplans;
+}
+
+uint64_t EventDrivenReplanGate::SkippedReplans() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_skippedReplans;
+}
+
+void EventDrivenReplanGate::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_states.clear();
+    m_allowedReplans = 0ULL;
+    m_skippedReplans = 0ULL;
+}
+
+FastPathResult TryZeroTokenFastPath(std::string_view rawMessage)
+{
+    FastPathResult result;
+    const std::string folded = ChatGuard::FoldUtf8Safe(rawMessage, 192U);
+    if (folded.empty())
+        return result;
+
+    // Order matters: check "dismount" before "mount".
+    static constexpr std::array<std::pair<const char*, const char*>, 14> kRules = {{
+        {"dismount", "fast_path:dismount"},
+        {"mount",    "fast_path:mount"},
+        {"buff",     "fast_path:buff"},
+        {"drink",    "fast_path:drink"},
+        {"eat",      "fast_path:eat"},
+        {"wait",     "fast_path:wait"},
+        {"stay",     "fast_path:stay"},
+        {"vendor",   "fast_path:vendor"},
+        {"repair",   "fast_path:repair"},
+        {"follow",   "fast_path:follow"},
+        {"loot",     "fast_path:loot"},
+        {"stop",     "fast_path:stop"},
+        {"attack",   "fast_path:attack"},
+        {"help",     "fast_path:help"}
+    }};
+
+    for (const auto& rule : kRules)
+    {
+        if (HasWordToken(folded, rule.first))
+        {
+            result.matched = true;
+            result.action = rule.first;
+            result.reason = rule.second;
+            return result;
+        }
+    }
+
+    return result;
+}
+
+std::string SelectModelTier(bool isInteractive,
+                            bool isNovel,
+                            const std::string& fastModel,
+                            const std::string& reasoningModel)
+{
+    if ((isInteractive || isNovel) && !reasoningModel.empty())
+        return reasoningModel;
+    if (!fastModel.empty())
+        return fastModel;
+    return std::string();
 }
 
 // ---------------------------------------------------------------------------
@@ -2279,6 +2494,163 @@ bool AiMmoBridgeRuntime::ShouldRunNative(std::string_view subsystem) const
     return EffectiveModeFor(subsystem) == BackendMode::Native;
 }
 
+void AiMmoBridgeRuntime::SetGoalHierarchy(uint64_t botGuid, GoalHierarchy hierarchy)
+{
+    if (botGuid == 0ULL)
+        return;
+
+    hierarchy.longTermArc = SanitizeFreeText(hierarchy.longTermArc, 160U);
+    hierarchy.sessionGoal = SanitizeFreeText(hierarchy.sessionGoal, 160U);
+    hierarchy.immediateAction = SanitizeFreeText(hierarchy.immediateAction, 160U);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_goalHierarchies[botGuid] = std::move(hierarchy);
+}
+
+GoalHierarchy AiMmoBridgeRuntime::GetGoalHierarchy(uint64_t botGuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_goalHierarchies.find(botGuid);
+    if (it != m_goalHierarchies.end())
+        return it->second;
+    return GoalHierarchy{};
+}
+
+void AiMmoBridgeRuntime::RecordFastPathHit() noexcept
+{
+    m_fastPathHits.fetch_add(1ULL, std::memory_order_relaxed);
+}
+
+uint64_t AiMmoBridgeRuntime::FastPathHits() const noexcept
+{
+    return m_fastPathHits.load(std::memory_order_relaxed);
+}
+
+void AiMmoBridgeRuntime::SetTwoTierModels(std::string fastModel, std::string reasoningModel)
+{
+    std::string cleanFast = SanitizeFreeText(fastModel, 96U);
+    std::string cleanReasoning = SanitizeFreeText(reasoningModel, 96U);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_fastModel = std::move(cleanFast);
+    m_reasoningModel = std::move(cleanReasoning);
+}
+
+std::string AiMmoBridgeRuntime::GetFastModel() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_fastModel;
+}
+
+std::string AiMmoBridgeRuntime::GetReasoningModel() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_reasoningModel;
+}
+
+std::string AiMmoBridgeRuntime::BuildGroundedPromptBlock(uint64_t botGuid,
+                                                         MemoryAudience audience,
+                                                         uint64_t peerGuid,
+                                                         bool prefixCachingOrder,
+                                                         std::size_t maxBytes) const
+{
+    if (maxBytes == 0U)
+        return std::string();
+
+    SyntheticProfile profile;
+    DriveVector d;
+    uint32_t level = 1U;
+    GoalHierarchy goals;
+    std::vector<EpisodicReceipt> receipts;
+    std::vector<MemoryEntry> memories;
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto lvlIt = m_levels.find(botGuid);
+        if (lvlIt != m_levels.end())
+            level = lvlIt->second;
+
+        auto profIt = m_profiles.find(botGuid);
+        profile = (profIt != m_profiles.end())
+            ? profIt->second
+            : BuildSyntheticProfile(botGuid, level, 0U);
+
+        auto drvIt = m_drives.find(botGuid);
+        d = (drvIt != m_drives.end()) ? drvIt->second : profile.initialDrives;
+
+        auto goalIt = m_goalHierarchies.find(botGuid);
+        if (goalIt != m_goalHierarchies.end())
+            goals = goalIt->second;
+
+        receipts = m_receiptRing.GetForBot(botGuid);
+        memories = m_memoryFilter.Query(botGuid, audience, peerGuid, 8U);
+    }
+
+    const std::vector<std::string> insights = m_insights.GetInsights(botGuid, peerGuid, 4U);
+
+    // Static cache-friendly prefix: persona / archetype / schedule.
+    std::ostringstream staticOss;
+    staticOss << "PERSONA|bot=" << botGuid
+              << "|arc=" << LifeArcToString(profile.lifeArc)
+              << "|role=" << profile.seedRoleHint
+              << "|sched_start=" << profile.activeStartMinuteUtc
+              << "|sched_dur=" << profile.activeDurationMinutes
+              << "|twink=" << profile.twinkBracket
+              << '\n';
+    const std::string staticBlock = staticOss.str();
+
+    // Dynamic suffix: drives, goal hierarchy, insights, last 6 receipts, audience-isolated memories.
+    std::ostringstream dynOss;
+    dynOss << std::fixed << std::setprecision(2)
+           << "DRIVES|prog=" << d.progression
+           << "|wealth=" << d.wealth
+           << "|pvp=" << d.pvp
+           << "|pve=" << d.pveGroup
+           << "|social=" << d.socialGuild
+           << "|chill=" << d.chillExplore
+           << '\n';
+
+    if (!goals.longTermArc.empty() || !goals.sessionGoal.empty() || !goals.immediateAction.empty())
+    {
+        dynOss << "GOALS|arc=" << SanitizeFreeText(goals.longTermArc, 120U)
+               << "|session=" << SanitizeFreeText(goals.sessionGoal, 120U)
+               << "|now=" << SanitizeFreeText(goals.immediateAction, 120U)
+               << '\n';
+    }
+
+    for (const std::string& insight : insights)
+        dynOss << "INSIGHT|" << SanitizeFreeText(insight, InsightStore::kMaxInsightChars) << '\n';
+
+    for (const EpisodicReceipt& r : receipts)
+    {
+        dynOss << "RECEIPT|act=" << r.activityId
+               << "|adapter=" << SanitizeDiagToken(r.adapter, 24U)
+               << "|ok=" << (r.ok ? 1 : 0)
+               << "|indet=" << (r.indeterminate ? 1 : 0)
+               << "|note=" << SanitizeFreeText(r.note, 64U)
+               << '\n';
+    }
+
+    for (const MemoryEntry& m : memories)
+    {
+        // Defense in depth: never emit OwnerPrivate memories unless exact matching peer and audience.
+        if (m.audience == MemoryAudience::OwnerPrivate)
+        {
+            if (audience != MemoryAudience::OwnerPrivate || peerGuid == 0ULL || m.peerGuid != peerGuid || m.selfOriginated)
+                continue;
+        }
+        dynOss << "MEM|aud=" << MemoryAudienceToString(m.audience)
+               << "|txt=" << SanitizeFreeText(m.summary, 120U)
+               << '\n';
+    }
+
+    const std::string dynamicBlock = dynOss.str();
+    const std::string combined = prefixCachingOrder
+        ? (staticBlock + dynamicBlock)
+        : (dynamicBlock + staticBlock);
+
+    return TruncateUtf8Safe(combined, maxBytes);
+}
+
 std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
                                                            uint64_t nowMs,
                                                            const std::string& logFilter) const
@@ -2340,6 +2712,16 @@ std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
     for (const auto& kv : flags)
         oss << '|' << SanitizeDiagToken(kv.first, 48U) << '=' << (kv.second ? 1 : 0);
     oss << '\n';
+
+    // MIND|...
+    oss << "MIND|fast_hits=" << FastPathHits()
+        << "|replan_allowed=" << m_replanGate.AllowedReplans()
+        << "|replan_skipped=" << m_replanGate.SkippedReplans()
+        << "|prefix_cache=" << (m_flags.Get("prompt_prefix_caching", true) ? 1 : 0)
+        << "|event_replan=" << (m_flags.Get("event_driven_replan", true) ? 1 : 0)
+        << "|fast_paths=" << (m_flags.Get("zero_token_fast_paths", true) ? 1 : 0)
+        << "|two_tier=" << (m_flags.Get("two_tier_models", true) ? 1 : 0)
+        << '\n';
 
     // DRIVES|..., PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|...
     for (const std::string& line : diagLines)
@@ -2403,7 +2785,13 @@ void AiMmoBridgeRuntime::ResetAll()
         m_marketBias.Clear();
         m_budget.ResetBreaker();
         m_rollup.Clear();
+        m_goalHierarchies.clear();
+        m_fastModel.clear();
+        m_reasoningModel.clear();
     }
+    m_fastPathHits.store(0ULL, std::memory_order_relaxed);
+    m_insights.Clear();
+    m_replanGate.Clear();
     m_flags.ResetDefaults();
     m_world.Clear();
     m_world.SetMaxActiveBgBots(defaults.maxActiveBgBots);

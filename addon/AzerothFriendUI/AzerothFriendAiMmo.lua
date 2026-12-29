@@ -47,6 +47,10 @@ local FLAG_DEFS = {
     { key = "bg_cap",                 title = "BG Cap",                  desc = "Enforce max bots in battlegrounds" },
     { key = "raid_scaling",           title = "Raid Scaling",            desc = "Apply dynamic raid size quotas" },
     { key = "auto_fallback",          title = "Auto Fallback",           desc = "Fall back to local drive on errors" },
+    { key = "event_driven_replan",    title = "Event-Driven Replan",     desc = "Skip LLM replans without new events", default = true },
+    { key = "zero_token_fast_paths",  title = "Zero-Token Fast Paths",   desc = "Handle routine steps locally at $0",  default = true },
+    { key = "prompt_prefix_caching",  title = "Prompt Prefix Caching",   desc = "Reuse stable prompt prefix tokens",   default = true },
+    { key = "two_tier_models",        title = "Two-Tier Model Routing",  desc = "Route easy calls to a smaller model", default = true },
 }
 
 local RUNTIME_MODES = {
@@ -148,6 +152,15 @@ local state = {
         failures = 0,
         hours = {},
     },
+    mind = {
+        fast_hits = 0,
+        replan_allowed = 0,
+        replan_skipped = 0,
+        prefix_cache = false,
+        event_replan = true,
+        fast_paths = true,
+        two_tier = true,
+    },
     ewma = {
         player_sales = 0,
         expired = 0,
@@ -174,7 +187,12 @@ local state = {
 }
 
 for i = 1, table.getn(FLAG_DEFS) do
-    state.flags[FLAG_DEFS[i].key] = false
+    local def = FLAG_DEFS[i]
+    if def.default ~= nil then
+        state.flags[def.key] = def.default and true or false
+    else
+        state.flags[def.key] = false
+    end
 end
 for i = 1, ROLLUP_HOURS do
     state.rollup.hours[i] = 0
@@ -196,6 +214,7 @@ local driveBars = {}
 local drivePctTexts = {}
 local receiptRows = {}
 local rollupSummaryText = nil
+local mindSummaryText = nil
 local rollupBars = {}
 
 -- Tab 2 widgets
@@ -510,6 +529,19 @@ local function RefreshDrivesTab()
         )
     end
 
+    if mindSummaryText then
+        local md = state.mind
+        local pcStr = md.prefix_cache and (COLORS.SUCCESS .. "ON" .. COLORS.RESET) or (COLORS.MUTED .. "OFF" .. COLORS.RESET)
+        local ttStr = md.two_tier and (COLORS.SUCCESS .. "ON" .. COLORS.RESET) or (COLORS.MUTED .. "OFF" .. COLORS.RESET)
+        mindSummaryText:SetText(
+            COLORS.LABEL .. "Mind:  Fast Hits: " .. COLORS.CYAN .. tostring(md.fast_hits or 0) ..
+            COLORS.LABEL .. "    Replans Allowed/Skipped: " .. COLORS.VALUE .. tostring(md.replan_allowed or 0) ..
+            COLORS.MUTED .. "/" .. COLORS.SUCCESS .. tostring(md.replan_skipped or 0) ..
+            COLORS.LABEL .. "    Prefix Cache: " .. pcStr ..
+            COLORS.LABEL .. "    Two-Tier: " .. ttStr .. COLORS.RESET
+        )
+    end
+
     local maxBin = 1
     for i = 1, ROLLUP_HOURS do
         local v = tonumber(state.rollup.hours[i]) or 0
@@ -821,6 +853,14 @@ local function ParseAimmoPayload(body)
                     end
                 end
             end
+        elseif tag == "MIND" then
+            if f.fast_hits ~= nil then state.mind.fast_hits = tonumber(f.fast_hits) or state.mind.fast_hits end
+            if f.replan_allowed ~= nil then state.mind.replan_allowed = tonumber(f.replan_allowed) or state.mind.replan_allowed end
+            if f.replan_skipped ~= nil then state.mind.replan_skipped = tonumber(f.replan_skipped) or state.mind.replan_skipped end
+            if f.prefix_cache ~= nil then state.mind.prefix_cache = ToBool(f.prefix_cache) end
+            if f.event_replan ~= nil then state.mind.event_replan = ToBool(f.event_replan) end
+            if f.fast_paths ~= nil then state.mind.fast_paths = ToBool(f.fast_paths) end
+            if f.two_tier ~= nil then state.mind.two_tier = ToBool(f.two_tier) end
         elseif tag == "WORLD" then
             if f.bg_active then state.world.bg_active = tonumber(f.bg_active) or state.world.bg_active end
             if f.bg_cap then state.world.bg_cap = tonumber(f.bg_cap) or state.world.bg_cap end
@@ -1028,10 +1068,13 @@ local function BuildDrivesTab(parent)
     ruTitle:SetText(COLORS.HEADER .. "Since You Left (24h Hourly Rollup)" .. COLORS.RESET)
 
     rollupSummaryText = ruCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    rollupSummaryText:SetPoint("TOPLEFT", ruCard, "TOPLEFT", 10, -28)
+    rollupSummaryText:SetPoint("TOPLEFT", ruCard, "TOPLEFT", 10, -26)
 
-    local chartBg = CreateInnerCard(ruCard, 688, 62)
-    chartBg:SetPoint("BOTTOMLEFT", ruCard, "BOTTOMLEFT", 10, 10)
+    mindSummaryText = ruCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    mindSummaryText:SetPoint("TOPLEFT", ruCard, "TOPLEFT", 10, -40)
+
+    local chartBg = CreateInnerCard(ruCard, 688, 60)
+    chartBg:SetPoint("BOTTOMLEFT", ruCard, "BOTTOMLEFT", 10, 8)
 
     local barW = 22
     local gap = 6
@@ -1052,9 +1095,9 @@ local function BuildFlagsTab(parent)
     info:SetText(COLORS.LABEL .. "Click any toggle to dispatch " .. COLORS.CYAN .. ".af aimmo flag <name> <on|off>" .. COLORS.LABEL .. " immediately." .. COLORS.RESET)
 
     local cardW = 348
-    local cardH = 48
+    local cardH = 40
     local colGap = 12
-    local rowGap = 6
+    local rowGap = 3
 
     for i = 1, table.getn(FLAG_DEFS) do
         local def = FLAG_DEFS[i]
@@ -1068,20 +1111,24 @@ local function BuildFlagsTab(parent)
         card:SetPoint("TOPLEFT", parent, "TOPLEFT", xOff, yOff)
 
         local t = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        t:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -8)
+        t:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -6)
         t:SetText(COLORS.VALUE .. def.title .. COLORS.RESET)
 
         local d = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        d:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -26)
+        d:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -21)
         d:SetWidth(258)
         d:SetJustifyH("LEFT")
         d:SetText(COLORS.MUTED .. def.desc .. COLORS.RESET)
 
         local keyName = def.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoFlag_" .. keyName, card, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 62, 24)
+        AF_SetSize(btn, 62, 22)
         btn:SetPoint("RIGHT", card, "RIGHT", -10, 0)
-        btn:SetText(COLORS.ALERT .. "OFF" .. COLORS.RESET)
+        if state.flags[keyName] then
+            btn:SetText(COLORS.SUCCESS .. "ON" .. COLORS.RESET)
+        else
+            btn:SetText(COLORS.ALERT .. "OFF" .. COLORS.RESET)
+        end
         btn:SetScript("OnClick", function()
             local nextState = not (state.flags[keyName] and true or false)
             state.flags[keyName] = nextState

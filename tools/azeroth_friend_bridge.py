@@ -1339,11 +1339,10 @@ def main() -> int:
                     bot_info['action_catalog'] = cached_catalog
                     bot_info['action_history'] = history
 
-                    with db_mgr.get_connection() as conn:
-                        with conn.cursor() as cur:
-                            plan, thought, speech, api_context = planner.plan_next_actions(
-                                bot_info, state, event, memories, db_cursor=cur
-                            )
+                    # Do not hold a pooled DB connection open across the synchronous LLM HTTP call.
+                    plan, thought, speech, api_context = planner.plan_next_actions(
+                        bot_info, state, event, memories, db_cursor=None
+                    )
 
                     # Context overflow / stale-state deferrals are reported instead
                     # of submitting incomplete instructions to the model.

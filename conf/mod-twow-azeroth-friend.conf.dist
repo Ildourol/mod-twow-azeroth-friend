@@ -1364,3 +1364,33 @@ AzerothFriend.AiMmo.Router.Url = "http://127.0.0.1:8787"
 AzerothFriend.AiMmo.Router.TokenEnvVar = "AIMMO_SIDECAR_TOKEN"
 AzerothFriend.AiMmo.Router.TimeoutMs = 450
 AzerothFriend.AiMmo.Router.MinConfidence = 0.70
+
+#
+#   AzerothFriend.AiMmo.EventDrivenReplan
+#       Replan only on meaningful world/owner events instead of fixed polling.
+#       Default: 1 (enabled)
+#
+AzerothFriend.AiMmo.EventDrivenReplan = 1
+
+#
+#   AzerothFriend.AiMmo.ZeroTokenFastPaths
+#       Handle deterministic low-level reactions locally without LLM token spend.
+#       Default: 1 (enabled)
+#
+AzerothFriend.AiMmo.ZeroTokenFastPaths = 1
+
+#
+#   AzerothFriend.AiMmo.PromptPrefixCaching
+#       Keep static persona prefix first so providers can reuse cached prompt prefixes.
+#       Default: 1 (enabled)
+#
+AzerothFriend.AiMmo.PromptPrefixCaching = 1
+
+#
+#   AzerothFriend.AiMmo.TwoTierModels.*
+#       Route routine/high-frequency calls to FastModel and complex decisions to
+#       ReasoningModel when configured. Empty model names keep AzerothFriend.LLM.Model.
+#
+AzerothFriend.AiMmo.TwoTierModels.Enable = 1
+AzerothFriend.AiMmo.TwoTierModels.FastModel = ""
+AzerothFriend.AiMmo.TwoTierModels.ReasoningModel = ""

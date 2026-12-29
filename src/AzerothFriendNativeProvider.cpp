@@ -4103,6 +4103,25 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         resp.error = "Native provider model is missing (configure AzerothFriend.LLM.Model or AzerothVoices.Model).";
         return resp;
     }
+
+    auto& aiMmoRt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+    std::string activeModel = model;
+    if (aiMmoRt.Flags().Get("two_tier_models", true))
+    {
+        std::string const fastModel = aiMmoRt.GetFastModel();
+        std::string const reasoningModel = aiMmoRt.GetReasoningModel();
+        if (!fastModel.empty() || !reasoningModel.empty())
+        {
+            bool const isInteractive = snap.hasPendingOwnerCommand;
+            bool const isNovel = snap.inCombat;
+            std::string const tiered = Trim(AzerothFriend::AiMmo::SelectModelTier(
+                isInteractive, isNovel,
+                fastModel.empty() ? model : fastModel,
+                reasoningModel.empty() ? model : reasoningModel));
+            if (!tiered.empty())
+                activeModel = tiered;
+        }
+    }
     try
     {
     static thread_local uint32 tls_cachedMaxPlanSteps = 0;
@@ -4127,7 +4146,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
 
     Json const userState = BuildObservationJson(cfg, snap);
 
-    bool const modernModel = UsesModernCompletionLimit(model);
+    bool const modernModel = UsesModernCompletionLimit(activeModel);
     uint32 const baseTokens = cfg.maxTokens > 0 ? cfg.maxTokens : 512u;
     std::string const bracketLower = Lower(Trim(cfg.thinkingBracket));
     uint32 const reasoningHeadroom = (bracketLower == "low") ? 256u : (bracketLower == "high" ? 1200u : 512u);
@@ -4135,13 +4154,26 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         ? std::min<uint32>(4096u, baseTokens + reasoningHeadroom)
         : baseTokens;
 
-    std::string const userStateJson = userState.dump();
+    bool const prefixCaching = aiMmoRt.Flags().Get("prompt_prefix_caching", true);
+    std::string const groundedBlock = SanitizeUtf8(aiMmoRt.BuildGroundedPromptBlock(
+        snap.botGuid,
+        AzerothFriend::AiMmo::MemoryAudience::Public,
+        0,
+        prefixCaching,
+        768));
+
+    std::string userStateJson = userState.dump();
+    if (!groundedBlock.empty())
+        userStateJson = prefixCaching
+            ? (groundedBlock + "\n" + userStateJson)
+            : (userStateJson + "\n" + groundedBlock);
+
     resp.promptTokensEst = static_cast<uint32>((systemPrompt.size() + userStateJson.size() + 3) / 4);
     Json payload;
     if (IsResponsesEndpointPath(parsed.path))
     {
         payload = {
-            {"model", model},
+            {"model", activeModel},
             {"instructions", systemPrompt},
             {"input", userStateJson},
             {"max_output_tokens", tokenLimit}
@@ -4152,7 +4184,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     else
     {
         payload = {
-            {"model", model},
+            {"model", activeModel},
             {"response_format", {{"type", "json_object"}}},
             {"messages", Json::array({
                 {{"role", "system"}, {"content", systemPrompt}},

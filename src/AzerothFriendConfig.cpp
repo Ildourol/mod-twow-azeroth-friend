@@ -269,6 +269,14 @@ void AzerothFriendConfig::Load()
         flags.Set("emergent_twinks", GetConfigBool("AzerothFriend.AiMmo.EmergentTwinks", false));
         flags.Set("chat_guard", GetConfigBool("AzerothFriend.AiMmo.ChatGuard.Enable", true));
         flags.Set("overnight_chat", GetConfigBool("AzerothFriend.AiMmo.ChatGuard.OvernightChat", false));
+        flags.Set("event_driven_replan", GetConfigBool("AzerothFriend.AiMmo.EventDrivenReplan", true));
+        flags.Set("zero_token_fast_paths", GetConfigBool("AzerothFriend.AiMmo.ZeroTokenFastPaths", true));
+        flags.Set("prompt_prefix_caching", GetConfigBool("AzerothFriend.AiMmo.PromptPrefixCaching", true));
+        flags.Set("two_tier_models", GetConfigBool("AzerothFriend.AiMmo.TwoTierModels.Enable", true));
+
+        std::string const fastModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.FastModel", ""));
+        std::string const reasoningModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.ReasoningModel", ""));
+        rt.SetTwoTierModels(fastModel, reasoningModel);
 
         AzerothFriend::AiMmo::AiMmoRuntimeOptions opt = rt.GetOptions();
         opt.globalChatCooldownMs = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.GlobalCooldownMs", 22000);

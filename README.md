@@ -96,6 +96,18 @@ Global execution mode defaults to **`native`** (`AzerothFriend.RuntimeMode = "na
 | `AzerothFriend.Mode.Logs` | inherits global | AI-MMO telemetry & log pipeline |
 | `AzerothFriend.Mode.Privacy` | inherits global | Whisper audience isolation & privacy |
 
+## v1.5.0 Mind & Efficiency Upgrades
+
+- **Grounded Prompts**: Feeds current drives, recent receipts, and relevant memories directly into planner prompts.
+- **Distilled Insights**: Compresses recurring companion experiences into compact, reusable insights.
+- **Goal Hierarchy**: Organizes companion intent across layered goals for steadier long-horizon behavior.
+- **Event-Driven Replanning**: Skips redundant LLM replans when no meaningful new event has occurred (`event_driven_replan`, default ON).
+- **Zero-Token Fast Paths**: Resolves routine actions locally at zero token cost (`zero_token_fast_paths`, default ON).
+- **Prompt Prefix Caching**: Reuses stable prompt prefixes to cut repeated input tokens (`prompt_prefix_caching`, default ON).
+- **Priority Lanes**: Separates urgent interactions from background autonomy work to keep responses snappy.
+- **Two-Tier Models**: Routes simpler decisions to a lighter model while reserving stronger models for complex calls (`two_tier_models`, default ON).
+- **Python DB-Release-Before-HTTP**: Releases database connections before outbound HTTP calls in the optional Python bridge to avoid holding locks during latency.
+
 ## Optional Python Bridge (`tools/`)
 
 Native C++ planning is enabled by default and requires no Python process. For external LLM planning, memory condensation, or tactics plugins, configure the loopback LiveState listener in `mod-twow-azeroth-friend.conf` and run:

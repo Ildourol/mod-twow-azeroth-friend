@@ -14,6 +14,7 @@
 #define AZEROTH_FRIEND_AI_MMO_BRIDGE_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -665,6 +666,92 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// v1.5.0 Mind & Efficiency primitives
+// ---------------------------------------------------------------------------
+
+struct GoalHierarchy
+{
+    std::string longTermArc;
+    std::string sessionGoal;
+    std::string immediateAction;
+    uint64_t updatedAtMs = 0;
+};
+
+class InsightStore
+{
+public:
+    static constexpr std::size_t kMaxInsightChars = 240;
+    static constexpr std::size_t kMaxInsightsPerBot = 16;
+
+    // Stores a distilled 1-2 sentence insight scoped strictly to (botGuid, peerGuid).
+    // Strips control characters/newlines and caps length at 240 bytes (UTF-8 safe).
+    bool SetInsight(uint64_t botGuid, uint64_t peerGuid, std::string_view text, uint64_t nowMs);
+
+    // Returns up to maxCount newest insights strictly matching (botGuid, peerGuid).
+    std::vector<std::string> GetInsights(uint64_t botGuid, uint64_t peerGuid, std::size_t maxCount = 6) const;
+
+    void ClearBot(uint64_t botGuid);
+    void Clear();
+
+private:
+    struct InsightEntry
+    {
+        uint64_t peerGuid = 0;
+        std::string text;
+        uint64_t updatedAtMs = 0;
+    };
+
+    mutable std::mutex m_mutex;
+    std::unordered_map<uint64_t, std::deque<InsightEntry>> m_insights;
+};
+
+class EventDrivenReplanGate
+{
+public:
+    // Returns true when stateSignatureHash changed OR triggerReason is non-empty
+    // (or on the bot's initial evaluation). Suppresses redundant identical timer ticks
+    // and tracks allowed vs skipped replans.
+    bool ShouldReplan(uint64_t botGuid,
+                      uint64_t stateSignatureHash,
+                      std::string_view triggerReason,
+                      uint64_t nowMs,
+                      uint64_t minCooldownMs = 15000);
+
+    uint64_t AllowedReplans() const noexcept;
+    uint64_t SkippedReplans() const noexcept;
+    void Clear();
+
+private:
+    struct BotPlanState
+    {
+        uint64_t lastSignatureHash = 0;
+        uint64_t lastReplanMs = 0;
+    };
+
+    mutable std::mutex m_mutex;
+    std::unordered_map<uint64_t, BotPlanState> m_states;
+    uint64_t m_allowedReplans = 0;
+    uint64_t m_skippedReplans = 0;
+};
+
+struct FastPathResult
+{
+    bool matched = false;
+    std::string action;
+    std::string reason;
+};
+
+// Matches common player requests at $0 (< 1 ms) without calling an LLM.
+FastPathResult TryZeroTokenFastPath(std::string_view rawMessage);
+
+// Two-tier model router: returns reasoningModel when interactive or novel and non-empty,
+// otherwise returns fastModel if non-empty.
+std::string SelectModelTier(bool isInteractive,
+                            bool isNovel,
+                            const std::string& fastModel,
+                            const std::string& reasoningModel);
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -731,6 +818,29 @@ public:
     AiMmoEventLog& Logs() noexcept { return m_logs; }
     const AiMmoEventLog& Logs() const noexcept { return m_logs; }
 
+    // v1.5.0 Mind & Efficiency subsystems
+    InsightStore& Insights() noexcept { return m_insights; }
+    const InsightStore& Insights() const noexcept { return m_insights; }
+
+    EventDrivenReplanGate& ReplanGate() noexcept { return m_replanGate; }
+    const EventDrivenReplanGate& ReplanGate() const noexcept { return m_replanGate; }
+
+    void SetGoalHierarchy(uint64_t botGuid, GoalHierarchy hierarchy);
+    GoalHierarchy GetGoalHierarchy(uint64_t botGuid) const;
+
+    std::string BuildGroundedPromptBlock(uint64_t botGuid,
+                                         MemoryAudience audience,
+                                         uint64_t peerGuid,
+                                         bool prefixCachingOrder = true,
+                                         std::size_t maxBytes = 1024) const;
+
+    void RecordFastPathHit() noexcept;
+    uint64_t FastPathHits() const noexcept;
+
+    void SetTwoTierModels(std::string fastModel, std::string reasoningModel);
+    std::string GetFastModel() const;
+    std::string GetReasoningModel() const;
+
     AiMmoRuntimeOptions GetOptions() const;
     void SetOptions(AiMmoRuntimeOptions opt);
     bool ApplyOptionKV(const std::string& key, const std::string& value, std::string& outError);
@@ -789,6 +899,12 @@ private:
     WorldOrchestrator m_world;
     DemoAcceptanceGates m_gates;
     AiMmoEventLog m_logs;
+    InsightStore m_insights;
+    EventDrivenReplanGate m_replanGate;
+    std::unordered_map<uint64_t, GoalHierarchy> m_goalHierarchies;
+    std::atomic<uint64_t> m_fastPathHits{0};
+    std::string m_fastModel;
+    std::string m_reasoningModel;
 };
 
 } // namespace AiMmo
