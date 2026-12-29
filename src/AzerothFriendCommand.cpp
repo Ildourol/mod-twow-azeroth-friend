@@ -2,7 +2,9 @@
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendActionRegistry.h"
 #include "AzerothFriendAiControl.h"
+#include "AzerothFriendAiMmoBridge.h"
 #include "AzerothFriendAutopilot.h"
+#include <chrono>
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
@@ -4868,8 +4870,124 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         command.ModuleHandler = handler;
         return command;
     };
-    static ChatCommand azerothFriendSubCommandTable[] = {
+    static bool HandleAiMmo(ChatHandler* handler, char* args)
+{
+    Player* player = handler ? handler->GetSession()->GetPlayer() : nullptr;
+    if (!player)
+        return false;
+
+    auto const nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+
+    std::string raw = args ? args : "";
+    auto trimStr = [](std::string& s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    };
+    trimStr(raw);
+
+    auto splitFirst = [&](std::string const& in, std::string& head, std::string& tail) {
+        size_t const sp = in.find(' ');
+        if (sp == std::string::npos) { head = in; tail.clear(); }
+        else { head = in.substr(0, sp); tail = in.substr(sp + 1); trimStr(tail); }
+    };
+
+    std::string sub, rest;
+    splitFirst(raw, sub, rest);
+    for (char& ch : sub) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+    bool const isMutation = (sub == "flag" || sub == "set" || sub == "gate" || sub == "reconcile" || sub == "clearlogs");
+    if (isMutation && handler->GetSession()->GetSecurity() < SEC_DEVELOPER)
+    {
+        handler->SendSysMessage("[AI-MMO] Modifying global AI-MMO flags/options requires GM/developer access.");
+        return true;
+    }
+
+    uint64_t targetGuid = 0;
+    Player* targetBot = nullptr;
+
+    if (sub == "flag")
+    {
+        std::string name, val;
+        splitFirst(rest, name, val);
+        if (name.empty() || val.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo flag <name> <on|off>");
+            return true;
+        }
+        for (char& ch : val) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        bool const on = (val == "on" || val == "1" || val == "true");
+        rt.Flags().Set(name, on);
+        rt.Logs().Push("system", "Flag " + name + "=" + (on ? "on" : "off"), nowMs);
+        handler->PSendSysMessage("[AI-MMO] Flag '%s' set to %s.", name.c_str(), on ? "ON" : "OFF");
+    }
+    else if (sub == "set")
+    {
+        std::string key, val;
+        splitFirst(rest, key, val);
+        std::string err;
+        if (key.empty() || val.empty() || !rt.ApplyOptionKV(key, val, err))
+        {
+            handler->PSendSysMessage("[AI-MMO] %s", err.empty() ? "Usage: .af aimmo set <key> <value>" : err.c_str());
+            return true;
+        }
+        rt.Logs().Push("system", "Option " + key + "=" + val, nowMs);
+        handler->PSendSysMessage("[AI-MMO] Option '%s' updated to '%s'.", key.c_str(), val.c_str());
+    }
+    else if (sub == "gate")
+    {
+        std::string gateName, statusAndNote, status, note;
+        splitFirst(rest, gateName, statusAndNote);
+        splitFirst(statusAndNote, status, note);
+        if (gateName.empty() || status.empty() || !rt.Gates().SetGate(gateName, status, note, nowMs))
+        {
+            handler->SendSysMessage("Usage: .af aimmo gate <name> <pending|passed|failed> [note]");
+            return true;
+        }
+        rt.Logs().Push("system", "Gate " + gateName + "=" + status, nowMs);
+        handler->PSendSysMessage("[AI-MMO] Gate '%s' set to %s.", gateName.c_str(), status.c_str());
+    }
+    else if (sub == "reconcile")
+    {
+        std::string botName, actStr;
+        splitFirst(rest, botName, actStr);
+        uint64_t actId = static_cast<uint64_t>(std::strtoull(actStr.c_str(), nullptr, 10));
+        uint64_t bGuid = 0;
+        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+            bGuid = p->GetObjectGuid().GetCounter();
+        else
+            bGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        bool const ok = (bGuid != 0) && rt.ReconcileActivity(bGuid, actId);
+        rt.Logs().Push("system", ok ? "Reconciled indeterminate lock" : "Reconcile miss", nowMs);
+        handler->PSendSysMessage("[AI-MMO] Reconcile %s.", ok ? "cleared lock" : "found no matching lock");
+        targetGuid = bGuid;
+    }
+    else if (sub == "clearlogs")
+    {
+        rt.Logs().Clear();
+        handler->SendSysMessage("[AI-MMO] Live event log cleared.");
+    }
+    else if (sub == "bot" && !rest.empty())
+    {
+        if (Player* p = sObjectAccessor.FindPlayerByName(rest.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+    }
+
+    std::string const logFilter = (sub == "logs") ? rest : "";
+    std::string const payload = rt.BuildAddonTelemetryPayload(targetGuid, nowMs, logFilter);
+    AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", payload, player);
+    if (sub.empty() || sub == "status")
+        handler->SendSysMessage("[AI-MMO] Telemetry synced to AzerothFriendUI (/afai).");
+    return true;
+}
+
+static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
+        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|gate <name> <status> [note]|reconcile <bot> <id>|logs [filter]|clearlogs>", &HandleAiMmo),
         moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
         moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
         moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),

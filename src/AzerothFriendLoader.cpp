@@ -1,5 +1,6 @@
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendAiControl.h"
+#include "AzerothFriendAiMmoBridge.h"
 #include "AzerothFriendAutopilot.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
@@ -26,6 +27,7 @@
 #include "ObjectAccessor.h"
 #include "ScriptObjects.h"
 #include "WorldSession.h"
+#include <chrono>
 #include <ctime>
 #include <exception>
 #include <memory>
@@ -60,6 +62,10 @@ public:
         SyncAutopilotRuntime();
         sAFLiveState->Start();
         sAFNativeProvider->Start();
+        AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Logs().Push(
+            "system", "Module initialized",
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()));
         AF_LOG_INFO("[AzerothFriend] Module initialized.");
     }
 
@@ -114,6 +120,14 @@ public:
             sAFNativeProvider->Update(diff);
             Monitor_Update(diff);
             Autopilot_Update(diff);
+
+            static uint32 s_aimmoDecayElapsed = 0;
+            s_aimmoDecayElapsed += diff;
+            if (s_aimmoDecayElapsed >= 300000)
+            {
+                s_aimmoDecayElapsed = 0;
+                AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().RevertMarketBiases();
+            }
 
             _environmentElapsed += diff;
             if (_environmentElapsed < 1000)

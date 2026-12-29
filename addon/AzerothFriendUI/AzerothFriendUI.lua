@@ -6509,6 +6509,12 @@ SlashCmdList["AZEROTHFRIEND"] = function(arg)
     local cmd = string.lower(raw)
     local s = GetSettings()
 
+    if head and (string.lower(head) == "ai" or string.lower(head) == "aimmo" or string.lower(head) == "brain") then
+        if AFShowAiMmo then
+            AFShowAiMmo(tail or "")
+        end
+        return
+    end
     if AFShowInspector and (cmd == "gear" or cmd == "bags" or cmd == "diag") then
         AFShowInspector(cmd)
     elseif cmd == "" or cmd == "hud" or cmd == "dashboard" then

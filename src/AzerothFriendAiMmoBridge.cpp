@@ -98,6 +98,179 @@ bool ContainsToken(std::string_view haystack, std::string_view needle) noexcept
     return haystack.find(needle) != std::string_view::npos;
 }
 
+int32_t ClampInt32(int32_t value, int32_t lo, int32_t hi) noexcept
+{
+    return (std::max)(lo, (std::min)(hi, value));
+}
+
+uint32_t ClampUint32(uint32_t value, uint32_t lo, uint32_t hi) noexcept
+{
+    return (std::max)(lo, (std::min)(hi, value));
+}
+
+std::string ToLowerAscii(std::string_view input)
+{
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input)
+        out.push_back(AsciiToLower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string SanitizeFreeText(std::string_view input, std::size_t maxLen)
+{
+    std::string out;
+    out.reserve((std::min)(input.size(), maxLen));
+    bool lastWasSpace = false;
+    std::size_t i = 0;
+    while (i < input.size() && out.size() < maxLen)
+    {
+        const unsigned char ch = static_cast<unsigned char>(input[i]);
+        if (ch < 0x80U)
+        {
+            if (ch == '|' || ch == '\r' || ch == '\n' || ch == '\t' || ch < 0x20U || ch == 0x7FU)
+            {
+                if (!out.empty() && !lastWasSpace && out.size() < maxLen)
+                {
+                    out.push_back(' ');
+                    lastWasSpace = true;
+                }
+            }
+            else if (ch == ' ')
+            {
+                if (!out.empty() && !lastWasSpace && out.size() < maxLen)
+                {
+                    out.push_back(' ');
+                    lastWasSpace = true;
+                }
+            }
+            else
+            {
+                out.push_back(static_cast<char>(ch));
+                lastWasSpace = false;
+            }
+            ++i;
+        }
+        else
+        {
+            const std::size_t charLen = (std::min)(Utf8CharLength(ch), input.size() - i);
+            if (out.size() + charLen > maxLen)
+                break;
+            out.append(input.data() + i, charLen);
+            lastWasSpace = false;
+            i += charLen;
+        }
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+std::string SanitizeEnvVarName(std::string_view input)
+{
+    std::string out;
+    out.reserve((std::min)(input.size(), static_cast<std::size_t>(64)));
+    for (std::size_t i = 0; i < input.size() && out.size() < 64U; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(input[i]);
+        const bool ok =
+            (c >= 'a' && c <= 'z') ||
+            (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') ||
+            c == '_';
+        if (ok)
+            out.push_back(static_cast<char>(c));
+    }
+    return out.empty() ? std::string("AIMMO_SIDECAR_TOKEN") : out;
+}
+
+std::string SanitizeRouterUrl(std::string_view input)
+{
+    std::string clean = SanitizeFreeText(input, 200U);
+    if (clean.empty())
+        return std::string("http://127.0.0.1:8787");
+
+    // Strip any URL userinfo (user:pass@) so credentials never enter config telemetry.
+    const std::size_t schemePos = clean.find("://");
+    if (schemePos != std::string::npos)
+    {
+        const std::size_t authorityStart = schemePos + 3U;
+        const std::size_t pathStart = clean.find('/', authorityStart);
+        const std::size_t atPos = clean.find('@', authorityStart);
+        if (atPos != std::string::npos && (pathStart == std::string::npos || atPos < pathStart))
+            clean.erase(authorityStart, (atPos + 1U) - authorityStart);
+    }
+    return clean;
+}
+
+std::string NormalizeEventCategory(std::string_view category)
+{
+    const std::string lower = ToLowerAscii(category);
+    if (lower == "decision" || lower == "fallback" || lower == "chat" ||
+        lower == "budget" || lower == "market" || lower == "system")
+        return lower;
+    return std::string("system");
+}
+
+bool ParseUint32Strict(const std::string& value, uint32_t& out)
+{
+    if (value.empty() || value[0] == '-')
+        return false;
+    try
+    {
+        std::size_t consumed = 0;
+        const unsigned long long parsed = std::stoull(value, &consumed, 10);
+        if (consumed != value.size() || parsed > static_cast<unsigned long long>((std::numeric_limits<uint32_t>::max)()))
+            return false;
+        out = static_cast<uint32_t>(parsed);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool ParseInt32Strict(const std::string& value, int32_t& out)
+{
+    if (value.empty())
+        return false;
+    try
+    {
+        std::size_t consumed = 0;
+        const long long parsed = std::stoll(value, &consumed, 10);
+        if (consumed != value.size() ||
+            parsed < static_cast<long long>((std::numeric_limits<int32_t>::min)()) ||
+            parsed > static_cast<long long>((std::numeric_limits<int32_t>::max)()))
+            return false;
+        out = static_cast<int32_t>(parsed);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool ParseDoubleStrict(const std::string& value, double& out)
+{
+    if (value.empty())
+        return false;
+    try
+    {
+        std::size_t consumed = 0;
+        const double parsed = std::stod(value, &consumed);
+        if (consumed != value.size() || !std::isfinite(parsed))
+            return false;
+        out = parsed;
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1220,358 @@ void HourlyActivityRollup::Clear() noexcept
 }
 
 // ---------------------------------------------------------------------------
+// Runtime options
+// ---------------------------------------------------------------------------
+
+void AiMmoRuntimeOptions::Clamp()
+{
+    const std::string mode = ToLowerAscii(routerMode);
+    if (mode == "local_drive" || mode == "openai_compat" || mode == "external_router")
+        routerMode = mode;
+    else
+        routerMode = "local_drive";
+
+    routerUrl = SanitizeRouterUrl(routerUrl);
+    tokenEnvVar = SanitizeEnvVarName(tokenEnvVar);
+
+    timeoutMs = ClampUint32(timeoutMs, 50U, 30000U);
+    dailyBudgetUsd = std::isfinite(dailyBudgetUsd) ? ClampDouble(dailyBudgetUsd, 0.0, 10000.0) : 0.0;
+    interactiveReserveFraction = ClampDouble(interactiveReserveFraction, 0.0, 0.95);
+    minConfidence = ClampDouble(minConfidence, 0.0, 1.0);
+    maxPricingBiasPct = ClampInt32(maxPricingBiasPct, 0, 50);
+    maxReplyChainDepth = ClampUint32(maxReplyChainDepth, 0U, 10U);
+    maxActiveBgBots = ClampUint32(maxActiveBgBots, 0U, 1000U);
+    maxRaidSize = ClampUint32(maxRaidSize, 5U, 40U);
+
+    globalChatCooldownMs = ClampUint32(globalChatCooldownMs, 0U, 3600000U);
+    zoneChatCooldownMs = ClampUint32(zoneChatCooldownMs, 0U, 3600000U);
+    botPublicCooldownMs = ClampUint32(botPublicCooldownMs, 0U, 86400000U);
+    botReplyCooldownMs = ClampUint32(botReplyCooldownMs, 0U, 3600000U);
+
+    orphanReaperIntervalMs = ClampUint32(orphanReaperIntervalMs, 1000U, 600000U);
+    orphanAliveTimeoutMs = ClampUint32(orphanAliveTimeoutMs, 5000U, 3600000U);
+    orphanDeadTimeoutMs = ClampUint32(orphanDeadTimeoutMs, 5000U, 3600000U);
+    orphanReaperBatchSize = ClampUint32(orphanReaperBatchSize, 1U, 256U);
+}
+
+// ---------------------------------------------------------------------------
+// Thread-safe feature flag registry
+// ---------------------------------------------------------------------------
+
+FeatureFlagRegistry::FeatureFlagRegistry()
+{
+    SeedDefaultsLocked();
+}
+
+void FeatureFlagRegistry::SeedDefaultsLocked()
+{
+    m_flags.clear();
+    m_flags.emplace("enable", false);
+    m_flags.emplace("local_drive", true);
+    m_flags.emplace("drive_arbitration", false);
+    m_flags.emplace("emergent_twinks", false);
+    m_flags.emplace("chat_guard", true);
+    m_flags.emplace("overnight_chat", false);
+    m_flags.emplace("strict_whisper_privacy", true);
+    m_flags.emplace("ewma_market", true);
+    m_flags.emplace("budget_fail_closed", true);
+    m_flags.emplace("orphan_reaper", true);
+    m_flags.emplace("bg_cap", true);
+    m_flags.emplace("raid_scaling", true);
+    m_flags.emplace("auto_fallback", true);
+}
+
+void FeatureFlagRegistry::Set(const std::string& name, bool value)
+{
+    const std::string key = ToLowerAscii(SanitizeDiagToken(name, 48U));
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_flags[key] = value;
+}
+
+bool FeatureFlagRegistry::Get(const std::string& name, bool fallback) const
+{
+    const std::string key = ToLowerAscii(SanitizeDiagToken(name, 48U));
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_flags.find(key);
+    return (it == m_flags.end()) ? fallback : it->second;
+}
+
+std::vector<std::pair<std::string, bool>> FeatureFlagRegistry::List() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::pair<std::string, bool>> out;
+    out.reserve(m_flags.size());
+    for (const auto& kv : m_flags)
+        out.push_back(kv);
+    return out;
+}
+
+void FeatureFlagRegistry::ResetDefaults()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SeedDefaultsLocked();
+}
+
+// ---------------------------------------------------------------------------
+// World orchestrator (BG cap, raid quota scaling, orphan dungeon reaper)
+// ---------------------------------------------------------------------------
+
+WorldOrchestrator::WorldOrchestrator(uint32_t maxActiveBgBots)
+    : m_maxActiveBgBots(ClampUint32(maxActiveBgBots, 0U, 1000U))
+{
+}
+
+bool WorldOrchestrator::TryReserveBgSlot(uint64_t botGuid)
+{
+    if (botGuid == 0ULL)
+        return false;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_activeBgBots.find(botGuid) != m_activeBgBots.end())
+        return true;
+
+    if (m_activeBgBots.size() >= static_cast<std::size_t>(m_maxActiveBgBots))
+        return false;
+
+    m_activeBgBots.emplace(botGuid, static_cast<uint8_t>(1U));
+    return true;
+}
+
+void WorldOrchestrator::ReleaseBgSlot(uint64_t botGuid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_activeBgBots.erase(botGuid);
+}
+
+std::size_t WorldOrchestrator::ActiveBgBotCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_activeBgBots.size();
+}
+
+uint32_t WorldOrchestrator::MaxActiveBgBots() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_maxActiveBgBots;
+}
+
+void WorldOrchestrator::SetMaxActiveBgBots(uint32_t maxBots)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_maxActiveBgBots = ClampUint32(maxBots, 0U, 1000U);
+}
+
+WorldOrchestrator::GroupQuota WorldOrchestrator::ComputeGroupQuota(bool isRaid, uint32_t maxRaidSize) noexcept
+{
+    if (!isRaid)
+        return GroupQuota{1U, 1U, 3U, 5U};
+
+    if (maxRaidSize <= 10U)
+        return GroupQuota{2U, 2U, 6U, 10U};
+
+    if (maxRaidSize <= 20U)
+        return GroupQuota{2U, 4U, 14U, 20U};
+
+    return GroupQuota{4U, 8U, 28U, 40U};
+}
+
+void WorldOrchestrator::ConfigureOrphanReaper(uint32_t aliveTimeoutMs, uint32_t deadTimeoutMs, uint32_t batchSize)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_orphanAliveTimeoutMs = ClampUint32(aliveTimeoutMs, 5000U, 3600000U);
+    m_orphanDeadTimeoutMs = ClampUint32(deadTimeoutMs, 5000U, 3600000U);
+    m_orphanReaperBatchSize = ClampUint32(batchSize, 1U, 256U);
+}
+
+void WorldOrchestrator::TrackDungeonOccupant(uint64_t botGuid,
+                                             uint32_t instanceId,
+                                             bool isAlive,
+                                             bool hasHumanInInstance,
+                                             uint64_t nowMs)
+{
+    if (botGuid == 0ULL)
+        return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto& occ = m_dungeonOccupants[botGuid];
+    if (occ.instanceId != instanceId || hasHumanInInstance || occ.lastSeenMs == 0ULL)
+        occ.lastSeenMs = nowMs;
+    occ.instanceId = instanceId;
+    occ.isAlive = isAlive;
+    occ.hasHumanInInstance = hasHumanInInstance;
+}
+
+void WorldOrchestrator::RemoveDungeonOccupant(uint64_t botGuid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_dungeonOccupants.erase(botGuid);
+}
+
+std::vector<uint64_t> WorldOrchestrator::CollectOrphansToEvacuate(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<uint64_t> toEvacuate;
+    toEvacuate.reserve((std::min)(m_dungeonOccupants.size(), static_cast<std::size_t>(m_orphanReaperBatchSize)));
+
+    for (auto it = m_dungeonOccupants.begin();
+         it != m_dungeonOccupants.end() && toEvacuate.size() < static_cast<std::size_t>(m_orphanReaperBatchSize);)
+    {
+        const DungeonOccupant& occ = it->second;
+        if (occ.hasHumanInInstance)
+        {
+            ++it;
+            continue;
+        }
+
+        const uint64_t timeoutMs = static_cast<uint64_t>(occ.isAlive ? m_orphanAliveTimeoutMs : m_orphanDeadTimeoutMs);
+        if (nowMs >= occ.lastSeenMs && (nowMs - occ.lastSeenMs) >= timeoutMs)
+        {
+            toEvacuate.push_back(it->first);
+            it = m_dungeonOccupants.erase(it);
+            ++m_totalOrphansEvacuated;
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    return toEvacuate;
+}
+
+std::size_t WorldOrchestrator::TrackedDungeonOccupantCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_dungeonOccupants.size();
+}
+
+uint64_t WorldOrchestrator::TotalOrphansEvacuated() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_totalOrphansEvacuated;
+}
+
+void WorldOrchestrator::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_activeBgBots.clear();
+    m_dungeonOccupants.clear();
+    m_totalOrphansEvacuated = 0ULL;
+}
+
+// ---------------------------------------------------------------------------
+// Demo acceptance gates (5 fixed gates)
+// ---------------------------------------------------------------------------
+
+DemoAcceptanceGates::DemoAcceptanceGates()
+{
+    SeedLocked();
+}
+
+void DemoAcceptanceGates::SeedLocked()
+{
+    m_gates.clear();
+    m_gates.reserve(5U);
+    m_gates.push_back(GateState{"cross_session_memory", "pending", "", 0ULL});
+    m_gates.push_back(GateState{"observation_callback", "pending", "", 0ULL});
+    m_gates.push_back(GateState{"natural_language_group", "pending", "", 0ULL});
+    m_gates.push_back(GateState{"lfg_dungeon_run", "pending", "", 0ULL});
+    m_gates.push_back(GateState{"opposite_personas", "pending", "", 0ULL});
+}
+
+bool DemoAcceptanceGates::SetGate(const std::string& name,
+                                  const std::string& status,
+                                  const std::string& note,
+                                  uint64_t nowMs)
+{
+    const std::string normStatus = ToLowerAscii(status);
+    if (normStatus != "pending" && normStatus != "passed" && normStatus != "failed")
+        return false;
+
+    const std::string normName = ToLowerAscii(name);
+    const std::string cleanNote = SanitizeFreeText(note, 120U);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (GateState& g : m_gates)
+    {
+        if (g.name == normName)
+        {
+            g.status = normStatus;
+            g.note = cleanNote;
+            g.updatedAtMs = nowMs;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<DemoAcceptanceGates::GateState> DemoAcceptanceGates::List() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_gates;
+}
+
+void DemoAcceptanceGates::Reset()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SeedLocked();
+}
+
+// ---------------------------------------------------------------------------
+// Bounded privacy-safe event log (100-entry ring buffer)
+// ---------------------------------------------------------------------------
+
+void AiMmoEventLog::Push(const std::string& category, const std::string& message, uint64_t nowMs)
+{
+    EventLogEntry entry;
+    entry.timestampMs = nowMs;
+    entry.category = NormalizeEventCategory(category);
+    entry.message = SanitizeFreeText(message, kMaxMessageLen);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    entry.seq = m_nextSeq++;
+    while (m_entries.size() >= kMaxEntries)
+        m_entries.pop_front();
+    m_entries.push_back(std::move(entry));
+}
+
+std::vector<AiMmoEventLog::EventLogEntry> AiMmoEventLog::Query(const std::string& filter, std::size_t maxCount) const
+{
+    std::vector<EventLogEntry> out;
+    if (maxCount == 0U)
+        return out;
+
+    const std::string normFilter = ToLowerAscii(SanitizeFreeText(filter, 48U));
+    std::lock_guard<std::mutex> lock(m_mutex);
+    out.reserve((std::min)(maxCount, m_entries.size()));
+
+    for (auto rit = m_entries.rbegin(); rit != m_entries.rend() && out.size() < maxCount; ++rit)
+    {
+        if (!normFilter.empty() && rit->category != normFilter)
+        {
+            const std::string lowerMsg = ToLowerAscii(rit->message);
+            if (lowerMsg.find(normFilter) == std::string::npos)
+                continue;
+        }
+        out.push_back(*rit);
+    }
+    return out;
+}
+
+std::size_t AiMmoEventLog::Size() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_entries.size();
+}
+
+void AiMmoEventLog::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_entries.clear();
+    m_nextSeq = 1ULL;
+}
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -1056,7 +1581,14 @@ AiMmoBridgeRuntime& AiMmoBridgeRuntime::Instance()
     return s_instance;
 }
 
-AiMmoBridgeRuntime::AiMmoBridgeRuntime() = default;
+AiMmoBridgeRuntime::AiMmoBridgeRuntime()
+{
+    m_options.Clamp();
+    m_world.SetMaxActiveBgBots(m_options.maxActiveBgBots);
+    m_world.ConfigureOrphanReaper(m_options.orphanAliveTimeoutMs,
+                                  m_options.orphanDeadTimeoutMs,
+                                  m_options.orphanReaperBatchSize);
+}
 
 void AiMmoBridgeRuntime::SetBootContext(uint64_t bootNonce, uint64_t generation)
 {
@@ -1356,22 +1888,304 @@ std::vector<std::string> AiMmoBridgeRuntime::BuildDiagnosticsLines(uint64_t botG
     return lines;
 }
 
-void AiMmoBridgeRuntime::ResetAll()
+AiMmoRuntimeOptions AiMmoBridgeRuntime::GetOptions() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_bootNonce = 0ULL;
-    m_generation = 1ULL;
-    m_profiles.clear();
-    m_drives.clear();
-    m_levels.clear();
-    m_permitRing.Clear();
-    m_indeterminateGuard.Clear();
-    m_receiptRing.Clear();
-    m_memoryFilter.Clear();
-    m_chatGuard.Clear();
-    m_marketBias.Clear();
-    m_budget.ResetBreaker();
-    m_rollup.Clear();
+    return m_options;
+}
+
+void AiMmoBridgeRuntime::SetOptions(AiMmoRuntimeOptions opt)
+{
+    opt.Clamp();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_options = opt;
+    }
+    m_world.SetMaxActiveBgBots(opt.maxActiveBgBots);
+    m_world.ConfigureOrphanReaper(opt.orphanAliveTimeoutMs,
+                                  opt.orphanDeadTimeoutMs,
+                                  opt.orphanReaperBatchSize);
+}
+
+bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string& value, std::string& outError)
+{
+    outError.clear();
+    const std::string normKey = ToLowerAscii(key);
+
+    AiMmoRuntimeOptions opt = GetOptions();
+    if (normKey == "routermode" || normKey == "router_mode")
+    {
+        const std::string mode = ToLowerAscii(value);
+        if (mode != "local_drive" && mode != "openai_compat" && mode != "external_router")
+        {
+            outError = "invalid routerMode (expected local_drive|openai_compat|external_router)";
+            return false;
+        }
+        opt.routerMode = mode;
+    }
+    else if (normKey == "routerurl" || normKey == "router_url")
+    {
+        opt.routerUrl = SanitizeRouterUrl(value);
+    }
+    else if (normKey == "tokenenvvar" || normKey == "token_env_var")
+    {
+        opt.tokenEnvVar = SanitizeEnvVarName(value);
+    }
+    else if (normKey == "timeoutms" || normKey == "timeout_ms")
+    {
+        if (!ParseUint32Strict(value, opt.timeoutMs))
+        {
+            outError = "invalid uint32 for timeoutMs";
+            return false;
+        }
+    }
+    else if (normKey == "dailybudgetusd" || normKey == "daily_budget_usd")
+    {
+        if (!ParseDoubleStrict(value, opt.dailyBudgetUsd))
+        {
+            outError = "invalid double for dailyBudgetUsd";
+            return false;
+        }
+    }
+    else if (normKey == "interactivereservefraction" || normKey == "interactive_reserve_fraction")
+    {
+        if (!ParseDoubleStrict(value, opt.interactiveReserveFraction))
+        {
+            outError = "invalid double for interactiveReserveFraction";
+            return false;
+        }
+    }
+    else if (normKey == "minconfidence" || normKey == "min_confidence")
+    {
+        if (!ParseDoubleStrict(value, opt.minConfidence))
+        {
+            outError = "invalid double for minConfidence";
+            return false;
+        }
+    }
+    else if (normKey == "maxpricingbiaspct" || normKey == "max_pricing_bias_pct")
+    {
+        if (!ParseInt32Strict(value, opt.maxPricingBiasPct))
+        {
+            outError = "invalid int32 for maxPricingBiasPct";
+            return false;
+        }
+    }
+    else if (normKey == "maxreplychaindepth" || normKey == "max_reply_chain_depth")
+    {
+        if (!ParseUint32Strict(value, opt.maxReplyChainDepth))
+        {
+            outError = "invalid uint32 for maxReplyChainDepth";
+            return false;
+        }
+    }
+    else if (normKey == "maxactivebgbots" || normKey == "max_active_bg_bots")
+    {
+        if (!ParseUint32Strict(value, opt.maxActiveBgBots))
+        {
+            outError = "invalid uint32 for maxActiveBgBots";
+            return false;
+        }
+    }
+    else if (normKey == "maxraidsize" || normKey == "max_raid_size")
+    {
+        if (!ParseUint32Strict(value, opt.maxRaidSize))
+        {
+            outError = "invalid uint32 for maxRaidSize";
+            return false;
+        }
+    }
+    else if (normKey == "globalchatcooldownms" || normKey == "global_chat_cooldown_ms")
+    {
+        if (!ParseUint32Strict(value, opt.globalChatCooldownMs))
+        {
+            outError = "invalid uint32 for globalChatCooldownMs";
+            return false;
+        }
+    }
+    else if (normKey == "zonechatcooldownms" || normKey == "zone_chat_cooldown_ms")
+    {
+        if (!ParseUint32Strict(value, opt.zoneChatCooldownMs))
+        {
+            outError = "invalid uint32 for zoneChatCooldownMs";
+            return false;
+        }
+    }
+    else if (normKey == "botpubliccooldownms" || normKey == "bot_public_cooldown_ms")
+    {
+        if (!ParseUint32Strict(value, opt.botPublicCooldownMs))
+        {
+            outError = "invalid uint32 for botPublicCooldownMs";
+            return false;
+        }
+    }
+    else if (normKey == "botreplycooldownms" || normKey == "bot_reply_cooldown_ms")
+    {
+        if (!ParseUint32Strict(value, opt.botReplyCooldownMs))
+        {
+            outError = "invalid uint32 for botReplyCooldownMs";
+            return false;
+        }
+    }
+    else if (normKey == "orphanreaperintervalms" || normKey == "orphan_reaper_interval_ms")
+    {
+        if (!ParseUint32Strict(value, opt.orphanReaperIntervalMs))
+        {
+            outError = "invalid uint32 for orphanReaperIntervalMs";
+            return false;
+        }
+    }
+    else if (normKey == "orphanalivetimeoutms" || normKey == "orphan_alive_timeout_ms")
+    {
+        if (!ParseUint32Strict(value, opt.orphanAliveTimeoutMs))
+        {
+            outError = "invalid uint32 for orphanAliveTimeoutMs";
+            return false;
+        }
+    }
+    else if (normKey == "orphandeadtimeoutms" || normKey == "orphan_dead_timeout_ms")
+    {
+        if (!ParseUint32Strict(value, opt.orphanDeadTimeoutMs))
+        {
+            outError = "invalid uint32 for orphanDeadTimeoutMs";
+            return false;
+        }
+    }
+    else if (normKey == "orphanreaperbatchsize" || normKey == "orphan_reaper_batch_size")
+    {
+        if (!ParseUint32Strict(value, opt.orphanReaperBatchSize))
+        {
+            outError = "invalid uint32 for orphanReaperBatchSize";
+            return false;
+        }
+    }
+    else
+    {
+        outError = "unknown option key";
+        return false;
+    }
+
+    SetOptions(std::move(opt));
+    return true;
+}
+
+std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
+                                                           uint64_t nowMs,
+                                                           const std::string& logFilter) const
+{
+    const AiMmoRuntimeOptions opt = GetOptions();
+    const auto flags = m_flags.List();
+    const auto diagLines = BuildDiagnosticsLines(botGuid, nowMs);
+    const std::size_t activeBg = m_world.ActiveBgBotCount();
+    const uint32_t bgCap = m_world.MaxActiveBgBots();
+    const WorldOrchestrator::GroupQuota partyQuota = WorldOrchestrator::ComputeGroupQuota(false, opt.maxRaidSize);
+    const WorldOrchestrator::GroupQuota raidQuota = WorldOrchestrator::ComputeGroupQuota(true, opt.maxRaidSize);
+    const std::size_t dungeonOccupants = m_world.TrackedDungeonOccupantCount();
+    const uint64_t orphansEvacuated = m_world.TotalOrphansEvacuated();
+    const auto gates = m_gates.List();
+    const auto logs = m_logs.Query(logFilter, 20U);
+
+    std::ostringstream oss;
+
+    // CFG|...
+    oss << std::fixed << std::setprecision(2)
+        << "CFG|mode=" << SanitizeDiagToken(opt.routerMode, 24U)
+        << "|url=" << SanitizeFreeText(opt.routerUrl, 120U)
+        << "|token_env=" << SanitizeEnvVarName(opt.tokenEnvVar)
+        << "|timeout_ms=" << opt.timeoutMs
+        << "|daily_budget=" << opt.dailyBudgetUsd
+        << "|reserve=" << opt.interactiveReserveFraction
+        << "|min_conf=" << opt.minConfidence
+        << "|max_bias_pct=" << opt.maxPricingBiasPct
+        << "|reply_depth=" << opt.maxReplyChainDepth
+        << "|bg_cap=" << opt.maxActiveBgBots
+        << "|raid_size=" << opt.maxRaidSize
+        << "|chat_global_ms=" << opt.globalChatCooldownMs
+        << "|chat_zone_ms=" << opt.zoneChatCooldownMs
+        << "|chat_pub_ms=" << opt.botPublicCooldownMs
+        << "|chat_reply_ms=" << opt.botReplyCooldownMs
+        << "|reaper_int_ms=" << opt.orphanReaperIntervalMs
+        << "|reaper_alive_ms=" << opt.orphanAliveTimeoutMs
+        << "|reaper_dead_ms=" << opt.orphanDeadTimeoutMs
+        << "|reaper_batch=" << opt.orphanReaperBatchSize
+        << '\n';
+
+    // FLAGS|...
+    oss << "FLAGS";
+    for (const auto& kv : flags)
+        oss << '|' << SanitizeDiagToken(kv.first, 48U) << '=' << (kv.second ? 1 : 0);
+    oss << '\n';
+
+    // DRIVES|..., PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|...
+    for (const std::string& line : diagLines)
+        oss << line << '\n';
+
+    // WORLD|...
+    oss << "WORLD|bg_active=" << activeBg
+        << "|bg_cap=" << bgCap
+        << "|raid_size=" << opt.maxRaidSize
+        << "|party_t=" << partyQuota.tanks
+        << "|party_h=" << partyQuota.healers
+        << "|party_d=" << partyQuota.dps
+        << "|raid_t=" << raidQuota.tanks
+        << "|raid_h=" << raidQuota.healers
+        << "|raid_d=" << raidQuota.dps
+        << "|dungeon_occupants=" << dungeonOccupants
+        << "|orphans_evacuated=" << orphansEvacuated
+        << '\n';
+
+    // GATES|...
+    for (const auto& g : gates)
+    {
+        oss << "GATES|name=" << SanitizeDiagToken(g.name, 48U)
+            << "|status=" << SanitizeDiagToken(g.status, 16U)
+            << "|ts=" << g.updatedAtMs
+            << "|note=" << SanitizeFreeText(g.note, 120U)
+            << '\n';
+    }
+
+    // LOG|...
+    for (const auto& entry : logs)
+    {
+        oss << "LOG|seq=" << entry.seq
+            << "|ts=" << entry.timestampMs
+            << "|cat=" << SanitizeDiagToken(entry.category, 16U)
+            << "|msg=" << SanitizeFreeText(entry.message, AiMmoEventLog::kMaxMessageLen)
+            << '\n';
+    }
+
+    return oss.str();
+}
+
+void AiMmoBridgeRuntime::ResetAll()
+{
+    AiMmoRuntimeOptions defaults;
+    defaults.Clamp();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_bootNonce = 0ULL;
+        m_generation = 1ULL;
+        m_profiles.clear();
+        m_drives.clear();
+        m_levels.clear();
+        m_options = defaults;
+        m_permitRing.Clear();
+        m_indeterminateGuard.Clear();
+        m_receiptRing.Clear();
+        m_memoryFilter.Clear();
+        m_chatGuard.Clear();
+        m_marketBias.Clear();
+        m_budget.ResetBreaker();
+        m_rollup.Clear();
+    }
+    m_flags.ResetDefaults();
+    m_world.Clear();
+    m_world.SetMaxActiveBgBots(defaults.maxActiveBgBots);
+    m_world.ConfigureOrphanReaper(defaults.orphanAliveTimeoutMs,
+                                  defaults.orphanDeadTimeoutMs,
+                                  defaults.orphanReaperBatchSize);
+    m_gates.Reset();
+    m_logs.Clear();
 }
 
 } // namespace AiMmo

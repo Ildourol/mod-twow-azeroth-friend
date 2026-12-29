@@ -1,4 +1,5 @@
 #include "AzerothFriendConfig.h"
+#include "AzerothFriendAiMmoBridge.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendLiveState.h"
 #include <algorithm>
@@ -258,6 +259,33 @@ void AzerothFriendConfig::Load()
     npcInteractApproachDistance = std::min(3.0f, std::max(1.0f, GetConfigFloat("AzerothFriend.NpcInteract.ApproachDistance", 2.2f)));
     npcInteractHoldSeconds = std::min<uint32>(60, GetConfigUInt32("AzerothFriend.NpcInteract.HoldSeconds", 12));
     npcInteractApproachTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NpcInteract.ApproachTimeoutSeconds", 20)));
+
+    // AI-MMO Best-of-Both-Worlds additive config (all safe defaults off).
+    {
+        auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+        auto& flags = rt.Flags();
+        flags.Set("enable", GetConfigBool("AzerothFriend.AiMmo.Enable", false));
+        flags.Set("drive_arbitration", GetConfigBool("AzerothFriend.AiMmo.DriveArbitration", false));
+        flags.Set("emergent_twinks", GetConfigBool("AzerothFriend.AiMmo.EmergentTwinks", false));
+        flags.Set("chat_guard", GetConfigBool("AzerothFriend.AiMmo.ChatGuard.Enable", true));
+        flags.Set("overnight_chat", GetConfigBool("AzerothFriend.AiMmo.ChatGuard.OvernightChat", false));
+
+        AzerothFriend::AiMmo::AiMmoRuntimeOptions opt = rt.GetOptions();
+        opt.globalChatCooldownMs = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.GlobalCooldownMs", 22000);
+        opt.zoneChatCooldownMs = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.ZoneCooldownMs", 20000);
+        opt.botPublicCooldownMs = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.BotPublicCooldownMs", 300000);
+        opt.botReplyCooldownMs = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.BotReplyCooldownMs", 40000);
+        opt.maxReplyChainDepth = GetConfigUInt32("AzerothFriend.AiMmo.ChatGuard.MaxReplyChainDepth", 2);
+        opt.dailyBudgetUsd = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Budget.DailyCapUsd", 0.0f));
+        opt.interactiveReserveFraction = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Budget.InteractiveReserveFraction", 0.10f));
+        opt.maxPricingBiasPct = static_cast<int32_t>(GetConfigUInt32("AzerothFriend.AiMmo.Market.MaxBiasPct", 28));
+        opt.routerMode = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.Router.Mode", "local_drive"));
+        opt.routerUrl = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.Router.Url", "http://127.0.0.1:8787"));
+        opt.tokenEnvVar = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.Router.TokenEnvVar", "AIMMO_SIDECAR_TOKEN"));
+        opt.timeoutMs = GetConfigUInt32("AzerothFriend.AiMmo.Router.TimeoutMs", 450);
+        opt.minConfidence = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Router.MinConfidence", 0.70f));
+        rt.SetOptions(opt);
+    }
 
     AF_LOG_INFO("[AzerothFriend] Configuration loaded (Enabled: {}, StorageMode: {}, Controlled bots: {} (max: {}), Primary: '{}')",
                 enable ? "Yes" : "No", storageMode == 1 ? "RAM" : "SQL", controlledBots.size(), maxControlledBots, GetPrimaryBotName());

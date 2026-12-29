@@ -17,10 +17,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace AzerothFriend
@@ -455,6 +457,170 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Runtime options (privacy-safe; holds env var name only, never secret tokens)
+// ---------------------------------------------------------------------------
+
+struct AiMmoRuntimeOptions
+{
+    std::string routerMode = "local_drive"; // local_drive | openai_compat | external_router
+    std::string routerUrl = "http://127.0.0.1:8787";
+    std::string tokenEnvVar = "AIMMO_SIDECAR_TOKEN";
+    uint32_t timeoutMs = 450;
+    double dailyBudgetUsd = 0.0;
+    double interactiveReserveFraction = 0.10;
+    double minConfidence = 0.70;
+    int32_t maxPricingBiasPct = 28;
+    uint32_t maxReplyChainDepth = 2;
+    uint32_t maxActiveBgBots = 60;
+    uint32_t maxRaidSize = 20;
+    uint32_t globalChatCooldownMs = 22000;
+    uint32_t zoneChatCooldownMs = 20000;
+    uint32_t botPublicCooldownMs = 300000;
+    uint32_t botReplyCooldownMs = 40000;
+    uint32_t orphanReaperIntervalMs = 30000;
+    uint32_t orphanAliveTimeoutMs = 90000;
+    uint32_t orphanDeadTimeoutMs = 180000;
+    uint32_t orphanReaperBatchSize = 24;
+
+    void Clamp();
+};
+
+// ---------------------------------------------------------------------------
+// Thread-safe feature flag registry
+// ---------------------------------------------------------------------------
+
+class FeatureFlagRegistry
+{
+public:
+    FeatureFlagRegistry();
+
+    void Set(const std::string& name, bool value);
+    bool Get(const std::string& name, bool fallback = false) const;
+    std::vector<std::pair<std::string, bool>> List() const;
+    void ResetDefaults();
+
+private:
+    void SeedDefaultsLocked();
+
+    mutable std::mutex m_mutex;
+    std::map<std::string, bool> m_flags;
+};
+
+// ---------------------------------------------------------------------------
+// World orchestrator (BG cap, raid quota scaling, orphan dungeon reaper)
+// ---------------------------------------------------------------------------
+
+class WorldOrchestrator
+{
+public:
+    struct GroupQuota
+    {
+        uint32_t tanks = 1;
+        uint32_t healers = 1;
+        uint32_t dps = 3;
+        uint32_t total = 5;
+    };
+
+    explicit WorldOrchestrator(uint32_t maxActiveBgBots = 60);
+
+    bool TryReserveBgSlot(uint64_t botGuid);
+    void ReleaseBgSlot(uint64_t botGuid);
+    std::size_t ActiveBgBotCount() const;
+    uint32_t MaxActiveBgBots() const;
+    void SetMaxActiveBgBots(uint32_t maxBots);
+
+    static GroupQuota ComputeGroupQuota(bool isRaid, uint32_t maxRaidSize) noexcept;
+
+    void ConfigureOrphanReaper(uint32_t aliveTimeoutMs, uint32_t deadTimeoutMs, uint32_t batchSize);
+    void TrackDungeonOccupant(uint64_t botGuid,
+                              uint32_t instanceId,
+                              bool isAlive,
+                              bool hasHumanInInstance,
+                              uint64_t nowMs);
+    void RemoveDungeonOccupant(uint64_t botGuid);
+    std::vector<uint64_t> CollectOrphansToEvacuate(uint64_t nowMs);
+    std::size_t TrackedDungeonOccupantCount() const;
+    uint64_t TotalOrphansEvacuated() const;
+
+    void Clear();
+
+private:
+    struct DungeonOccupant
+    {
+        uint32_t instanceId = 0;
+        bool isAlive = true;
+        bool hasHumanInInstance = false;
+        uint64_t lastSeenMs = 0;
+    };
+
+    mutable std::mutex m_mutex;
+    uint32_t m_maxActiveBgBots = 60;
+    uint32_t m_orphanAliveTimeoutMs = 90000;
+    uint32_t m_orphanDeadTimeoutMs = 180000;
+    uint32_t m_orphanReaperBatchSize = 24;
+    uint64_t m_totalOrphansEvacuated = 0;
+    std::map<uint64_t, uint8_t> m_activeBgBots;
+    std::unordered_map<uint64_t, DungeonOccupant> m_dungeonOccupants;
+};
+
+// ---------------------------------------------------------------------------
+// Demo acceptance gates (5 fixed gates)
+// ---------------------------------------------------------------------------
+
+class DemoAcceptanceGates
+{
+public:
+    struct GateState
+    {
+        std::string name;
+        std::string status = "pending"; // pending | passed | failed
+        std::string note;
+        uint64_t updatedAtMs = 0;
+    };
+
+    DemoAcceptanceGates();
+
+    bool SetGate(const std::string& name, const std::string& status, const std::string& note, uint64_t nowMs);
+    std::vector<GateState> List() const;
+    void Reset();
+
+private:
+    void SeedLocked();
+
+    mutable std::mutex m_mutex;
+    std::vector<GateState> m_gates;
+};
+
+// ---------------------------------------------------------------------------
+// Bounded privacy-safe event log (100-entry ring buffer)
+// ---------------------------------------------------------------------------
+
+class AiMmoEventLog
+{
+public:
+    static constexpr std::size_t kMaxEntries = 100;
+    static constexpr std::size_t kMaxMessageLen = 140;
+
+    struct EventLogEntry
+    {
+        uint64_t seq = 0;
+        uint64_t timestampMs = 0;
+        std::string category; // decision | fallback | chat | budget | market | system
+        std::string message;
+    };
+
+    void Push(const std::string& category, const std::string& message, uint64_t nowMs);
+    std::vector<EventLogEntry> Query(const std::string& filter = "", std::size_t maxCount = 20) const;
+    std::size_t Size() const;
+    void Clear();
+
+private:
+    mutable std::mutex m_mutex;
+    uint64_t m_nextSeq = 1;
+    std::deque<EventLogEntry> m_entries;
+};
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -508,6 +674,23 @@ public:
     BudgetLedger& Budget() noexcept { return m_budget; }
     const BudgetLedger& Budget() const noexcept { return m_budget; }
 
+    // Feature-proofing & orchestration subsystems (internally thread-safe)
+    FeatureFlagRegistry& Flags() noexcept { return m_flags; }
+    const FeatureFlagRegistry& Flags() const noexcept { return m_flags; }
+
+    WorldOrchestrator& World() noexcept { return m_world; }
+    const WorldOrchestrator& World() const noexcept { return m_world; }
+
+    DemoAcceptanceGates& Gates() noexcept { return m_gates; }
+    const DemoAcceptanceGates& Gates() const noexcept { return m_gates; }
+
+    AiMmoEventLog& Logs() noexcept { return m_logs; }
+    const AiMmoEventLog& Logs() const noexcept { return m_logs; }
+
+    AiMmoRuntimeOptions GetOptions() const;
+    void SetOptions(AiMmoRuntimeOptions opt);
+    bool ApplyOptionKV(const std::string& key, const std::string& value, std::string& outError);
+
     // Hourly activity rollup
     void RecordDecisionEvent(uint64_t nowMs);
     void RecordCompletionEvent(uint64_t nowMs);
@@ -518,6 +701,13 @@ public:
     // Privacy-safe diagnostics lines (DRIVES|..., PROVENANCE|..., RECEIPT|...,
     // EWMA|..., BUDGET|..., ROLLUP|...). Contains zero secrets or raw prompts.
     std::vector<std::string> BuildDiagnosticsLines(uint64_t botGuid, uint64_t nowMs) const;
+
+    // Full addon telemetry payload (newline-delimited CFG|..., FLAGS|..., DRIVES|...,
+    // PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|..., WORLD|...,
+    // GATES|..., LOG|...). Zero secrets, tokens, or raw prompts.
+    std::string BuildAddonTelemetryPayload(uint64_t botGuid,
+                                           uint64_t nowMs,
+                                           const std::string& logFilter = "") const;
 
     // Resets mutable runtime state (useful for clean test isolation).
     void ResetAll();
@@ -533,6 +723,7 @@ private:
     std::unordered_map<uint64_t, DriveVector> m_drives;
     std::unordered_map<uint64_t, uint32_t> m_levels;
 
+    AiMmoRuntimeOptions m_options{};
     PermitReplayRing m_permitRing;
     IndeterminateActivityGuard m_indeterminateGuard;
     EpisodicReceiptRing m_receiptRing;
@@ -541,6 +732,10 @@ private:
     EwmaMarketBias m_marketBias;
     BudgetLedger m_budget;
     HourlyActivityRollup m_rollup;
+    FeatureFlagRegistry m_flags;
+    WorldOrchestrator m_world;
+    DemoAcceptanceGates m_gates;
+    AiMmoEventLog m_logs;
 };
 
 } // namespace AiMmo

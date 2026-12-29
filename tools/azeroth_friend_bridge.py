@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import time
 import uuid
@@ -723,6 +724,16 @@ def main() -> int:
     last_context_tokens = 0
     last_outcome_id_seen: Dict[int, int] = {}
     last_budget_diagnostic = ""
+
+    def _handle_sigterm(_signum, _frame):
+        bridge_ctx.stop()
+
+    prev_sigterm = None
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except Exception:
+            prev_sigterm = None
 
     try:
         while bridge_ctx.is_running:
@@ -1548,6 +1559,12 @@ def main() -> int:
     except KeyboardInterrupt:
         _perform_shutdown(summary_engine, chatter_consumer, plugin_manager, rpc_server, live_state_transport, trace_writer)
         return 0
+    finally:
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except Exception:
+                pass
 
 
 def _perform_shutdown(
