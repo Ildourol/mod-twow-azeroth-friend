@@ -1458,6 +1458,7 @@ void FeatureFlagRegistry::SeedDefaultsLocked()
     m_flags.emplace("zero_token_fast_paths", true);
     m_flags.emplace("prompt_prefix_caching", true);
     m_flags.emplace("two_tier_models", true);
+    m_flags.emplace("allow_ownerless_autonomy", false);
 }
 
 void FeatureFlagRegistry::Set(const std::string& name, bool value)
@@ -2721,6 +2722,7 @@ std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
         << "|event_replan=" << (m_flags.Get("event_driven_replan", true) ? 1 : 0)
         << "|fast_paths=" << (m_flags.Get("zero_token_fast_paths", true) ? 1 : 0)
         << "|two_tier=" << (m_flags.Get("two_tier_models", true) ? 1 : 0)
+       << "|ownerless=" << (m_flags.Get("allow_ownerless_autonomy", false) ? 1 : 0)
         << '\n';
 
     // DRIVES|..., PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|...

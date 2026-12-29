@@ -1394,3 +1394,11 @@ AzerothFriend.AiMmo.PromptPrefixCaching = 1
 AzerothFriend.AiMmo.TwoTierModels.Enable = 1
 AzerothFriend.AiMmo.TwoTierModels.FastModel = ""
 AzerothFriend.AiMmo.TwoTierModels.ReasoningModel = ""
+
+#
+#   AzerothFriend.AiMmo.AllowOwnerlessAutonomy
+#       Allow opting into unattended world-bot autonomy when no human owner
+#       session is logged in. Keep 0 for owner-bound companion security.
+#       Default: 0 (Disabled)
+#
+AzerothFriend.AiMmo.AllowOwnerlessAutonomy = 0

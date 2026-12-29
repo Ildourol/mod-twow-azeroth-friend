@@ -30,6 +30,7 @@ DEFAULT_FEATURE_FLAGS: Dict[str, bool] = {
     "bg_cap": True,
     "raid_scaling": True,
     "auto_fallback": True,
+    "allow_ownerless_autonomy": False,
 }
 
 GATE_NAMES: Tuple[str, ...] = (

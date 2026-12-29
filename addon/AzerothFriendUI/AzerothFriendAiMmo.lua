@@ -51,6 +51,7 @@ local FLAG_DEFS = {
     { key = "zero_token_fast_paths",  title = "Zero-Token Fast Paths",   desc = "Handle routine steps locally at $0",  default = true },
     { key = "prompt_prefix_caching",  title = "Prompt Prefix Caching",   desc = "Reuse stable prompt prefix tokens",   default = true },
     { key = "two_tier_models",        title = "Two-Tier Model Routing",  desc = "Route easy calls to a smaller model", default = true },
+    { key = "allow_ownerless_autonomy", title = "Ownerless Autonomy",    desc = "Opt-in gate for zero-human world bots", default = false },
 }
 
 local RUNTIME_MODES = {

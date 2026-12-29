@@ -273,6 +273,7 @@ void AzerothFriendConfig::Load()
         flags.Set("zero_token_fast_paths", GetConfigBool("AzerothFriend.AiMmo.ZeroTokenFastPaths", true));
         flags.Set("prompt_prefix_caching", GetConfigBool("AzerothFriend.AiMmo.PromptPrefixCaching", true));
         flags.Set("two_tier_models", GetConfigBool("AzerothFriend.AiMmo.TwoTierModels.Enable", true));
+        flags.Set("allow_ownerless_autonomy", GetConfigBool("AzerothFriend.AiMmo.AllowOwnerlessAutonomy", false));
 
         std::string const fastModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.FastModel", ""));
         std::string const reasoningModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.ReasoningModel", ""));
