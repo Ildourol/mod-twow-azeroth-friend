@@ -49,6 +49,13 @@ local FLAG_DEFS = {
     { key = "auto_fallback",          title = "Auto Fallback",           desc = "Fall back to local drive on errors" },
 }
 
+local RUNTIME_MODES = {
+    { key = "native", label = "Native API" },
+    { key = "python", label = "Python" },
+    { key = "hybrid", label = "Hybrid" },
+    { key = "local",  label = "Local $0" },
+}
+
 local ROUTER_MODES = {
     { key = "local_drive",     label = "local_drive" },
     { key = "openai_compat",   label = "openai_compat" },
@@ -90,6 +97,19 @@ local state = {
     botGuid = nil,
     botName = "None",
     status = "STANDBY",
+    mode = {
+        global = "native",
+        planning = "native",
+        decide = "native",
+        budget = "native",
+        breaker = "native",
+        chat = "native",
+        market = "native",
+        drives = "native",
+        world = "native",
+        logs = "native",
+        privacy = "native",
+    },
     cfg = {
         router_mode = "local_drive",
         daily_cap_usd = "5.00",
@@ -182,6 +202,8 @@ local rollupBars = {}
 local flagButtons = {}
 
 -- Tab 3 widgets
+local runtimeModeButtons = {}
+local runtimeModeStatusText = nil
 local routerButtons = {}
 local budgetInfoText = nil
 local breakerText = nil
@@ -527,6 +549,38 @@ end
 
 local function RefreshOptionsTab()
     if not tabPanels["options"] then return end
+    local curRuntime = string.lower(tostring(state.mode.global or "native"))
+    for i = 1, table.getn(RUNTIME_MODES) do
+        local rDef = RUNTIME_MODES[i]
+        local btn = runtimeModeButtons[rDef.key]
+        if btn then
+            if rDef.key == curRuntime then
+                btn:SetText(COLORS.CYAN .. "[" .. rDef.label .. "]" .. COLORS.RESET)
+                if btn.LockHighlight then btn:LockHighlight() end
+            else
+                btn:SetText(rDef.label)
+                if btn.UnlockHighlight then btn:UnlockHighlight() end
+            end
+        end
+    end
+
+    if runtimeModeStatusText then
+        local m = state.mode
+        runtimeModeStatusText:SetText(
+            COLORS.LABEL .. "Effective: " ..
+            COLORS.VALUE .. "plan=" .. tostring(m.planning or "native") ..
+            "  dec=" .. tostring(m.decide or "native") ..
+            "  bud=" .. tostring(m.budget or "native") ..
+            "  brk=" .. tostring(m.breaker or "native") ..
+            "  chat=" .. tostring(m.chat or "native") ..
+            "  mkt=" .. tostring(m.market or "native") ..
+            "  drv=" .. tostring(m.drives or "native") ..
+            "  wld=" .. tostring(m.world or "native") ..
+            "  log=" .. tostring(m.logs or "native") ..
+            "  prv=" .. tostring(m.privacy or "native") .. COLORS.RESET
+        )
+    end
+
     local curMode = string.lower(tostring(state.cfg.router_mode or "local_drive"))
     for i = 1, table.getn(ROUTER_MODES) do
         local m = ROUTER_MODES[i].key
@@ -693,6 +747,18 @@ local function ParseAimmoPayload(body)
                 local k = OPTION_DEFS[j].key
                 if f[k] ~= nil then state.cfg[k] = f[k] end
             end
+        elseif tag == "MODE" then
+            if f.global then state.mode.global = string.lower(f.global) end
+            if f.planning then state.mode.planning = string.lower(f.planning) end
+            if f.decide then state.mode.decide = string.lower(f.decide) end
+            if f.budget then state.mode.budget = string.lower(f.budget) end
+            if f.breaker then state.mode.breaker = string.lower(f.breaker) end
+            if f.chat then state.mode.chat = string.lower(f.chat) end
+            if f.market then state.mode.market = string.lower(f.market) end
+            if f.drives then state.mode.drives = string.lower(f.drives) end
+            if f.world then state.mode.world = string.lower(f.world) end
+            if f.logs then state.mode.logs = string.lower(f.logs) end
+            if f.privacy then state.mode.privacy = string.lower(f.privacy) end
         elseif tag == "FLAGS" then
             for j = 1, table.getn(FLAG_DEFS) do
                 local k = FLAG_DEFS[j].key
@@ -1029,9 +1095,38 @@ local function BuildFlagsTab(parent)
 end
 
 local function BuildOptionsTab(parent)
+    -- Execution Mode card
+    local modeCard = CreateInnerCard(parent, 708, 48)
+    modeCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+
+    local mLbl = modeCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    mLbl:SetPoint("TOPLEFT", modeCard, "TOPLEFT", 12, -9)
+    mLbl:SetText(COLORS.HEADER .. "Exec Mode:" .. COLORS.RESET)
+
+    for i = 1, table.getn(RUNTIME_MODES) do
+        local rDef = RUNTIME_MODES[i]
+        local modeKey = rDef.key
+        local btn = CreateFrame("Button", "AzerothFriendAiMmoExecMode_" .. modeKey, modeCard, "UIPanelButtonTemplate")
+        AF_SetSize(btn, 124, 22)
+        btn:SetPoint("TOPLEFT", modeCard, "TOPLEFT", 126 + ((i - 1) * 138), -5)
+        btn:SetText(rDef.label)
+        btn:SetScript("OnClick", function()
+            state.mode.global = modeKey
+            SendSayCmd(".af aimmo mode " .. modeKey)
+            AppendLog("System", "Set execution mode -> " .. modeKey)
+            RefreshOptionsTab()
+        end)
+        runtimeModeButtons[modeKey] = btn
+    end
+
+    runtimeModeStatusText = modeCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    runtimeModeStatusText:SetPoint("BOTTOMLEFT", modeCard, "BOTTOMLEFT", 12, 6)
+    runtimeModeStatusText:SetWidth(684)
+    runtimeModeStatusText:SetJustifyH("LEFT")
+
     -- Router mode card
-    local routerCard = CreateInnerCard(parent, 708, 44)
-    routerCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    local routerCard = CreateInnerCard(parent, 708, 34)
+    routerCard:SetPoint("TOPLEFT", modeCard, "BOTTOMLEFT", 0, -4)
 
     local rLbl = routerCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     rLbl:SetPoint("LEFT", routerCard, "LEFT", 12, 0)
@@ -1041,7 +1136,7 @@ local function BuildOptionsTab(parent)
         local mDef = ROUTER_MODES[i]
         local modeKey = mDef.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoRouter_" .. modeKey, routerCard, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 146, 24)
+        AF_SetSize(btn, 146, 22)
         btn:SetPoint("LEFT", routerCard, "LEFT", 126 + ((i - 1) * 156), 0)
         btn:SetText(mDef.label)
         btn:SetScript("OnClick", function()
@@ -1054,46 +1149,46 @@ local function BuildOptionsTab(parent)
     end
 
     -- Left column: Budget card
-    local budgetCard = CreateInnerCard(parent, 326, 174)
-    budgetCard:SetPoint("TOPLEFT", routerCard, "BOTTOMLEFT", 0, -8)
+    local budgetCard = CreateInnerCard(parent, 326, 156)
+    budgetCard:SetPoint("TOPLEFT", routerCard, "BOTTOMLEFT", 0, -6)
 
     local bTitle = budgetCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    bTitle:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -10)
+    bTitle:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -8)
     bTitle:SetText(COLORS.HEADER .. "Budget & Circuit Breaker" .. COLORS.RESET)
 
     budgetInfoText = budgetCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    budgetInfoText:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -34)
+    budgetInfoText:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -30)
     budgetInfoText:SetWidth(306)
     budgetInfoText:SetJustifyH("LEFT")
 
     breakerText = budgetCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    breakerText:SetPoint("BOTTOMLEFT", budgetCard, "BOTTOMLEFT", 10, 14)
+    breakerText:SetPoint("BOTTOMLEFT", budgetCard, "BOTTOMLEFT", 10, 12)
 
     -- Left column: EWMA Market & World Caps card
-    local marketCard = CreateInnerCard(parent, 326, 176)
-    marketCard:SetPoint("TOPLEFT", budgetCard, "BOTTOMLEFT", 0, -8)
+    local marketCard = CreateInnerCard(parent, 326, 162)
+    marketCard:SetPoint("TOPLEFT", budgetCard, "BOTTOMLEFT", 0, -6)
 
     local mTitle = marketCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    mTitle:SetPoint("TOPLEFT", marketCard, "TOPLEFT", 10, -10)
+    mTitle:SetPoint("TOPLEFT", marketCard, "TOPLEFT", 10, -8)
     mTitle:SetText(COLORS.HEADER .. "EWMA Market & World Caps" .. COLORS.RESET)
 
     marketInfoText = marketCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    marketInfoText:SetPoint("TOPLEFT", marketCard, "TOPLEFT", 10, -36)
+    marketInfoText:SetPoint("TOPLEFT", marketCard, "TOPLEFT", 10, -32)
     marketInfoText:SetWidth(306)
     marketInfoText:SetJustifyH("LEFT")
 
     -- Right column: Editable Options
-    local optCard = CreateInnerCard(parent, 374, 358)
+    local optCard = CreateInnerCard(parent, 374, 324)
     optCard:SetPoint("TOPLEFT", budgetCard, "TOPRIGHT", 8, 0)
 
     local oTitle = optCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    oTitle:SetPoint("TOPLEFT", optCard, "TOPLEFT", 10, -10)
+    oTitle:SetPoint("TOPLEFT", optCard, "TOPLEFT", 10, -8)
     oTitle:SetText(COLORS.HEADER .. "Editable Options" .. COLORS.RESET)
 
     for i = 1, table.getn(OPTION_DEFS) do
         local def = OPTION_DEFS[i]
         local optKey = def.key
-        local yOff = -36 - ((i - 1) * 31)
+        local yOff = -28 - ((i - 1) * 29)
 
         local lbl = optCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("TOPLEFT", optCard, "TOPLEFT", 12, yOff - 5)

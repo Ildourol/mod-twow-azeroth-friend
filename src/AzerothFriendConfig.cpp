@@ -285,10 +285,40 @@ void AzerothFriendConfig::Load()
         opt.timeoutMs = GetConfigUInt32("AzerothFriend.AiMmo.Router.TimeoutMs", 450);
         opt.minConfidence = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Router.MinConfidence", 0.70f));
         rt.SetOptions(opt);
+
+        AzerothFriend::AiMmo::RuntimeModeConfig modeCfg;
+        modeCfg.globalMode = AzerothFriend::AiMmo::ParseBackendMode(
+            TrimConfigValue(GetConfigString("AzerothFriend.RuntimeMode", "native")));
+        modeCfg.llmPlanning = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.LlmPlanning", "inherit")));
+        modeCfg.v3Decide = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.V3Decide", "inherit")));
+        modeCfg.budgetLedger = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.BudgetLedger", "inherit")));
+        modeCfg.circuitBreaker = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.CircuitBreaker", "inherit")));
+        modeCfg.chatGuard = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.ChatGuard", "inherit")));
+        modeCfg.marketEwma = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.MarketEwma", "inherit")));
+        modeCfg.drives = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.Drives", "inherit")));
+        modeCfg.worldOrchestrator = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.WorldOrchestrator", "inherit")));
+        modeCfg.eventLogs = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.EventLogs", "inherit")));
+        modeCfg.whisperPrivacy = AzerothFriend::AiMmo::ParseSubsystemBackend(
+            TrimConfigValue(GetConfigString("AzerothFriend.Mode.WhisperPrivacy", "inherit")));
+        rt.SetModeConfig(modeCfg);
     }
 
-    AF_LOG_INFO("[AzerothFriend] Configuration loaded (Enabled: {}, StorageMode: {}, Controlled bots: {} (max: {}), Primary: '{}')",
-                enable ? "Yes" : "No", storageMode == 1 ? "RAM" : "SQL", controlledBots.size(), maxControlledBots, GetPrimaryBotName());
+    AF_LOG_INFO("[AzerothFriend] Configuration loaded (Enabled: {}, RuntimeMode: {}, StorageMode: {}, Controlled bots: {} (max: {}), Primary: '{}')",
+                enable ? "Yes" : "No",
+                AzerothFriend::AiMmo::BackendModeToString(AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().GetModeConfig().globalMode),
+                storageMode == 1 ? "RAM" : "SQL",
+                controlledBots.size(),
+                maxControlledBots,
+                GetPrimaryBotName());
 }
 
 std::string AzerothFriendConfig::GetPrimaryBotName() const

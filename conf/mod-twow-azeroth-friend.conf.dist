@@ -7,6 +7,39 @@
 #
 
 ###############################################################################
+# EXECUTION BACKEND MODE
+###############################################################################
+#
+#   AzerothFriend.RuntimeMode
+#       Controls which execution backend powers AzerothFriend + AI-MMO.
+#       Valid values:
+#         "native" - (Default) 100% in-process C++. Zero Python required.
+#         "python" - Route supported subsystems to the external Python sidecar.
+#         "hybrid" - Run fast deterministic logic in C++ and planning/routing
+#                    in the Python sidecar when available (C++ fallback).
+#         "local"  - Local deterministic/offline mode (no external HTTP calls).
+#       Default: "native"
+#
+AzerothFriend.RuntimeMode = "native"
+
+#
+#   Per-Subsystem Backend Overrides (AzerothFriend.Mode.*)
+#       Override the global RuntimeMode for individual subsystems.
+#       Valid values: "inherit" | "native" | "python" | "local"
+#       Default: "inherit" (follow AzerothFriend.RuntimeMode)
+#
+AzerothFriend.Mode.LlmPlanning = "inherit"
+AzerothFriend.Mode.V3Decide = "inherit"
+AzerothFriend.Mode.BudgetLedger = "inherit"
+AzerothFriend.Mode.CircuitBreaker = "inherit"
+AzerothFriend.Mode.ChatGuard = "inherit"
+AzerothFriend.Mode.MarketEwma = "inherit"
+AzerothFriend.Mode.Drives = "inherit"
+AzerothFriend.Mode.WorldOrchestrator = "inherit"
+AzerothFriend.Mode.EventLogs = "inherit"
+AzerothFriend.Mode.WhisperPrivacy = "inherit"
+
+###############################################################################
 # ESSENTIAL SETTINGS
 ###############################################################################
 

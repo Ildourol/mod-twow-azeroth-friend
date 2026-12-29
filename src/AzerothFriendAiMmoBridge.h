@@ -457,6 +457,50 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Backend execution modes (per-subsystem routing)
+// ---------------------------------------------------------------------------
+
+enum class BackendMode : uint8_t
+{
+    Native = 0,
+    Python = 1,
+    Hybrid = 2,
+    Local = 3
+};
+
+enum class SubsystemBackend : uint8_t
+{
+    Inherit = 0,
+    Native = 1,
+    Python = 2,
+    Local = 3
+};
+
+const char* BackendModeToString(BackendMode m) noexcept;
+BackendMode ParseBackendMode(std::string_view raw, BackendMode fallback = BackendMode::Native) noexcept;
+const char* SubsystemBackendToString(SubsystemBackend m) noexcept;
+SubsystemBackend ParseSubsystemBackend(std::string_view raw, SubsystemBackend fallback = SubsystemBackend::Inherit) noexcept;
+
+struct RuntimeModeConfig
+{
+    BackendMode globalMode = BackendMode::Native;
+    SubsystemBackend llmPlanning = SubsystemBackend::Inherit;
+    SubsystemBackend v3Decide = SubsystemBackend::Inherit;
+    SubsystemBackend budgetLedger = SubsystemBackend::Inherit;
+    SubsystemBackend circuitBreaker = SubsystemBackend::Inherit;
+    SubsystemBackend chatGuard = SubsystemBackend::Inherit;
+    SubsystemBackend marketEwma = SubsystemBackend::Inherit;
+    SubsystemBackend drives = SubsystemBackend::Inherit;
+    SubsystemBackend worldOrchestrator = SubsystemBackend::Inherit;
+    SubsystemBackend eventLogs = SubsystemBackend::Inherit;
+    SubsystemBackend whisperPrivacy = SubsystemBackend::Inherit;
+
+    BackendMode Resolve(SubsystemBackend ov) const noexcept;
+    BackendMode EffectiveFor(std::string_view subsystem) const noexcept;
+    bool SetSubsystem(std::string_view subsystem, SubsystemBackend mode) noexcept;
+};
+
+// ---------------------------------------------------------------------------
 // Runtime options (privacy-safe; holds env var name only, never secret tokens)
 // ---------------------------------------------------------------------------
 
@@ -691,6 +735,14 @@ public:
     void SetOptions(AiMmoRuntimeOptions opt);
     bool ApplyOptionKV(const std::string& key, const std::string& value, std::string& outError);
 
+    // Backend execution mode routing
+    RuntimeModeConfig GetModeConfig() const;
+    void SetModeConfig(const RuntimeModeConfig& cfg);
+    void SetGlobalMode(BackendMode mode);
+    bool SetSubsystemMode(std::string_view subsystem, SubsystemBackend mode);
+    BackendMode EffectiveModeFor(std::string_view subsystem) const;
+    bool ShouldRunNative(std::string_view subsystem) const;
+
     // Hourly activity rollup
     void RecordDecisionEvent(uint64_t nowMs);
     void RecordCompletionEvent(uint64_t nowMs);
@@ -702,7 +754,7 @@ public:
     // EWMA|..., BUDGET|..., ROLLUP|...). Contains zero secrets or raw prompts.
     std::vector<std::string> BuildDiagnosticsLines(uint64_t botGuid, uint64_t nowMs) const;
 
-    // Full addon telemetry payload (newline-delimited CFG|..., FLAGS|..., DRIVES|...,
+    // Full addon telemetry payload (newline-delimited CFG|..., MODE|..., FLAGS|..., DRIVES|...,
     // PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|..., WORLD|...,
     // GATES|..., LOG|...). Zero secrets, tokens, or raw prompts.
     std::string BuildAddonTelemetryPayload(uint64_t botGuid,
@@ -724,6 +776,7 @@ private:
     std::unordered_map<uint64_t, uint32_t> m_levels;
 
     AiMmoRuntimeOptions m_options{};
+    RuntimeModeConfig m_modeConfig{};
     PermitReplayRing m_permitRing;
     IndeterminateActivityGuard m_indeterminateGuard;
     EpisodicReceiptRing m_receiptRing;

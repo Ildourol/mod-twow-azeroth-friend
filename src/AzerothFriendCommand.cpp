@@ -4897,7 +4897,8 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
     splitFirst(raw, sub, rest);
     for (char& ch : sub) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
-    bool const isMutation = (sub == "flag" || sub == "set" || sub == "gate" || sub == "reconcile" || sub == "clearlogs");
+    bool const isMutation = (sub == "flag" || sub == "set" || sub == "mode" || sub == "submode" ||
+                             sub == "gate" || sub == "reconcile" || sub == "clearlogs");
     if (isMutation && handler->GetSession()->GetSecurity() < SEC_DEVELOPER)
     {
         handler->SendSysMessage("[AI-MMO] Modifying global AI-MMO flags/options requires GM/developer access.");
@@ -4934,6 +4935,42 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         }
         rt.Logs().Push("system", "Option " + key + "=" + val, nowMs);
         handler->PSendSysMessage("[AI-MMO] Option '%s' updated to '%s'.", key.c_str(), val.c_str());
+    }
+    else if (sub == "mode")
+    {
+        std::string modeStr = rest;
+        for (char& ch : modeStr) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (modeStr != "native" && modeStr != "python" && modeStr != "hybrid" && modeStr != "local")
+        {
+            handler->SendSysMessage("Usage: .af aimmo mode <native|python|hybrid|local>");
+            return true;
+        }
+        auto const mode = AzerothFriend::AiMmo::ParseBackendMode(modeStr);
+        rt.SetGlobalMode(mode);
+        char const* modeName = AzerothFriend::AiMmo::BackendModeToString(mode);
+        rt.Logs().Push("system", std::string("RuntimeMode=") + modeName, nowMs);
+        handler->PSendSysMessage("[AI-MMO] Global runtime mode set to '%s'.", modeName);
+    }
+    else if (sub == "submode")
+    {
+        std::string sysName, modeStr;
+        splitFirst(rest, sysName, modeStr);
+        for (char& ch : modeStr) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (sysName.empty() ||
+            (modeStr != "inherit" && modeStr != "native" && modeStr != "python" && modeStr != "local"))
+        {
+            handler->SendSysMessage("Usage: .af aimmo submode <subsystem> <inherit|native|python|local>");
+            return true;
+        }
+        auto const subMode = AzerothFriend::AiMmo::ParseSubsystemBackend(modeStr);
+        if (!rt.SetSubsystemMode(sysName, subMode))
+        {
+            handler->PSendSysMessage("[AI-MMO] Unknown subsystem '%s'.", sysName.c_str());
+            return true;
+        }
+        char const* subModeName = AzerothFriend::AiMmo::SubsystemBackendToString(subMode);
+        rt.Logs().Push("system", "SubMode " + sysName + "=" + subModeName, nowMs);
+        handler->PSendSysMessage("[AI-MMO] Subsystem '%s' backend set to '%s'.", sysName.c_str(), subModeName);
     }
     else if (sub == "gate")
     {
@@ -4987,7 +5024,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
 
 static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
-        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|gate <name> <status> [note]|reconcile <bot> <id>|logs [filter]|clearlogs>", &HandleAiMmo),
+        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|logs [filter]|clearlogs>", &HandleAiMmo),
         moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
         moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
         moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),

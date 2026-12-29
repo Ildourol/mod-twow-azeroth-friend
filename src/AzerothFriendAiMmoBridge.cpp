@@ -252,6 +252,27 @@ bool ParseInt32Strict(const std::string& value, int32_t& out)
     }
 }
 
+bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        if (AsciiToLower(static_cast<unsigned char>(a[i])) != AsciiToLower(static_cast<unsigned char>(b[i])))
+            return false;
+    }
+    return true;
+}
+
+std::string_view TrimAsciiSpace(std::string_view input) noexcept
+{
+    while (!input.empty() && IsAsciiSpace(static_cast<unsigned char>(input.front())))
+        input.remove_prefix(1);
+    while (!input.empty() && IsAsciiSpace(static_cast<unsigned char>(input.back())))
+        input.remove_suffix(1);
+    return input;
+}
+
 bool ParseDoubleStrict(const std::string& value, double& out)
 {
     if (value.empty())
@@ -1220,6 +1241,160 @@ void HourlyActivityRollup::Clear() noexcept
 }
 
 // ---------------------------------------------------------------------------
+// Backend execution modes (per-subsystem routing)
+// ---------------------------------------------------------------------------
+
+const char* BackendModeToString(BackendMode m) noexcept
+{
+    switch (m)
+    {
+        case BackendMode::Native: return "native";
+        case BackendMode::Python: return "python";
+        case BackendMode::Hybrid: return "hybrid";
+        case BackendMode::Local:  return "local";
+        default:                  return "native";
+    }
+}
+
+BackendMode ParseBackendMode(std::string_view raw, BackendMode fallback) noexcept
+{
+    const std::string_view trimmed = TrimAsciiSpace(raw);
+    if (EqualsIgnoreCaseAscii(trimmed, "native"))
+        return BackendMode::Native;
+    if (EqualsIgnoreCaseAscii(trimmed, "python"))
+        return BackendMode::Python;
+    if (EqualsIgnoreCaseAscii(trimmed, "hybrid"))
+        return BackendMode::Hybrid;
+    if (EqualsIgnoreCaseAscii(trimmed, "local"))
+        return BackendMode::Local;
+    return fallback;
+}
+
+const char* SubsystemBackendToString(SubsystemBackend m) noexcept
+{
+    switch (m)
+    {
+        case SubsystemBackend::Inherit: return "inherit";
+        case SubsystemBackend::Native:  return "native";
+        case SubsystemBackend::Python:  return "python";
+        case SubsystemBackend::Local:   return "local";
+        default:                        return "inherit";
+    }
+}
+
+SubsystemBackend ParseSubsystemBackend(std::string_view raw, SubsystemBackend fallback) noexcept
+{
+    const std::string_view trimmed = TrimAsciiSpace(raw);
+    if (EqualsIgnoreCaseAscii(trimmed, "inherit"))
+        return SubsystemBackend::Inherit;
+    if (EqualsIgnoreCaseAscii(trimmed, "native"))
+        return SubsystemBackend::Native;
+    if (EqualsIgnoreCaseAscii(trimmed, "python"))
+        return SubsystemBackend::Python;
+    if (EqualsIgnoreCaseAscii(trimmed, "local"))
+        return SubsystemBackend::Local;
+    return fallback;
+}
+
+BackendMode RuntimeModeConfig::Resolve(SubsystemBackend ov) const noexcept
+{
+    switch (ov)
+    {
+        case SubsystemBackend::Native:
+            return BackendMode::Native;
+        case SubsystemBackend::Python:
+            return BackendMode::Python;
+        case SubsystemBackend::Local:
+            return BackendMode::Local;
+        case SubsystemBackend::Inherit:
+        default:
+            return (globalMode == BackendMode::Hybrid) ? BackendMode::Native : globalMode;
+    }
+}
+
+BackendMode RuntimeModeConfig::EffectiveFor(std::string_view subsystem) const noexcept
+{
+    const std::string_view key = TrimAsciiSpace(subsystem);
+    if (EqualsIgnoreCaseAscii(key, "llm_planning") || EqualsIgnoreCaseAscii(key, "planning"))
+        return Resolve(llmPlanning);
+    if (EqualsIgnoreCaseAscii(key, "v3_decide") || EqualsIgnoreCaseAscii(key, "decide"))
+        return Resolve(v3Decide);
+    if (EqualsIgnoreCaseAscii(key, "budget_ledger") || EqualsIgnoreCaseAscii(key, "budget"))
+        return Resolve(budgetLedger);
+    if (EqualsIgnoreCaseAscii(key, "circuit_breaker") || EqualsIgnoreCaseAscii(key, "breaker"))
+        return Resolve(circuitBreaker);
+    if (EqualsIgnoreCaseAscii(key, "chat_guard") || EqualsIgnoreCaseAscii(key, "chat"))
+        return Resolve(chatGuard);
+    if (EqualsIgnoreCaseAscii(key, "market_ewma") || EqualsIgnoreCaseAscii(key, "market"))
+        return Resolve(marketEwma);
+    if (EqualsIgnoreCaseAscii(key, "drives"))
+        return Resolve(drives);
+    if (EqualsIgnoreCaseAscii(key, "world_orchestrator") || EqualsIgnoreCaseAscii(key, "world"))
+        return Resolve(worldOrchestrator);
+    if (EqualsIgnoreCaseAscii(key, "event_logs") || EqualsIgnoreCaseAscii(key, "logs"))
+        return Resolve(eventLogs);
+    if (EqualsIgnoreCaseAscii(key, "whisper_privacy") || EqualsIgnoreCaseAscii(key, "privacy"))
+        return Resolve(whisperPrivacy);
+    return Resolve(SubsystemBackend::Inherit);
+}
+
+bool RuntimeModeConfig::SetSubsystem(std::string_view subsystem, SubsystemBackend mode) noexcept
+{
+    const std::string_view key = TrimAsciiSpace(subsystem);
+    if (EqualsIgnoreCaseAscii(key, "llm_planning") || EqualsIgnoreCaseAscii(key, "planning"))
+    {
+        llmPlanning = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "v3_decide") || EqualsIgnoreCaseAscii(key, "decide"))
+    {
+        v3Decide = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "budget_ledger") || EqualsIgnoreCaseAscii(key, "budget"))
+    {
+        budgetLedger = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "circuit_breaker") || EqualsIgnoreCaseAscii(key, "breaker"))
+    {
+        circuitBreaker = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "chat_guard") || EqualsIgnoreCaseAscii(key, "chat"))
+    {
+        chatGuard = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "market_ewma") || EqualsIgnoreCaseAscii(key, "market"))
+    {
+        marketEwma = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "drives"))
+    {
+        drives = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "world_orchestrator") || EqualsIgnoreCaseAscii(key, "world"))
+    {
+        worldOrchestrator = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "event_logs") || EqualsIgnoreCaseAscii(key, "logs"))
+    {
+        eventLogs = mode;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(key, "whisper_privacy") || EqualsIgnoreCaseAscii(key, "privacy"))
+    {
+        whisperPrivacy = mode;
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Runtime options
 // ---------------------------------------------------------------------------
 
@@ -2069,11 +2244,47 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
     return true;
 }
 
+RuntimeModeConfig AiMmoBridgeRuntime::GetModeConfig() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_modeConfig;
+}
+
+void AiMmoBridgeRuntime::SetModeConfig(const RuntimeModeConfig& cfg)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_modeConfig = cfg;
+}
+
+void AiMmoBridgeRuntime::SetGlobalMode(BackendMode mode)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_modeConfig.globalMode = mode;
+}
+
+bool AiMmoBridgeRuntime::SetSubsystemMode(std::string_view subsystem, SubsystemBackend mode)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_modeConfig.SetSubsystem(subsystem, mode);
+}
+
+BackendMode AiMmoBridgeRuntime::EffectiveModeFor(std::string_view subsystem) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_modeConfig.EffectiveFor(subsystem);
+}
+
+bool AiMmoBridgeRuntime::ShouldRunNative(std::string_view subsystem) const
+{
+    return EffectiveModeFor(subsystem) == BackendMode::Native;
+}
+
 std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
                                                            uint64_t nowMs,
                                                            const std::string& logFilter) const
 {
     const AiMmoRuntimeOptions opt = GetOptions();
+    const RuntimeModeConfig modeCfg = GetModeConfig();
     const auto flags = m_flags.List();
     const auto diagLines = BuildDiagnosticsLines(botGuid, nowMs);
     const std::size_t activeBg = m_world.ActiveBgBotCount();
@@ -2108,6 +2319,20 @@ std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
         << "|reaper_alive_ms=" << opt.orphanAliveTimeoutMs
         << "|reaper_dead_ms=" << opt.orphanDeadTimeoutMs
         << "|reaper_batch=" << opt.orphanReaperBatchSize
+        << '\n';
+
+    // MODE|...
+    oss << "MODE|global=" << BackendModeToString(modeCfg.globalMode)
+        << "|planning=" << BackendModeToString(modeCfg.EffectiveFor("planning"))
+        << "|decide=" << BackendModeToString(modeCfg.EffectiveFor("decide"))
+        << "|budget=" << BackendModeToString(modeCfg.EffectiveFor("budget"))
+        << "|breaker=" << BackendModeToString(modeCfg.EffectiveFor("breaker"))
+        << "|chat=" << BackendModeToString(modeCfg.EffectiveFor("chat"))
+        << "|market=" << BackendModeToString(modeCfg.EffectiveFor("market"))
+        << "|drives=" << BackendModeToString(modeCfg.EffectiveFor("drives"))
+        << "|world=" << BackendModeToString(modeCfg.EffectiveFor("world"))
+        << "|logs=" << BackendModeToString(modeCfg.EffectiveFor("logs"))
+        << "|privacy=" << BackendModeToString(modeCfg.EffectiveFor("privacy"))
         << '\n';
 
     // FLAGS|...
@@ -2169,6 +2394,7 @@ void AiMmoBridgeRuntime::ResetAll()
         m_drives.clear();
         m_levels.clear();
         m_options = defaults;
+        m_modeConfig = RuntimeModeConfig{};
         m_permitRing.Clear();
         m_indeterminateGuard.Clear();
         m_receiptRing.Clear();

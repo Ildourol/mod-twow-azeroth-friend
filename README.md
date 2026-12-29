@@ -71,6 +71,31 @@ This release adds an opt-in, additive AI-MMO bridge layer designed to combine Az
 - **Audience-Isolated Whisper Memory**: Keeps private whisper conversation context isolated by audience so confidential exchanges do not leak into shared/public memory summaries.
 - **SQL Migration & Tables**: Schema additions shipped in `data/sql/character/2026_12_29_azeroth_friend_aimmo_bridge.sql` (applied in filename order with all other `data/sql/character/` files).
 
+## Execution Backend Modes (`native` / `python` / `hybrid` / `local`)
+
+Global execution mode defaults to **`native`** (`AzerothFriend.RuntimeMode = "native"` — **zero Python required**). Switch live in-game via `.af aimmo mode <native|python|hybrid|local>` or the **Exec Mode** buttons on the **Options & Budget** tab in `AzerothFriendAiMmo`.
+
+| Mode | Description |
+| --- | --- |
+| `native` *(default)* | In-process C++ runtime and native API planning (**zero Python needed**). |
+| `python` | Delegates supported subsystems to the optional Python bridge (`tools/`). |
+| `hybrid` | Combines native C++ fast paths with Python sidecar services where configured. |
+| `local` | Local `$0` heuristic/offline mode without paid external LLM calls. |
+
+| Config Key | Default | Subsystem |
+| --- | --- | --- |
+| `AzerothFriend.RuntimeMode` | `"native"` | Global execution backend mode (fallback for all subsystems). |
+| `AzerothFriend.Mode.Planning` | inherits global | Companion planning backend |
+| `AzerothFriend.Mode.Decide` | inherits global | AI-MMO decision router backend |
+| `AzerothFriend.Mode.Budget` | inherits global | Spend budget tracking & enforcement |
+| `AzerothFriend.Mode.Breaker` | inherits global | Upstream failure circuit breaker |
+| `AzerothFriend.Mode.Chat` | inherits global | Chat guard & response policy |
+| `AzerothFriend.Mode.Market` | inherits global | EWMA market pricing feedback |
+| `AzerothFriend.Mode.Drives` | inherits global | Bot drive arbitration engine |
+| `AzerothFriend.Mode.World` | inherits global | World/BG/raid scaling & caps |
+| `AzerothFriend.Mode.Logs` | inherits global | AI-MMO telemetry & log pipeline |
+| `AzerothFriend.Mode.Privacy` | inherits global | Whisper audience isolation & privacy |
+
 ## Optional Python Bridge (`tools/`)
 
 Native C++ planning is enabled by default and requires no Python process. For external LLM planning, memory condensation, or tactics plugins, configure the loopback LiveState listener in `mod-twow-azeroth-friend.conf` and run:

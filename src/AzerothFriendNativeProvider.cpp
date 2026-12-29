@@ -2,6 +2,7 @@
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendActionRegistry.h"
 #include "AzerothFriendAiControl.h"
+#include "AzerothFriendAiMmoBridge.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendCommand.h"
@@ -52,6 +53,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -69,6 +71,14 @@ namespace AzerothFriend
 namespace
 {
     using Json = nlohmann::json;
+
+    uint64_t AimmoNowMs() noexcept
+    {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count());
+    }
 
     std::string FormatProviderTokenUsage(Json const& response)
     {
@@ -2906,6 +2916,45 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
     _scheduleTimerMs = 0;
 
     NativeProviderConfigSnapshot const cfg = CaptureConfigSnapshot();
+    {
+        auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+        uint64_t const aimmoNow = AimmoNowMs();
+        static std::atomic<int> sLastSkipReason{0}; // 0=none, 1=local/disabled, 2=breaker, 3=budget
+
+        if (!rt.ShouldRunNative("llm_planning"))
+        {
+            bool const isLocalMode = (rt.EffectiveModeFor("llm_planning") == AzerothFriend::AiMmo::BackendMode::Local);
+            if (isLocalMode)
+                rt.RecordFallbackEvent(aimmoNow);
+            if (sLastSkipReason.exchange(1, std::memory_order_relaxed) != 1 && isLocalMode)
+                rt.Logs().Push("fallback", "Native LLM planning bypassed (local mode)", aimmoNow);
+            return;
+        }
+
+        if (rt.ShouldRunNative("circuit_breaker") && rt.Budget().Snapshot(aimmoNow).circuitBreakerOpen)
+        {
+            rt.RecordFallbackEvent(aimmoNow);
+            if (sLastSkipReason.exchange(2, std::memory_order_relaxed) != 2)
+                rt.Logs().Push("fallback", "Native LLM planning paused (circuit breaker open)", aimmoNow);
+            return;
+        }
+
+        if (rt.ShouldRunNative("budget_ledger"))
+        {
+            auto const budgetSnap = rt.Budget().Snapshot(aimmoNow);
+            bool const enforceHardBlock =
+                rt.Flags().Get("budget_fail_closed", false) || budgetSnap.dailyLimitUsd > 0.0;
+            if (enforceHardBlock && !rt.Budget().CanSpend(0.001, false, aimmoNow))
+            {
+                rt.RecordFallbackEvent(aimmoNow);
+                if (sLastSkipReason.exchange(3, std::memory_order_relaxed) != 3)
+                    rt.Logs().Push("budget", "Native LLM planning paused (budget limit reached)", aimmoNow);
+                return;
+            }
+        }
+
+        sLastSkipReason.store(0, std::memory_order_relaxed);
+    }
     if (!cfg.enabled || cfg.providerUrl.empty() || cfg.model.empty())
     {
         HandoffAllTrackedBots("Native LLM endpoint or model missing");
@@ -4219,6 +4268,23 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
                 transportError += "; check provider DNS, port and listening address from the mangosd network environment";
         }
 #endif
+        {
+            auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+            uint64_t const aimmoNow = AimmoNowMs();
+            if (rt.ShouldRunNative("circuit_breaker"))
+                rt.Budget().RecordHttpStatus(status, aimmoNow);
+            if (status >= 200 && status < 300)
+            {
+                rt.RecordDecisionEvent(aimmoNow);
+                rt.RecordCompletionEvent(aimmoNow);
+                rt.Logs().Push("decision", "Native LLM plan HTTP " + std::to_string(status), aimmoNow);
+            }
+            else
+            {
+                rt.RecordFailureEvent(aimmoNow);
+                rt.Logs().Push("budget", "Native LLM HTTP error " + std::to_string(status), aimmoNow);
+            }
+        }
         if (aborted || exceededMaxBytes || deadlineExceeded || status < 200 || status >= 300)
         {
             if (aborted)
