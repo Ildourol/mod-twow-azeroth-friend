@@ -108,6 +108,12 @@ Global execution mode defaults to **`native`** (`AzerothFriend.RuntimeMode = "na
 - **Two-Tier Models**: Routes simpler decisions to a lighter model while reserving stronger models for complex calls (`two_tier_models`, default ON).
 - **Python DB-Release-Before-HTTP**: Releases database connections before outbound HTTP calls in the optional Python bridge to avoid holding locks during latency.
 
+## v1.6.0 Safety, Voice Hook & Companion Journal
+
+- **Voice Bridge Hook (`voice_bridge`, default OFF)**: Opt-in feature toggle to forward companion events to a voice bridge integration without enabling voice hooks by default.
+- **`PAUSE PAID LLM` Panic Button & Quotas**: Prominent panic button on the **Options & Budget** tab in `/afai` dispatching `.af aimmo panic on` / `.af aimmo panic off` (synced from `llm_paused=1|0` in `MIND|...` / `BUDGET|...`), paired with per-bot/player hourly quota enforcement.
+- **Companion Diary & Automatic Memory Condensation**: Adds `companion_diary` (default ON) and `memory_condensation` (default ON) toggles plus the 6th **Journal** (`diary`) tab in `/afai` with filter pills (`All | Dungeon | Boss | Wipe | Quest | Social | Condensed`), **Condense Now** (`.af aimmo condense <bot>`), **Refresh** (`.af aimmo diary <bot>`), and mood/type/importance journal entries.
+
 ## Optional Python Bridge (`tools/`)
 
 Native C++ planning is enabled by default and requires no Python process. For external LLM planning, memory condensation, or tactics plugins, configure the loopback LiveState listener in `mod-twow-azeroth-friend.conf` and run:

@@ -274,6 +274,13 @@ void AzerothFriendConfig::Load()
         flags.Set("prompt_prefix_caching", GetConfigBool("AzerothFriend.AiMmo.PromptPrefixCaching", true));
         flags.Set("two_tier_models", GetConfigBool("AzerothFriend.AiMmo.TwoTierModels.Enable", true));
         flags.Set("allow_ownerless_autonomy", GetConfigBool("AzerothFriend.AiMmo.AllowOwnerlessAutonomy", false));
+        flags.Set("voice_bridge", GetConfigBool("AzerothFriend.AiMmo.VoiceBridge.Enable", false));
+        flags.Set("companion_diary", GetConfigBool("AzerothFriend.AiMmo.Diary.Enable", true));
+        flags.Set("memory_condensation", GetConfigBool("AzerothFriend.AiMmo.Diary.MemoryCondensation", true));
+
+        uint32 const perBotHourlyCalls = GetConfigUInt32("AzerothFriend.AiMmo.Budget.PerBotHourlyCalls", 30);
+        uint32 const perPlayerHourlyCalls = GetConfigUInt32("AzerothFriend.AiMmo.Budget.PerPlayerHourlyCalls", 60);
+        rt.Quotas().SetLimits(perBotHourlyCalls, perPlayerHourlyCalls);
 
         std::string const fastModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.FastModel", ""));
         std::string const reasoningModel = TrimConfigValue(GetConfigString("AzerothFriend.AiMmo.TwoTierModels.ReasoningModel", ""));

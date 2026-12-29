@@ -61,3 +61,19 @@ CREATE TABLE IF NOT EXISTS `azeroth_friend_activity_hourly` (
     `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`hour_bucket`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `azeroth_friend_diary` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `bot_guid` INT UNSIGNED NOT NULL,
+    `peer_guid` INT UNSIGNED NOT NULL DEFAULT 0,
+    `zone_name` VARCHAR(64) NOT NULL DEFAULT '',
+    `mood` VARCHAR(24) NOT NULL DEFAULT 'neutral',
+    `entry_type` VARCHAR(32) NOT NULL DEFAULT 'social',
+    `importance` TINYINT UNSIGNED NOT NULL DEFAULT 2,
+    `tags` VARCHAR(160) NOT NULL DEFAULT '',
+    `title` VARCHAR(64) NOT NULL DEFAULT '',
+    `body` TEXT NOT NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_afd_bot_time` (`bot_guid`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

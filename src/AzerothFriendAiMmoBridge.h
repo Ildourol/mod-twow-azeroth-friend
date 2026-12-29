@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -375,6 +376,7 @@ struct BudgetSnapshot
     double spentUsd = 0.0;
     double dailyLimitUsd = 0.0;
     double interactiveReserveFraction = 0.0;
+    bool paused = false;
     bool interactiveAllowed = false;
     bool backgroundAllowed = false;
     bool circuitBreakerOpen = false;
@@ -390,6 +392,9 @@ public:
 
     // Updates UTC day key (YYYYMMDD). Resets daily spend when day changes.
     void SetUtcDay(uint32_t utcDayKey);
+
+    void SetPaused(bool paused);
+    bool IsPaused() const noexcept;
 
     bool CanSpend(double estimatedUsd, bool interactive, uint64_t nowMs) const;
     bool RecordSpend(double actualUsd, uint32_t utcDayKey, bool interactive, uint64_t nowMs);
@@ -410,6 +415,7 @@ private:
     BudgetConfig m_config{};
     uint32_t m_utcDayKey = 0;
     double m_spentUsd = 0.0;
+    bool m_paused = false;
     uint32_t m_consecutiveErrors = 0;
     int m_lastHttpStatus = 0;
     uint64_t m_breakerOpenUntilMs = 0;
@@ -752,6 +758,118 @@ std::string SelectModelTier(bool isInteractive,
                             const std::string& reasoningModel);
 
 // ---------------------------------------------------------------------------
+// v1.6.0 Voice bridge, hourly quotas, companion diary & memory condensation
+// ---------------------------------------------------------------------------
+
+struct VoiceEmitEvent
+{
+    uint64_t botGuid = 0;
+    uint32_t channel = 0;
+    std::string text;
+    uint64_t timestampMs = 0;
+};
+
+using VoiceHookCallback = std::function<void(const VoiceEmitEvent&)>;
+
+class HourlyQuotaTracker
+{
+public:
+    static constexpr uint32_t kDefaultPerBotHourly = 30U;
+    static constexpr uint32_t kDefaultPerPlayerHourly = 60U;
+
+    void SetLimits(uint32_t perBotHourly, uint32_t perPlayerHourly);
+    bool TryConsume(uint64_t botGuid, uint64_t playerGuid, uint64_t nowMs);
+    uint32_t BotUsage(uint64_t botGuid, uint64_t nowMs) const;
+    uint32_t PlayerUsage(uint64_t playerGuid, uint64_t nowMs) const;
+    void Clear();
+
+private:
+    static void PruneWindow(std::deque<uint64_t>& timestamps, uint64_t nowMs) noexcept;
+
+    mutable std::mutex m_mutex;
+    uint32_t m_perBotHourly = kDefaultPerBotHourly;
+    uint32_t m_perPlayerHourly = kDefaultPerPlayerHourly;
+    std::unordered_map<uint64_t, std::deque<uint64_t>> m_botCalls;
+    std::unordered_map<uint64_t, std::deque<uint64_t>> m_playerCalls;
+};
+
+struct DiaryEntry
+{
+    uint64_t id = 0;
+    uint64_t botGuid = 0;
+    uint64_t peerGuid = 0;
+    uint64_t timestampMs = 0;
+    std::string zoneName;
+    std::string mood;      // determined | cautious | cheerful | weary | proud | frustrated | neutral
+    std::string entryType; // dungeon_run | boss_kill | wipe | quest_arc | social | logout_reflection | condensed
+    uint8_t importance = 2; // 1..5
+    std::string tags;
+    std::string title;
+    std::string body;
+};
+
+class CompanionDiary
+{
+public:
+    static constexpr std::size_t kMaxEntriesPerBot = 48;
+    static constexpr std::size_t kMaxTitleChars = 64;
+    static constexpr std::size_t kMaxBodyChars = 360;
+
+    DiaryEntry AddEntry(uint64_t botGuid,
+                        uint64_t peerGuid,
+                        std::string_view zoneName,
+                        std::string_view mood,
+                        std::string_view entryType,
+                        uint8_t importance,
+                        std::string_view tags,
+                        std::string_view title,
+                        std::string_view body,
+                        uint64_t nowMs);
+
+    // Strictly isolates peer-tagged entries when peerGuid is non-zero.
+    // peerGuid == 0 returns only non-peer/world entries.
+    std::vector<DiaryEntry> GetEntries(uint64_t botGuid,
+                                       uint64_t peerGuid = 0,
+                                       std::string_view typeFilter = "",
+                                       std::size_t maxCount = 24) const;
+
+    std::string BuildPromptContext(uint64_t botGuid,
+                                   uint64_t peerGuid = 0,
+                                   std::size_t maxBytes = 420) const;
+
+    std::size_t CondenseSummaries(uint64_t botGuid,
+                                  const std::vector<std::string>& rawLines,
+                                  std::string_view zoneName,
+                                  uint64_t nowMs);
+
+    uint64_t TotalCondensed() const noexcept;
+    uint64_t TotalPruned() const noexcept;
+
+    static std::string InferMoodFromOutcome(std::string_view outcomeType);
+
+    void ClearBot(uint64_t botGuid);
+    void Clear();
+
+private:
+    DiaryEntry AddEntryLocked(uint64_t botGuid,
+                              uint64_t peerGuid,
+                              std::string_view zoneName,
+                              std::string_view mood,
+                              std::string_view entryType,
+                              uint8_t importance,
+                              std::string_view tags,
+                              std::string_view title,
+                              std::string_view body,
+                              uint64_t nowMs);
+
+    mutable std::mutex m_mutex;
+    uint64_t m_nextId = 1;
+    uint64_t m_totalCondensed = 0;
+    uint64_t m_totalPruned = 0;
+    std::unordered_map<uint64_t, std::deque<DiaryEntry>> m_entries;
+};
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -841,6 +959,29 @@ public:
     std::string GetFastModel() const;
     std::string GetReasoningModel() const;
 
+    // v1.6.0 Voice bridge, quotas, paid LLM pause & companion diary
+    void SetVoiceHookCallback(VoiceHookCallback cb);
+    bool EmitVoiceLine(uint64_t botGuid,
+                       MemoryAudience audience,
+                       uint32_t channel,
+                       std::string_view text,
+                       uint64_t nowMs);
+    uint64_t VoiceLinesEmitted() const noexcept;
+
+    CompanionDiary& Diary() noexcept { return m_diary; }
+    const CompanionDiary& Diary() const noexcept { return m_diary; }
+
+    HourlyQuotaTracker& Quotas() noexcept { return m_quotas; }
+    const HourlyQuotaTracker& Quotas() const noexcept { return m_quotas; }
+
+    void SetPaidLlmPaused(bool paused);
+    bool IsPaidLlmPaused() const noexcept;
+
+    std::size_t CondenseBotDiary(uint64_t botGuid,
+                                 const std::vector<std::string>& rawLines,
+                                 std::string_view zoneName,
+                                 uint64_t nowMs);
+
     AiMmoRuntimeOptions GetOptions() const;
     void SetOptions(AiMmoRuntimeOptions opt);
     bool ApplyOptionKV(const std::string& key, const std::string& value, std::string& outError);
@@ -901,6 +1042,10 @@ private:
     AiMmoEventLog m_logs;
     InsightStore m_insights;
     EventDrivenReplanGate m_replanGate;
+    CompanionDiary m_diary;
+    HourlyQuotaTracker m_quotas;
+    VoiceHookCallback m_voiceHookCallback;
+    std::atomic<uint64_t> m_voiceLinesEmitted{0};
     std::unordered_map<uint64_t, GoalHierarchy> m_goalHierarchies;
     std::atomic<uint64_t> m_fastPathHits{0};
     std::string m_fastModel;

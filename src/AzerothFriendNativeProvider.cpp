@@ -2919,7 +2919,7 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
     {
         auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
         uint64_t const aimmoNow = AimmoNowMs();
-        static std::atomic<int> sLastSkipReason{0}; // 0=none, 1=local/disabled, 2=breaker, 3=budget
+        static std::atomic<int> sLastSkipReason{0}; // 0=none, 1=local/disabled, 2=breaker, 3=budget, 4=panic
 
         if (!rt.ShouldRunNative("llm_planning"))
         {
@@ -2936,6 +2936,14 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
             rt.RecordFallbackEvent(aimmoNow);
             if (sLastSkipReason.exchange(2, std::memory_order_relaxed) != 2)
                 rt.Logs().Push("fallback", "Native LLM planning paused (circuit breaker open)", aimmoNow);
+            return;
+        }
+
+        if (rt.IsPaidLlmPaused())
+        {
+            rt.RecordFallbackEvent(aimmoNow);
+            if (sLastSkipReason.exchange(4, std::memory_order_relaxed) != 4)
+                rt.Logs().Push("fallback", "Native LLM planning paused (panic pause ON)", aimmoNow);
             return;
         }
 

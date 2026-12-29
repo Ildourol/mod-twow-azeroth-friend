@@ -4898,7 +4898,8 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
     for (char& ch : sub) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
     bool const isMutation = (sub == "flag" || sub == "set" || sub == "mode" || sub == "submode" ||
-                             sub == "gate" || sub == "reconcile" || sub == "clearlogs");
+                             sub == "gate" || sub == "reconcile" || sub == "clearlogs" ||
+                             sub == "panic" || sub == "condense");
     if (isMutation && handler->GetSession()->GetSecurity() < SEC_DEVELOPER)
     {
         handler->SendSysMessage("[AI-MMO] Modifying global AI-MMO flags/options requires GM/developer access.");
@@ -5005,6 +5006,98 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
         rt.Logs().Clear();
         handler->SendSysMessage("[AI-MMO] Live event log cleared.");
     }
+    else if (sub == "panic")
+    {
+        std::string val = rest;
+        for (char& ch : val) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (val != "on" && val != "off" && val != "1" && val != "0" && val != "true" && val != "false")
+        {
+            handler->SendSysMessage("Usage: .af aimmo panic <on|off>");
+            return true;
+        }
+        bool const on = (val == "on" || val == "1" || val == "true");
+        rt.SetPaidLlmPaused(on);
+        rt.Logs().Push("system", on ? "Panic pause ON" : "Panic pause OFF", nowMs);
+        handler->PSendSysMessage("[AI-MMO] Panic pause %s (paid LLM calls %s).", on ? "ON" : "OFF", on ? "paused" : "resumed");
+    }
+    else if (sub == "diary")
+    {
+        std::string botName, filter;
+        splitFirst(rest, botName, filter);
+        if (botName.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo diary <botName> [filter]");
+            return true;
+        }
+        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+        if (targetGuid == 0)
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
+            return true;
+        }
+        std::string payload = rt.BuildAddonTelemetryPayload(targetGuid, nowMs, filter);
+        auto const entries = rt.Diary().GetEntries(targetGuid, 0, filter, 12);
+        std::ostringstream ds;
+        if (!payload.empty() && payload.back() != '\n')
+            ds << '\n';
+        for (auto const& e : entries)
+        {
+            ds << "DIARY|id=" << e.id << "|type=" << e.entryType << "|mood=" << e.mood
+               << "|imp=" << static_cast<unsigned>(e.importance) << "|zone=" << e.zoneName
+               << "|tags=" << e.tags << "|title=" << e.title << "|body=" << e.body << '\n';
+        }
+        payload += ds.str();
+        AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", payload, player);
+        handler->PSendSysMessage("[AI-MMO] Diary synced for %s (%u entries).", botName.c_str(), static_cast<unsigned>(entries.size()));
+        return true;
+    }
+    else if (sub == "condense")
+    {
+        if (rest.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo condense <botName>");
+            return true;
+        }
+        std::string botName = rest;
+        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+        if (targetGuid == 0)
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
+            return true;
+        }
+        auto const memories = rt.QueryMemories(targetGuid, AzerothFriend::AiMmo::MemoryAudience::Public, 0, 8);
+        std::ostringstream summary;
+        summary << "Condensed " << memories.size() << " recent memories";
+        if (!memories.empty())
+        {
+            summary << ": " << memories.front().summary;
+            if (memories.size() > 1)
+                summary << " ... " << memories.back().summary;
+        }
+        std::string body = summary.str();
+        if (body.size() > 220)
+            body.resize(220);
+        rt.Diary().AddEntry(targetGuid, 0, "", "calm", "condensed_memory", 2, "condensed", "Memory Summary", body, nowMs);
+        rt.Logs().Push("system", "Diary condensed for " + botName, nowMs);
+        handler->PSendSysMessage("[AI-MMO] Condensed %u memories into diary for %s.",
+                                 static_cast<unsigned>(memories.size()), botName.c_str());
+    }
     else if (sub == "bot" && !rest.empty())
     {
         if (Player* p = sObjectAccessor.FindPlayerByName(rest.c_str()))
@@ -5024,7 +5117,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
 
 static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
-        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|logs [filter]|clearlogs>", &HandleAiMmo),
+        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|logs [filter]|clearlogs>", &HandleAiMmo),
         moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
         moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
         moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),

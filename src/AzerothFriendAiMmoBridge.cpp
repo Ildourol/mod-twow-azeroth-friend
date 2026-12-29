@@ -1074,6 +1074,9 @@ void BudgetLedger::RolloverIfNeededLocked(uint32_t utcDayKey) noexcept
 
 bool BudgetLedger::CanSpendLocked(double estimatedUsd, bool interactive, uint64_t nowMs) const noexcept
 {
+    if (m_paused)
+        return false;
+
     if (nowMs < m_breakerOpenUntilMs)
         return false;
 
@@ -1089,6 +1092,18 @@ void BudgetLedger::SetUtcDay(uint32_t utcDayKey)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     RolloverIfNeededLocked(utcDayKey);
+}
+
+void BudgetLedger::SetPaused(bool paused)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_paused = paused;
+}
+
+bool BudgetLedger::IsPaused() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_paused;
 }
 
 bool BudgetLedger::CanSpend(double estimatedUsd, bool interactive, uint64_t nowMs) const
@@ -1156,6 +1171,7 @@ BudgetSnapshot BudgetLedger::Snapshot(uint64_t nowMs) const
     snap.spentUsd = m_spentUsd;
     snap.dailyLimitUsd = m_config.dailyLimitUsd;
     snap.interactiveReserveFraction = m_config.interactiveReserveFraction;
+    snap.paused = m_paused;
     snap.circuitBreakerOpen = (nowMs < m_breakerOpenUntilMs);
     snap.breakerOpenUntilMs = m_breakerOpenUntilMs;
     snap.consecutiveHttpErrors = m_consecutiveErrors;
@@ -1459,6 +1475,9 @@ void FeatureFlagRegistry::SeedDefaultsLocked()
     m_flags.emplace("prompt_prefix_caching", true);
     m_flags.emplace("two_tier_models", true);
     m_flags.emplace("allow_ownerless_autonomy", false);
+    m_flags.emplace("voice_bridge", false);
+    m_flags.emplace("companion_diary", true);
+    m_flags.emplace("memory_condensation", true);
 }
 
 void FeatureFlagRegistry::Set(const std::string& name, bool value)
@@ -1963,6 +1982,335 @@ std::string SelectModelTier(bool isInteractive,
 }
 
 // ---------------------------------------------------------------------------
+// v1.6.0 Voice bridge, hourly quotas, companion diary & memory condensation
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+std::string NormalizeDiaryMood(std::string_view mood)
+{
+    const std::string lower = ToLowerAscii(TrimAsciiSpace(mood));
+    if (lower == "determined" || lower == "cautious" || lower == "cheerful" ||
+        lower == "weary" || lower == "proud" || lower == "frustrated" || lower == "neutral")
+        return lower;
+    return std::string("neutral");
+}
+
+std::string NormalizeDiaryType(std::string_view entryType)
+{
+    const std::string lower = ToLowerAscii(TrimAsciiSpace(entryType));
+    if (lower == "dungeon_run" || lower == "boss_kill" || lower == "wipe" ||
+        lower == "quest_arc" || lower == "social" || lower == "logout_reflection" ||
+        lower == "condensed")
+        return lower;
+    return std::string("social");
+}
+
+uint8_t ClampImportance(uint8_t value) noexcept
+{
+    if (value < 1U)
+        return 1U;
+    if (value > 5U)
+        return 5U;
+    return value;
+}
+
+} // namespace
+
+void HourlyQuotaTracker::PruneWindow(std::deque<uint64_t>& timestamps, uint64_t nowMs) noexcept
+{
+    while (!timestamps.empty())
+    {
+        const uint64_t ts = timestamps.front();
+        if (nowMs >= ts && (nowMs - ts) >= kMsPerHour)
+            timestamps.pop_front();
+        else
+            break;
+    }
+}
+
+void HourlyQuotaTracker::SetLimits(uint32_t perBotHourly, uint32_t perPlayerHourly)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_perBotHourly = perBotHourly;
+    m_perPlayerHourly = perPlayerHourly;
+}
+
+bool HourlyQuotaTracker::TryConsume(uint64_t botGuid, uint64_t playerGuid, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (botGuid != 0ULL && m_perBotHourly > 0U)
+    {
+        auto& q = m_botCalls[botGuid];
+        PruneWindow(q, nowMs);
+        if (q.size() >= static_cast<std::size_t>(m_perBotHourly))
+            return false;
+    }
+
+    if (playerGuid != 0ULL && m_perPlayerHourly > 0U)
+    {
+        auto& q = m_playerCalls[playerGuid];
+        PruneWindow(q, nowMs);
+        if (q.size() >= static_cast<std::size_t>(m_perPlayerHourly))
+            return false;
+    }
+
+    if (botGuid != 0ULL)
+    {
+        auto& q = m_botCalls[botGuid];
+        PruneWindow(q, nowMs);
+        q.push_back(nowMs);
+    }
+
+    if (playerGuid != 0ULL)
+    {
+        auto& q = m_playerCalls[playerGuid];
+        PruneWindow(q, nowMs);
+        q.push_back(nowMs);
+    }
+
+    return true;
+}
+
+uint32_t HourlyQuotaTracker::BotUsage(uint64_t botGuid, uint64_t nowMs) const
+{
+    if (botGuid == 0ULL)
+        return 0U;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_botCalls.find(botGuid);
+    if (it == m_botCalls.end())
+        return 0U;
+
+    uint32_t count = 0U;
+    for (uint64_t ts : it->second)
+    {
+        if (nowMs < ts || (nowMs - ts) < kMsPerHour)
+            ++count;
+    }
+    return count;
+}
+
+uint32_t HourlyQuotaTracker::PlayerUsage(uint64_t playerGuid, uint64_t nowMs) const
+{
+    if (playerGuid == 0ULL)
+        return 0U;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_playerCalls.find(playerGuid);
+    if (it == m_playerCalls.end())
+        return 0U;
+
+    uint32_t count = 0U;
+    for (uint64_t ts : it->second)
+    {
+        if (nowMs < ts || (nowMs - ts) < kMsPerHour)
+            ++count;
+    }
+    return count;
+}
+
+void HourlyQuotaTracker::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_botCalls.clear();
+    m_playerCalls.clear();
+}
+
+DiaryEntry CompanionDiary::AddEntryLocked(uint64_t botGuid,
+                                          uint64_t peerGuid,
+                                          std::string_view zoneName,
+                                          std::string_view mood,
+                                          std::string_view entryType,
+                                          uint8_t importance,
+                                          std::string_view tags,
+                                          std::string_view title,
+                                          std::string_view body,
+                                          uint64_t nowMs)
+{
+    DiaryEntry entry;
+    entry.id = m_nextId++;
+    entry.botGuid = botGuid;
+    entry.peerGuid = peerGuid;
+    entry.timestampMs = nowMs;
+    entry.zoneName = SanitizeFreeText(zoneName, 48U);
+    entry.mood = NormalizeDiaryMood(mood);
+    entry.entryType = NormalizeDiaryType(entryType);
+    entry.importance = ClampImportance(importance);
+    entry.tags = SanitizeFreeText(tags, 64U);
+    entry.title = SanitizeFreeText(title, kMaxTitleChars);
+    entry.body = SanitizeFreeText(body, kMaxBodyChars);
+
+    if (botGuid == 0ULL)
+        return entry;
+
+    auto& q = m_entries[botGuid];
+    while (q.size() >= kMaxEntriesPerBot)
+    {
+        // Evict the lowest-importance oldest entry first so major memories survive.
+        auto victim = q.begin();
+        for (auto it = q.begin(); it != q.end(); ++it)
+        {
+            if (it->importance < victim->importance)
+                victim = it;
+        }
+        q.erase(victim);
+        ++m_totalPruned;
+    }
+
+    q.push_back(entry);
+    return entry;
+}
+
+DiaryEntry CompanionDiary::AddEntry(uint64_t botGuid,
+                                    uint64_t peerGuid,
+                                    std::string_view zoneName,
+                                    std::string_view mood,
+                                    std::string_view entryType,
+                                    uint8_t importance,
+                                    std::string_view tags,
+                                    std::string_view title,
+                                    std::string_view body,
+                                    uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return AddEntryLocked(botGuid, peerGuid, zoneName, mood, entryType, importance, tags, title, body, nowMs);
+}
+
+std::vector<DiaryEntry> CompanionDiary::GetEntries(uint64_t botGuid,
+                                                   uint64_t peerGuid,
+                                                   std::string_view typeFilter,
+                                                   std::size_t maxCount) const
+{
+    std::vector<DiaryEntry> out;
+    if (botGuid == 0ULL || maxCount == 0U)
+        return out;
+
+    const std::string normFilter = ToLowerAscii(TrimAsciiSpace(typeFilter));
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_entries.find(botGuid);
+    if (it == m_entries.end())
+        return out;
+
+    for (auto rit = it->second.rbegin(); rit != it->second.rend() && out.size() < maxCount; ++rit)
+    {
+        if (rit->peerGuid != peerGuid)
+            continue;
+        if (!normFilter.empty() && rit->entryType != normFilter)
+            continue;
+        out.push_back(*rit);
+    }
+    return out;
+}
+
+std::string CompanionDiary::BuildPromptContext(uint64_t botGuid,
+                                               uint64_t peerGuid,
+                                               std::size_t maxBytes) const
+{
+    if (botGuid == 0ULL || maxBytes == 0U)
+        return std::string();
+
+    const std::vector<DiaryEntry> entries = GetEntries(botGuid, peerGuid, "", 6U);
+    if (entries.empty())
+        return std::string();
+
+    std::ostringstream oss;
+    for (const DiaryEntry& e : entries)
+    {
+        oss << "DIARY|mood=" << e.mood
+            << "|type=" << e.entryType
+            << "|zone=" << SanitizeFreeText(e.zoneName, 32U)
+            << "|title=" << SanitizeFreeText(e.title, 48U)
+            << "|body=" << SanitizeFreeText(e.body, 140U)
+            << '\n';
+    }
+    return TruncateUtf8Safe(oss.str(), maxBytes);
+}
+
+std::size_t CompanionDiary::CondenseSummaries(uint64_t botGuid,
+                                              const std::vector<std::string>& rawLines,
+                                              std::string_view zoneName,
+                                              uint64_t nowMs)
+{
+    if (botGuid == 0ULL || rawLines.empty())
+        return 0U;
+
+    std::vector<std::string> cleaned;
+    cleaned.reserve(rawLines.size());
+    for (const std::string& line : rawLines)
+    {
+        const std::string s = SanitizeFreeText(line, 120U);
+        if (!s.empty())
+            cleaned.push_back(s);
+    }
+    if (cleaned.empty())
+        return 0U;
+
+    std::ostringstream bodyOss;
+    bodyOss << "Condensed " << cleaned.size() << " notes:";
+    for (std::size_t i = 0; i < cleaned.size(); ++i)
+    {
+        const std::string piece = (i == 0U) ? (" " + cleaned[i]) : ("; " + cleaned[i]);
+        if (bodyOss.str().size() + piece.size() > kMaxBodyChars)
+            break;
+        bodyOss << piece;
+    }
+
+    const std::string title = "Condensed memory (" + std::to_string(cleaned.size()) + ")";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AddEntryLocked(botGuid, 0ULL, zoneName, "neutral", "condensed", 3U, "condensed", title, bodyOss.str(), nowMs);
+    m_totalCondensed += static_cast<uint64_t>(cleaned.size());
+    return cleaned.size();
+}
+
+uint64_t CompanionDiary::TotalCondensed() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_totalCondensed;
+}
+
+uint64_t CompanionDiary::TotalPruned() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_totalPruned;
+}
+
+std::string CompanionDiary::InferMoodFromOutcome(std::string_view outcomeType)
+{
+    const std::string lower = ToLowerAscii(TrimAsciiSpace(outcomeType));
+    if (ContainsToken(lower, "boss_kill") || ContainsToken(lower, "victory") || ContainsToken(lower, "level_up"))
+        return std::string("proud");
+    if (ContainsToken(lower, "wipe") || ContainsToken(lower, "fail") || ContainsToken(lower, "death"))
+        return std::string("frustrated");
+    if (ContainsToken(lower, "social") || ContainsToken(lower, "loot") || ContainsToken(lower, "complete"))
+        return std::string("cheerful");
+    if (ContainsToken(lower, "logout") || ContainsToken(lower, "tired") || ContainsToken(lower, "long_run"))
+        return std::string("weary");
+    if (ContainsToken(lower, "dungeon") || ContainsToken(lower, "quest") || ContainsToken(lower, "raid"))
+        return std::string("determined");
+    if (ContainsToken(lower, "low_hp") || ContainsToken(lower, "ambush") || ContainsToken(lower, "risk"))
+        return std::string("cautious");
+    return std::string("neutral");
+}
+
+void CompanionDiary::ClearBot(uint64_t botGuid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_entries.erase(botGuid);
+}
+
+void CompanionDiary::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_entries.clear();
+    m_nextId = 1ULL;
+    m_totalCondensed = 0ULL;
+    m_totalPruned = 0ULL;
+}
+
+// ---------------------------------------------------------------------------
 // Thread-safe runtime facade singleton
 // ---------------------------------------------------------------------------
 
@@ -2257,6 +2605,7 @@ std::vector<std::string> AiMmoBridgeRuntime::BuildDiagnosticsLines(uint64_t botG
             << "|spent=" << budget.spentUsd
             << "|limit=" << budget.dailyLimitUsd
             << "|reserve=" << budget.interactiveReserveFraction
+            << "|paused=" << (budget.paused ? 1 : 0)
             << "|interactive_ok=" << (budget.interactiveAllowed ? 1 : 0)
             << "|bg_ok=" << (budget.backgroundAllowed ? 1 : 0)
             << "|breaker_open=" << (budget.circuitBreakerOpen ? 1 : 0)
@@ -2277,6 +2626,70 @@ std::vector<std::string> AiMmoBridgeRuntime::BuildDiagnosticsLines(uint64_t botG
     }
 
     return lines;
+}
+
+void AiMmoBridgeRuntime::SetVoiceHookCallback(VoiceHookCallback cb)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_voiceHookCallback = std::move(cb);
+}
+
+bool AiMmoBridgeRuntime::EmitVoiceLine(uint64_t botGuid,
+                                       MemoryAudience audience,
+                                       uint32_t channel,
+                                       std::string_view text,
+                                       uint64_t nowMs)
+{
+    // Critical privacy & opt-in guard: never emit when voice_bridge is OFF
+    // and never leak OwnerPrivate whispers into proximity voice.
+    if (!m_flags.Get("voice_bridge", false) || audience == MemoryAudience::OwnerPrivate || botGuid == 0ULL)
+        return false;
+
+    const std::string cleanText = SanitizeFreeText(text, 240U);
+    if (cleanText.empty())
+        return false;
+
+    VoiceHookCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cb = m_voiceHookCallback;
+    }
+    if (!cb)
+        return false;
+
+    VoiceEmitEvent ev;
+    ev.botGuid = botGuid;
+    ev.channel = channel;
+    ev.text = cleanText;
+    ev.timestampMs = nowMs;
+    cb(ev);
+    m_voiceLinesEmitted.fetch_add(1ULL, std::memory_order_relaxed);
+    return true;
+}
+
+uint64_t AiMmoBridgeRuntime::VoiceLinesEmitted() const noexcept
+{
+    return m_voiceLinesEmitted.load(std::memory_order_relaxed);
+}
+
+void AiMmoBridgeRuntime::SetPaidLlmPaused(bool paused)
+{
+    m_budget.SetPaused(paused);
+}
+
+bool AiMmoBridgeRuntime::IsPaidLlmPaused() const noexcept
+{
+    return m_budget.IsPaused();
+}
+
+std::size_t AiMmoBridgeRuntime::CondenseBotDiary(uint64_t botGuid,
+                                                 const std::vector<std::string>& rawLines,
+                                                 std::string_view zoneName,
+                                                 uint64_t nowMs)
+{
+    if (!m_flags.Get("memory_condensation", true))
+        return 0U;
+    return m_diary.CondenseSummaries(botGuid, rawLines, zoneName, nowMs);
 }
 
 AiMmoRuntimeOptions AiMmoBridgeRuntime::GetOptions() const
@@ -2621,6 +3034,13 @@ std::string AiMmoBridgeRuntime::BuildGroundedPromptBlock(uint64_t botGuid,
     for (const std::string& insight : insights)
         dynOss << "INSIGHT|" << SanitizeFreeText(insight, InsightStore::kMaxInsightChars) << '\n';
 
+    if (m_flags.Get("companion_diary", true))
+    {
+        const std::string diaryCtx = m_diary.BuildPromptContext(botGuid, peerGuid, 420U);
+        if (!diaryCtx.empty())
+            dynOss << diaryCtx;
+    }
+
     for (const EpisodicReceipt& r : receipts)
     {
         dynOss << "RECEIPT|act=" << r.activityId
@@ -2722,12 +3142,32 @@ std::string AiMmoBridgeRuntime::BuildAddonTelemetryPayload(uint64_t botGuid,
         << "|event_replan=" << (m_flags.Get("event_driven_replan", true) ? 1 : 0)
         << "|fast_paths=" << (m_flags.Get("zero_token_fast_paths", true) ? 1 : 0)
         << "|two_tier=" << (m_flags.Get("two_tier_models", true) ? 1 : 0)
-       << "|ownerless=" << (m_flags.Get("allow_ownerless_autonomy", false) ? 1 : 0)
+        << "|ownerless=" << (m_flags.Get("allow_ownerless_autonomy", false) ? 1 : 0)
+        << "|voice_emitted=" << VoiceLinesEmitted()
+        << "|llm_paused=" << (IsPaidLlmPaused() ? 1 : 0)
+        << "|condensed=" << m_diary.TotalCondensed()
+        << "|pruned=" << m_diary.TotalPruned()
         << '\n';
 
     // DRIVES|..., PROVENANCE|..., RECEIPT|..., EWMA|..., BUDGET|..., ROLLUP|...
     for (const std::string& line : diagLines)
         oss << line << '\n';
+
+    // DIARY|... (capped to 8 latest for packet size safety)
+    const auto diaryEntries = m_diary.GetEntries(botGuid, 0ULL, "", 8U);
+    for (const DiaryEntry& entry : diaryEntries)
+    {
+        oss << "DIARY|id=" << entry.id
+            << "|ts=" << entry.timestampMs
+            << "|zone=" << SanitizeFreeText(entry.zoneName, 32U)
+            << "|mood=" << SanitizeDiagToken(entry.mood, 16U)
+            << "|type=" << SanitizeDiagToken(entry.entryType, 24U)
+            << "|imp=" << static_cast<uint32_t>(entry.importance)
+            << "|tags=" << SanitizeFreeText(entry.tags, 40U)
+            << "|title=" << SanitizeFreeText(entry.title, CompanionDiary::kMaxTitleChars)
+            << "|body=" << SanitizeFreeText(entry.body, 140U)
+            << '\n';
+    }
 
     // WORLD|...
     oss << "WORLD|bg_active=" << activeBg
@@ -2786,12 +3226,17 @@ void AiMmoBridgeRuntime::ResetAll()
         m_chatGuard.Clear();
         m_marketBias.Clear();
         m_budget.ResetBreaker();
+        m_budget.SetPaused(false);
         m_rollup.Clear();
         m_goalHierarchies.clear();
         m_fastModel.clear();
         m_reasoningModel.clear();
+        m_voiceHookCallback = nullptr;
     }
+    m_voiceLinesEmitted.store(0ULL, std::memory_order_relaxed);
     m_fastPathHits.store(0ULL, std::memory_order_relaxed);
+    m_diary.Clear();
+    m_quotas.Clear();
     m_insights.Clear();
     m_replanGate.Clear();
     m_flags.ResetDefaults();

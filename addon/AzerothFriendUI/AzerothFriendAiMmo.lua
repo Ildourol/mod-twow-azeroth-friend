@@ -7,6 +7,7 @@
 
 local MAX_LOGS = 100
 local MAX_RECEIPTS = 6
+local MAX_DIARY = 80
 local ROLLUP_HOURS = 24
 
 local COLORS = {
@@ -52,6 +53,9 @@ local FLAG_DEFS = {
     { key = "prompt_prefix_caching",  title = "Prompt Prefix Caching",   desc = "Reuse stable prompt prefix tokens",   default = true },
     { key = "two_tier_models",        title = "Two-Tier Model Routing",  desc = "Route easy calls to a smaller model", default = true },
     { key = "allow_ownerless_autonomy", title = "Ownerless Autonomy",    desc = "Opt-in gate for zero-human world bots", default = false },
+    { key = "voice_bridge",           title = "Voice Bridge Hook",       desc = "Forward events to voice bridge addon", default = false },
+    { key = "companion_diary",        title = "Companion Diary",         desc = "Record structured companion journal",   default = true },
+    { key = "memory_condensation",    title = "Memory Condensation",     desc = "Auto-condense older diary memories",    default = true },
 }
 
 local RUNTIME_MODES = {
@@ -82,6 +86,8 @@ local OPTION_DEFS = {
 
 local LOG_FILTERS = { "All", "Decision", "Fallback", "Chat", "Budget", "Market", "System" }
 
+local DIARY_FILTERS = { "All", "Dungeon", "Boss", "Wipe", "Quest", "Social", "Condensed" }
+
 local GATE_DEFS = {
     { key = "cross_session_memory",   title = "Cross-Session Memory" },
     { key = "observation_callback",   title = "Observation Callback" },
@@ -96,6 +102,7 @@ local TAB_DEFS = {
     { key = "options", label = "Options & Budget" },
     { key = "logs",    label = "Live Logs" },
     { key = "gates",   label = "Acceptance Gates" },
+    { key = "diary",   label = "Journal" },
 }
 
 local state = {
@@ -181,10 +188,13 @@ local state = {
         tokens = 0,
         breaker = "CLOSED",
     },
+    llmPaused = false,
     gates = {},
     logs = {},
     logFilter = "All",
     logPaused = false,
+    diary = {},
+    diaryFilter = "All",
 }
 
 for i = 1, table.getn(FLAG_DEFS) do
@@ -227,6 +237,8 @@ local runtimeModeStatusText = nil
 local routerButtons = {}
 local budgetInfoText = nil
 local breakerText = nil
+local panicStatusText = nil
+local panicBtn = nil
 local marketInfoText = nil
 local optionInputs = {}
 
@@ -239,6 +251,12 @@ local logBodyText = nil
 
 -- Tab 5 widgets
 local gateRowWidgets = {}
+
+-- Tab 6 widgets (Journal / Diary)
+local diaryFilterButtons = {}
+local diaryScrollFrame = nil
+local diaryScrollChild = nil
+local diaryBodyText = nil
 
 local function Trim(s)
     if type(s) ~= "string" then return "" end
@@ -307,6 +325,47 @@ local function CategoryColor(cat)
     if c == "market"   then return COLORS.PURPLE end
     if c == "error" or c == "alert" then return COLORS.ALERT end
     return COLORS.LABEL
+end
+
+local function MoodColor(mood)
+    local m = string.lower(Trim(tostring(mood or "")))
+    if m == "triumphant" or m == "happy" or m == "excited" or m == "proud" or m == "joyful" then
+        return COLORS.SUCCESS
+    elseif m == "calm" or m == "curious" or m == "focused" or m == "reflective" then
+        return COLORS.CYAN
+    elseif m == "tense" or m == "wary" or m == "tired" or m == "cautious" then
+        return COLORS.WARNING
+    elseif m == "angry" or m == "grim" or m == "shaken" or m == "sad" or m == "defeated" then
+        return COLORS.ALERT
+    elseif m == "mystic" or m == "inspired" or m == "nostalgic" then
+        return COLORS.PURPLE
+    end
+    return COLORS.GOLD
+end
+
+local function BotCmdArg()
+    local bName = Trim(tostring(state.botName or ""))
+    if bName == "" or string.lower(bName) == "none" then
+        return ""
+    end
+    return " " .. bName
+end
+
+local function UpsertDiaryEntry(entry)
+    if type(entry) ~= "table" then return end
+    local id = Trim(tostring(entry.id or ""))
+    if id ~= "" then
+        for i = 1, table.getn(state.diary) do
+            if tostring(state.diary[i].id or "") == id then
+                state.diary[i] = entry
+                return
+            end
+        end
+    end
+    table.insert(state.diary, 1, entry)
+    while table.getn(state.diary) > MAX_DIARY do
+        table.remove(state.diary)
+    end
 end
 
 local function SplitLines(text)
@@ -653,6 +712,22 @@ local function RefreshOptionsTab()
         breakerText:SetText(COLORS.LABEL .. "Circuit Breaker: " .. col .. br .. COLORS.RESET)
     end
 
+    if panicStatusText then
+        if state.llmPaused then
+            panicStatusText:SetText(COLORS.LABEL .. "Paid LLM: " .. COLORS.ALERT .. "PAUSED (PANIC)" .. COLORS.RESET)
+        else
+            panicStatusText:SetText(COLORS.LABEL .. "Paid LLM: " .. COLORS.SUCCESS .. "RUNNING" .. COLORS.RESET)
+        end
+    end
+
+    if panicBtn then
+        if state.llmPaused then
+            panicBtn:SetText(COLORS.ALERT .. "RESUME LLM" .. COLORS.RESET)
+        else
+            panicBtn:SetText(COLORS.SUCCESS .. "PAUSE PAID LLM" .. COLORS.RESET)
+        end
+    end
+
     if marketInfoText then
         local e = state.ewma
         local w = state.world
@@ -748,6 +823,79 @@ local function RefreshGatesTab()
     end
 end
 
+local function RefreshDiaryTab()
+    if not tabPanels["diary"] then return end
+    for i = 1, table.getn(DIARY_FILTERS) do
+        local fName = DIARY_FILTERS[i]
+        local btn = diaryFilterButtons[fName]
+        if btn then
+            if state.diaryFilter == fName then
+                btn:SetText(COLORS.CYAN .. fName .. COLORS.RESET)
+                if btn.LockHighlight then btn:LockHighlight() end
+            else
+                btn:SetText(fName)
+                if btn.UnlockHighlight then btn:UnlockHighlight() end
+            end
+        end
+    end
+
+    if not diaryBodyText or not diaryScrollChild or not diaryScrollFrame then return end
+    local lines = {}
+    local fLower = string.lower(tostring(state.diaryFilter or "All"))
+    for i = 1, table.getn(state.diary) do
+        local e = state.diary[i]
+        local tLower = string.lower(tostring(e.entryType or "general"))
+        local tagsLower = string.lower(tostring(e.tags or ""))
+        local match = (fLower == "all")
+        if not match then
+            if fLower == "condensed" then
+                match = (tLower == "condensed" or string.find(tagsLower, "condensed", 1, true) ~= nil)
+            else
+                match = (tLower == fLower or string.find(tagsLower, fLower, 1, true) ~= nil)
+            end
+        end
+        if match then
+            local moodName = Trim(tostring(e.mood or "neutral"))
+            if moodName == "" then moodName = "neutral" end
+            local mCol = MoodColor(moodName)
+            local imp = Clamp(tonumber(e.imp) or 1, 1, 5)
+            local typeTag = string.upper(Trim(tostring(e.entryType or "ENTRY")))
+            if typeTag == "" then typeTag = "ENTRY" end
+            local titleStr = Trim(tostring(e.title or "Untitled"))
+            if titleStr == "" then titleStr = "Untitled" end
+            local bodyStr = Trim(tostring(e.body or ""))
+            local zoneStr = Trim(tostring(e.zone or ""))
+            local meta = ""
+            if zoneStr ~= "" then
+                meta = COLORS.MUTED .. "  [" .. zoneStr .. "]" .. COLORS.RESET
+            end
+            if Trim(tostring(e.tags or "")) ~= "" then
+                meta = meta .. COLORS.MUTED .. "  #" .. tostring(e.tags) .. COLORS.RESET
+            end
+            local header = mCol .. "[" .. string.upper(moodName) .. "]" .. COLORS.RESET ..
+                " " .. COLORS.CYAN .. "[" .. typeTag .. "]" .. COLORS.RESET ..
+                " " .. COLORS.GOLD .. "[IMP " .. tostring(imp) .. "/5]" .. COLORS.RESET ..
+                " " .. COLORS.VALUE .. titleStr .. COLORS.RESET .. meta
+            table.insert(lines, header)
+            if bodyStr ~= "" then
+                table.insert(lines, "  " .. COLORS.LABEL .. bodyStr .. COLORS.RESET)
+            end
+            table.insert(lines, " ")
+        end
+    end
+
+    local text
+    if table.getn(lines) == 0 then
+        text = COLORS.MUTED .. "No matching journal entries yet. Click Refresh or Condense Now." .. COLORS.RESET
+    else
+        text = table.concat(lines, "\n")
+    end
+    diaryBodyText:SetText(text)
+    local h = AF_EstimateTextHeight(text, 660, 280)
+    diaryScrollChild:SetHeight(h)
+    AF_SyncScrollFrame(diaryScrollFrame, false)
+end
+
 local function RefreshAllUI()
     if not mainFrame or not mainFrame:IsShown() then return end
     RefreshHeader()
@@ -762,6 +910,8 @@ local function RefreshAllUI()
         RefreshLogsTab()
     elseif activeTab == "gates" then
         RefreshGatesTab()
+    elseif activeTab == "diary" then
+        RefreshDiaryTab()
     end
 end
 
@@ -839,6 +989,7 @@ local function ParseAimmoPayload(body)
             if f.denied then state.budget.denied = tonumber(f.denied) or state.budget.denied end
             if f.tokens then state.budget.tokens = tonumber(f.tokens) or state.budget.tokens end
             if f.breaker then state.budget.breaker = string.upper(f.breaker) end
+            if f.llm_paused ~= nil then state.llmPaused = ToBool(f.llm_paused) end
         elseif tag == "ROLLUP" then
             if f.decisions then state.rollup.decisions = tonumber(f.decisions) or state.rollup.decisions end
             if f.fallbacks then state.rollup.fallbacks = tonumber(f.fallbacks) or state.rollup.fallbacks end
@@ -862,6 +1013,19 @@ local function ParseAimmoPayload(body)
             if f.event_replan ~= nil then state.mind.event_replan = ToBool(f.event_replan) end
             if f.fast_paths ~= nil then state.mind.fast_paths = ToBool(f.fast_paths) end
             if f.two_tier ~= nil then state.mind.two_tier = ToBool(f.two_tier) end
+            if f.llm_paused ~= nil then state.llmPaused = ToBool(f.llm_paused) end
+        elseif tag == "DIARY" then
+            local entry = {
+                id = f.id or "",
+                entryType = f["type"] or "entry",
+                mood = f.mood or "neutral",
+                imp = Clamp(tonumber(f.imp) or 1, 1, 5),
+                zone = f.zone or "",
+                tags = f.tags or "",
+                title = f.title or "Untitled",
+                body = f.body or "",
+            }
+            UpsertDiaryEntry(entry)
         elseif tag == "WORLD" then
             if f.bg_active then state.world.bg_active = tonumber(f.bg_active) or state.world.bg_active end
             if f.bg_cap then state.world.bg_cap = tonumber(f.bg_cap) or state.world.bg_cap end
@@ -1096,9 +1260,9 @@ local function BuildFlagsTab(parent)
     info:SetText(COLORS.LABEL .. "Click any toggle to dispatch " .. COLORS.CYAN .. ".af aimmo flag <name> <on|off>" .. COLORS.LABEL .. " immediately." .. COLORS.RESET)
 
     local cardW = 348
-    local cardH = 40
+    local cardH = 33
     local colGap = 12
-    local rowGap = 3
+    local rowGap = 2
 
     for i = 1, table.getn(FLAG_DEFS) do
         local def = FLAG_DEFS[i]
@@ -1106,25 +1270,25 @@ local function BuildFlagsTab(parent)
         local col = math.mod(zeroIdx, 2)
         local row = math.floor(zeroIdx / 2)
         local xOff = col * (cardW + colGap)
-        local yOff = -22 - (row * (cardH + rowGap))
+        local yOff = -20 - (row * (cardH + rowGap))
 
         local card = CreateInnerCard(parent, cardW, cardH)
         card:SetPoint("TOPLEFT", parent, "TOPLEFT", xOff, yOff)
 
-        local t = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        t:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -6)
+        local t = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        t:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -4)
         t:SetText(COLORS.VALUE .. def.title .. COLORS.RESET)
 
         local d = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        d:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -21)
-        d:SetWidth(258)
+        d:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -17)
+        d:SetWidth(262)
         d:SetJustifyH("LEFT")
         d:SetText(COLORS.MUTED .. def.desc .. COLORS.RESET)
 
         local keyName = def.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoFlag_" .. keyName, card, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 62, 22)
-        btn:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+        AF_SetSize(btn, 58, 20)
+        btn:SetPoint("RIGHT", card, "RIGHT", -8, 0)
         if state.flags[keyName] then
             btn:SetText(COLORS.SUCCESS .. "ON" .. COLORS.RESET)
         else
@@ -1210,7 +1374,28 @@ local function BuildOptionsTab(parent)
     budgetInfoText:SetJustifyH("LEFT")
 
     breakerText = budgetCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    breakerText:SetPoint("BOTTOMLEFT", budgetCard, "BOTTOMLEFT", 10, 12)
+    breakerText:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -76)
+
+    panicStatusText = budgetCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    panicStatusText:SetPoint("TOPLEFT", budgetCard, "TOPLEFT", 10, -98)
+    panicStatusText:SetText(COLORS.LABEL .. "Paid LLM: " .. COLORS.SUCCESS .. "RUNNING" .. COLORS.RESET)
+
+    panicBtn = CreateFrame("Button", "AzerothFriendAiMmoPanicBtn", budgetCard, "UIPanelButtonTemplate")
+    AF_SetSize(panicBtn, 306, 28)
+    panicBtn:SetPoint("BOTTOMLEFT", budgetCard, "BOTTOMLEFT", 10, 12)
+    panicBtn:SetText(COLORS.SUCCESS .. "PAUSE PAID LLM" .. COLORS.RESET)
+    panicBtn:SetScript("OnClick", function()
+        if state.llmPaused then
+            state.llmPaused = false
+            SendSayCmd(".af aimmo panic off")
+            AppendLog("Budget", "Panic cleared: resumed paid LLM (.af aimmo panic off)")
+        else
+            state.llmPaused = true
+            SendSayCmd(".af aimmo panic on")
+            AppendLog("Budget", "Panic engaged: paused paid LLM (.af aimmo panic on)")
+        end
+        RefreshOptionsTab()
+    end)
 
     -- Left column: EWMA Market & World Caps card
     local marketCard = CreateInnerCard(parent, 326, 162)
@@ -1418,6 +1603,75 @@ local function BuildGatesTab(parent)
     end
 end
 
+local function BuildDiaryTab(parent)
+    local bar = CreateInnerCard(parent, 708, 38)
+    bar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+
+    local xOff = 8
+    for i = 1, table.getn(DIARY_FILTERS) do
+        local fName = DIARY_FILTERS[i]
+        local w = 54
+        if string.len(fName) >= 9 then
+            w = 74
+        elseif string.len(fName) >= 7 then
+            w = 64
+        end
+        local btn = CreateFrame("Button", "AzerothFriendAiMmoDiaryFilter_" .. fName, bar, "UIPanelButtonTemplate")
+        AF_SetSize(btn, w, 22)
+        btn:SetPoint("LEFT", bar, "LEFT", xOff, 0)
+        btn:SetText(fName)
+        btn:SetScript("OnClick", function()
+            state.diaryFilter = fName
+            RefreshDiaryTab()
+        end)
+        diaryFilterButtons[fName] = btn
+        xOff = xOff + w + 4
+    end
+
+    local refBtn = CreateFrame("Button", "AzerothFriendAiMmoDiaryRefreshBtn", bar, "UIPanelButtonTemplate")
+    AF_SetSize(refBtn, 68, 22)
+    refBtn:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
+    refBtn:SetText("Refresh")
+    refBtn:SetScript("OnClick", function()
+        local cmd = ".af aimmo diary" .. BotCmdArg()
+        SendSayCmd(cmd)
+        AppendLog("System", "Requested companion journal (" .. cmd .. ")")
+        RefreshDiaryTab()
+    end)
+
+    local condBtn = CreateFrame("Button", "AzerothFriendAiMmoDiaryCondenseBtn", bar, "UIPanelButtonTemplate")
+    AF_SetSize(condBtn, 96, 22)
+    condBtn:SetPoint("RIGHT", refBtn, "LEFT", -6, 0)
+    condBtn:SetText("Condense Now")
+    condBtn:SetScript("OnClick", function()
+        local cmd = ".af aimmo condense" .. BotCmdArg()
+        SendSayCmd(cmd)
+        AppendLog("System", "Requested memory condensation (" .. cmd .. ")")
+        RefreshDiaryTab()
+    end)
+
+    local diaryBg = CreateInnerCard(parent, 708, 366)
+    diaryBg:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
+
+    diaryScrollFrame = CreateFrame("ScrollFrame", "AzerothFriendAiMmoDiaryScroll", diaryBg, "UIPanelScrollFrameTemplate")
+    diaryScrollFrame:SetPoint("TOPLEFT", diaryBg, "TOPLEFT", 8, -8)
+    diaryScrollFrame:SetPoint("BOTTOMRIGHT", diaryBg, "BOTTOMRIGHT", -28, 8)
+
+    diaryScrollChild = CreateFrame("Frame", "AzerothFriendAiMmoDiaryScrollChild", diaryScrollFrame)
+    AF_SetSize(diaryScrollChild, 668, 320)
+    if diaryScrollFrame.SetScrollChild then
+        diaryScrollFrame:SetScrollChild(diaryScrollChild)
+    end
+
+    diaryBodyText = diaryScrollChild:CreateFontString("AzerothFriendAiMmoDiaryBody", "OVERLAY", "GameFontHighlightSmall")
+    diaryBodyText:SetPoint("TOPLEFT", diaryScrollChild, "TOPLEFT", 4, -4)
+    diaryBodyText:SetWidth(660)
+    diaryBodyText:SetJustifyH("LEFT")
+    diaryBodyText:SetJustifyV("TOP")
+
+    AF_EnableMouseWheelScroll(diaryScrollFrame, 36, { diaryScrollChild })
+end
+
 local function CreateMainFrame()
     if mainFrame then return end
     EnsureSavedLogs()
@@ -1472,8 +1726,8 @@ local function CreateMainFrame()
         local def = TAB_DEFS[i]
         local tabKey = def.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoTab_" .. tabKey, mainFrame, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 134, 24)
-        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 143), -58)
+        AF_SetSize(btn, 112, 24)
+        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 119), -58)
         btn:SetText(def.label)
         btn:SetScript("OnClick", function()
             activeTab = tabKey
@@ -1499,6 +1753,7 @@ local function CreateMainFrame()
     BuildOptionsTab(tabPanels["options"])
     BuildLogsTab(tabPanels["logs"])
     BuildGatesTab(tabPanels["gates"])
+    BuildDiaryTab(tabPanels["diary"])
 
     RefreshAllUI()
 end
@@ -1542,8 +1797,10 @@ SLASH_AZEROTHFRIEND_AIMMO2 = "/afa"
 SLASH_AZEROTHFRIEND_AIMMO3 = "/afaimmo"
 SlashCmdList["AZEROTHFRIEND_AIMMO"] = function(msg)
     local cmd = string.lower(Trim(msg or ""))
-    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "logs" or cmd == "gates" then
+    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "logs" or cmd == "gates" or cmd == "diary" then
         AFShowAiMmo(cmd)
+    elseif cmd == "journal" then
+        AFShowAiMmo("diary")
     elseif cmd == "refresh" then
         CreateMainFrame()
         SendSayCmd(".af aimmo status")

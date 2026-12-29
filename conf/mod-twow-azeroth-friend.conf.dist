@@ -1335,10 +1335,27 @@ AzerothFriend.AiMmo.ChatGuard.MaxReplyChainDepth = 2
 
 #
 #   AzerothFriend.AiMmo.Budget.*
-#       Daily USD spend cap (0.00 = no paid calls) and interactive reserve share.
+#       Daily USD spend cap (0.00 = no paid calls), interactive reserve share,
+#       and hourly per-bot / per-player LLM call caps.
 #
 AzerothFriend.AiMmo.Budget.DailyCapUsd = 0.00
 AzerothFriend.AiMmo.Budget.InteractiveReserveFraction = 0.10
+AzerothFriend.AiMmo.Budget.PerBotHourlyCalls = 30
+AzerothFriend.AiMmo.Budget.PerPlayerHourlyCalls = 60
+
+#
+#   AzerothFriend.AiMmo.VoiceBridge.Enable
+#       Optional bridge to voice-worker pipeline (default OFF).
+#       Default: 0 (disabled)
+#
+AzerothFriend.AiMmo.VoiceBridge.Enable = 0
+
+#
+#   AzerothFriend.AiMmo.Diary.*
+#       Companion diary persistence and memory condensation controls.
+#
+AzerothFriend.AiMmo.Diary.Enable = 1
+AzerothFriend.AiMmo.Diary.MemoryCondensation = 1
 
 #
 #   AzerothFriend.AiMmo.CircuitBreaker.*
