@@ -1261,3 +1261,73 @@ AzerothFriend.NativeMode.Enable = 1
 AzerothFriend.NativeMode.PlanIntervalSeconds = 30
 AzerothFriend.NativeMode.MaxPlanSteps = 3
 AzerothFriend.NativeMode.MaxResponseBytes = 65536
+
+###############################################################################
+# AI-MMO BRIDGE (DEFAULT OFF / LOOPBACK SIDECAR)
+###############################################################################
+[AzerothFriend.AiMmo]
+
+#
+#   AzerothFriend.AiMmo.Enable
+#       Master switch for the AI-MMO bridge subsystem.
+#       Default: 0 (disabled)
+#
+AzerothFriend.AiMmo.Enable = 0
+
+#
+#   AzerothFriend.AiMmo.DriveArbitration
+#       Enable drive-based activity arbitration when the AI-MMO bridge is active.
+#       Default: 0 (disabled)
+#
+AzerothFriend.AiMmo.DriveArbitration = 0
+
+#
+#   AzerothFriend.AiMmo.EmergentTwinks
+#       Allow bots to adopt emergent twink life arcs and XP locks.
+#       Default: 0 (disabled)
+#
+AzerothFriend.AiMmo.EmergentTwinks = 0
+
+#
+#   AzerothFriend.AiMmo.ChatGuard.*
+#       Rate limits and quiet-hour controls for AI-MMO chat output.
+#
+AzerothFriend.AiMmo.ChatGuard.Enable = 1
+AzerothFriend.AiMmo.ChatGuard.OvernightChat = 0
+AzerothFriend.AiMmo.ChatGuard.GlobalCooldownMs = 22000
+AzerothFriend.AiMmo.ChatGuard.ZoneCooldownMs = 20000
+AzerothFriend.AiMmo.ChatGuard.BotPublicCooldownMs = 300000
+AzerothFriend.AiMmo.ChatGuard.BotReplyCooldownMs = 40000
+AzerothFriend.AiMmo.ChatGuard.MaxReplyChainDepth = 2
+
+#
+#   AzerothFriend.AiMmo.Budget.*
+#       Daily USD spend cap (0.00 = no paid calls) and interactive reserve share.
+#
+AzerothFriend.AiMmo.Budget.DailyCapUsd = 0.00
+AzerothFriend.AiMmo.Budget.InteractiveReserveFraction = 0.10
+
+#
+#   AzerothFriend.AiMmo.CircuitBreaker.*
+#       Exponential backoff bounds (ms) for upstream router failures.
+#
+AzerothFriend.AiMmo.CircuitBreaker.BaseBackoffMs = 30000
+AzerothFriend.AiMmo.CircuitBreaker.MaxBackoffMs = 900000
+
+#
+#   AzerothFriend.AiMmo.Market.*
+#       EWMA smoothing and pricing bias clamp for market feedback signals.
+#
+AzerothFriend.AiMmo.Market.EwmaAlpha = 0.25
+AzerothFriend.AiMmo.Market.EwmaDecay = 0.70
+AzerothFriend.AiMmo.Market.MaxBiasPct = 28
+
+#
+#   AzerothFriend.AiMmo.Router.*
+#       Sidecar routing configuration (loopback only; token read from env var).
+#
+AzerothFriend.AiMmo.Router.Mode = "local_drive"
+AzerothFriend.AiMmo.Router.Url = "http://127.0.0.1:8787"
+AzerothFriend.AiMmo.Router.TokenEnvVar = "AIMMO_SIDECAR_TOKEN"
+AzerothFriend.AiMmo.Router.TimeoutMs = 450
+AzerothFriend.AiMmo.Router.MinConfidence = 0.70

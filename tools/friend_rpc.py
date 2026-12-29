@@ -509,6 +509,51 @@ class JSONRPCServer:
         except Exception as e:
             raise JSONRPCError(-32000, f"Stats failed: {e}")
 
+    # --- V3 Additive HTTP Helpers ---
+
+    def handle_v3_status(self) -> Dict[str, Any]:
+        base = self._rpc_session_status()
+        try:
+            import friend_decide_router  # type: ignore
+            router_available = callable(getattr(friend_decide_router, "handle_v3_decide", None))
+        except ImportError:
+            router_available = False
+        return {
+            "ok": True,
+            "api_version": "v3",
+            "v3_decide_available": router_available,
+            "uptime_seconds": base.get("uptime_seconds", 0.0),
+            "managed_bots": base.get("managed_bots", 0),
+            "livestate_connected": bool(base.get("livestate_connected", False)),
+            "planner_mode": base.get("planner_mode", "python_only"),
+            "action_queue_enabled": bool(base.get("action_queue_enabled", False)),
+            "auth_required": bool(self._effective_auth_token()),
+        }
+
+    def handle_v3_decide(self, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        try:
+            import friend_decide_router  # type: ignore
+        except ImportError:
+            return 503, {"error": "v3_decide_unavailable", "message": "friend_decide_router module is not available"}
+        handler = getattr(friend_decide_router, "handle_v3_decide", None)
+        if not callable(handler):
+            return 503, {"error": "v3_decide_unavailable", "message": "friend_decide_router.handle_v3_decide is not available"}
+        try:
+            try:
+                result = handler(payload, bridge=self.bridge)
+            except TypeError as exc:
+                if "unexpected keyword argument" not in str(exc):
+                    raise
+                result = handler(payload)
+            if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], int) and isinstance(result[1], dict):
+                return result[0], result[1]
+            if isinstance(result, dict):
+                return 200, result
+            return 200, {"result": result}
+        except Exception as e:
+            logger.exception("Error handling /v3/decide")
+            return 500, {"error": "v3_decide_error", "message": str(e)}
+
     # --- Server Lifecycle ---
 
     def start(self) -> None:
@@ -518,11 +563,17 @@ class JSONRPCServer:
         rpc_server_inst = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                if self.path != "/rpc":
-                    self.send_response(404)
-                    self.end_headers()
-                    return
+            def _send_json(self, status_code: int, payload: Any) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _authorize(self) -> bool:
                 auth_status, auth_msg = rpc_server_inst.check_http_request(self.headers)
                 if auth_status != 200:
                     self.send_response(auth_status)
@@ -530,6 +581,27 @@ class JSONRPCServer:
                         self.send_header("WWW-Authenticate", "Bearer")
                     self.end_headers()
                     self.wfile.write(auth_msg.encode("utf-8"))
+                    return False
+                return True
+
+            def do_GET(self):
+                if self.path != "/v3/status":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if not self._authorize():
+                    return
+                self._send_json(200, rpc_server_inst.handle_v3_status())
+
+            def do_POST(self):
+                if self.path not in ("/rpc", "/v3/decide", "/v3/status"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if not self._authorize():
+                    return
+                if self.path == "/v3/status":
+                    self._send_json(200, rpc_server_inst.handle_v3_status())
                     return
                 try:
                     content_len = int(self.headers.get("Content-Length", 0))
@@ -542,6 +614,18 @@ class JSONRPCServer:
                     self.end_headers()
                     return
                 body = self.rfile.read(content_len)
+                if self.path == "/v3/decide":
+                    try:
+                        payload = json.loads(body.decode("utf-8")) if body else {}
+                    except Exception as e:
+                        self._send_json(400, {"error": "invalid_json", "message": str(e)})
+                        return
+                    if not isinstance(payload, dict):
+                        self._send_json(400, {"error": "invalid_payload", "message": "expected JSON object"})
+                        return
+                    status_code, resp_payload = rpc_server_inst.handle_v3_decide(payload)
+                    self._send_json(status_code, resp_payload)
+                    return
                 response = rpc_server_inst.dispatch(body)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")

@@ -1,0 +1,1378 @@
+/*
+ * Copyright (C) 2026 mod-twow-azeroth-friend contributors
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation; either version 2 of the License, or (at your
+ * option) any later version.
+ *
+ * Clean-room additive AI MMO bridge primitives.
+ * Pure C++17 standard library only: zero VMaNGOS, core, or Playerbot headers.
+ */
+
+#include "AzerothFriendAiMmoBridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <utility>
+
+namespace AzerothFriend
+{
+namespace AiMmo
+{
+
+namespace
+{
+
+constexpr float kMinDriveFloor = 0.01f;
+constexpr uint64_t kMsPerHour = 3600ULL * 1000ULL;
+constexpr uint32_t kMinutesPerDay = 1440U;
+
+float ClampFloat(float value, float lo, float hi) noexcept
+{
+    if (!std::isfinite(value))
+        return lo;
+    return (std::max)(lo, (std::min)(hi, value));
+}
+
+double ClampDouble(double value, double lo, double hi) noexcept
+{
+    if (!std::isfinite(value))
+        return lo;
+    return (std::max)(lo, (std::min)(hi, value));
+}
+
+float UnitFloatFromHash(uint64_t value) noexcept
+{
+    constexpr double kInv53 = 1.0 / 9007199254740992.0; // 2^53
+    return static_cast<float>(static_cast<double>(value >> 11) * kInv53);
+}
+
+bool IsAsciiSpace(unsigned char ch) noexcept
+{
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
+}
+
+char AsciiToLower(unsigned char ch) noexcept
+{
+    if (ch >= 'A' && ch <= 'Z')
+        return static_cast<char>(ch + ('a' - 'A'));
+    return static_cast<char>(ch);
+}
+
+std::size_t Utf8CharLength(unsigned char lead) noexcept
+{
+    if ((lead & 0x80U) == 0x00U)
+        return 1;
+    if ((lead & 0xE0U) == 0xC0U)
+        return 2;
+    if ((lead & 0xF0U) == 0xE0U)
+        return 3;
+    if ((lead & 0xF8U) == 0xF0U)
+        return 4;
+    return 1;
+}
+
+std::string SanitizeDiagToken(std::string_view input, std::size_t maxLen = 24)
+{
+    std::string out;
+    out.reserve((std::min)(input.size(), maxLen));
+    for (std::size_t i = 0; i < input.size() && out.size() < maxLen; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(input[i]);
+        const bool safe =
+            (c >= 'a' && c <= 'z') ||
+            (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') ||
+            c == '_' || c == '-' || c == '.' || c == ':' || c == '/';
+        out.push_back(safe ? static_cast<char>(c) : '_');
+    }
+    return out.empty() ? std::string("none") : out;
+}
+
+bool ContainsToken(std::string_view haystack, std::string_view needle) noexcept
+{
+    return haystack.find(needle) != std::string_view::npos;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Drive model & synthetic life-arc profiling
+// ---------------------------------------------------------------------------
+
+const char* LifeArcToString(LifeArc arc) noexcept
+{
+    switch (arc)
+    {
+        case LifeArc::Leveling:      return "leveling";
+        case LifeArc::PvpTwink:      return "pvp_twink";
+        case LifeArc::DungeonRunner: return "dungeon_runner";
+        case LifeArc::Merchant:      return "merchant";
+        case LifeArc::Socialite:     return "socialite";
+        case LifeArc::Explorer:      return "explorer";
+        case LifeArc::EndgameRaider: return "endgame_raider";
+        case LifeArc::Idle:          return "idle";
+        default:                     return "unknown";
+    }
+}
+
+uint64_t SplitMix64(uint64_t& state) noexcept
+{
+    state += 0x9e3779b97f4a7c15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31U);
+}
+
+DriveVector InitialDrivesFor(uint64_t botGuid, uint32_t roleHint) noexcept
+{
+    uint64_t state = botGuid ^ (static_cast<uint64_t>(roleHint) * 0x9e3779b97f4a7c15ULL) ^ 0xA2E07F41E4D01234ULL;
+
+    DriveVector d;
+    d.progression  = 0.25f + UnitFloatFromHash(SplitMix64(state));
+    d.wealth       = 0.20f + UnitFloatFromHash(SplitMix64(state));
+    d.pvp          = 0.15f + UnitFloatFromHash(SplitMix64(state));
+    d.pveGroup     = 0.20f + UnitFloatFromHash(SplitMix64(state));
+    d.socialGuild  = 0.15f + UnitFloatFromHash(SplitMix64(state));
+    d.chillExplore = 0.15f + UnitFloatFromHash(SplitMix64(state));
+
+    // Gentle role bias without starving any drive.
+    switch (roleHint % 4U)
+    {
+        case 1: // Tank-leaning
+            d.pveGroup += 0.25f;
+            d.socialGuild += 0.10f;
+            break;
+        case 2: // Healer-leaning
+            d.socialGuild += 0.25f;
+            d.pveGroup += 0.15f;
+            break;
+        case 3: // PvP / skirmish-leaning
+            d.pvp += 0.30f;
+            break;
+        default: // Balanced / DPS-leaning
+            d.progression += 0.15f;
+            break;
+    }
+
+    NormalizeDrives(d);
+    return d;
+}
+
+void NormalizeDrives(DriveVector& drives) noexcept
+{
+    drives.progression  = std::isfinite(drives.progression)  ? (std::max)(0.0f, drives.progression)  : 0.0f;
+    drives.wealth       = std::isfinite(drives.wealth)       ? (std::max)(0.0f, drives.wealth)       : 0.0f;
+    drives.pvp          = std::isfinite(drives.pvp)          ? (std::max)(0.0f, drives.pvp)          : 0.0f;
+    drives.pveGroup     = std::isfinite(drives.pveGroup)     ? (std::max)(0.0f, drives.pveGroup)     : 0.0f;
+    drives.socialGuild  = std::isfinite(drives.socialGuild)  ? (std::max)(0.0f, drives.socialGuild)  : 0.0f;
+    drives.chillExplore = std::isfinite(drives.chillExplore) ? (std::max)(0.0f, drives.chillExplore) : 0.0f;
+
+    const float sum = drives.progression + drives.wealth + drives.pvp +
+                      drives.pveGroup + drives.socialGuild + drives.chillExplore;
+    if (!std::isfinite(sum) || sum <= 1e-6f)
+    {
+        constexpr float kUniform = 1.0f / 6.0f;
+        drives.progression = kUniform;
+        drives.wealth = kUniform;
+        drives.pvp = kUniform;
+        drives.pveGroup = kUniform;
+        drives.socialGuild = kUniform;
+        drives.chillExplore = kUniform;
+        return;
+    }
+
+    const float inv = 1.0f / sum;
+    drives.progression  *= inv;
+    drives.wealth       *= inv;
+    drives.pvp          *= inv;
+    drives.pveGroup     *= inv;
+    drives.socialGuild  *= inv;
+    drives.chillExplore *= inv;
+}
+
+void ApplyOutcome(DriveVector& drives, const DriveVector& delta, float learningRate) noexcept
+{
+    const float lr = ClampFloat(learningRate, 0.0f, 1.0f);
+    drives.progression  = (std::max)(kMinDriveFloor, drives.progression  + delta.progression  * lr);
+    drives.wealth       = (std::max)(kMinDriveFloor, drives.wealth       + delta.wealth       * lr);
+    drives.pvp          = (std::max)(kMinDriveFloor, drives.pvp          + delta.pvp          * lr);
+    drives.pveGroup     = (std::max)(kMinDriveFloor, drives.pveGroup     + delta.pveGroup     * lr);
+    drives.socialGuild  = (std::max)(kMinDriveFloor, drives.socialGuild  + delta.socialGuild  * lr);
+    drives.chillExplore = (std::max)(kMinDriveFloor, drives.chillExplore + delta.chillExplore * lr);
+    NormalizeDrives(drives);
+}
+
+uint32_t DesiredTwinkBracket(uint32_t level, const DriveVector& drives) noexcept
+{
+    if (level > 49U)
+        return 0U;
+
+    // Require strong PvP drive relative to progression to consider twinking.
+    if (drives.pvp < 0.28f || drives.pvp < drives.progression)
+        return 0U;
+
+    if (level <= 19U) return 19U;
+    if (level <= 29U) return 29U;
+    if (level <= 39U) return 39U;
+    return 49U;
+}
+
+bool ShouldGraduateTwink(uint32_t bracket, uint32_t matchesPlayed, float pvpDrive, uint64_t botGuid) noexcept
+{
+    if (bracket != 19U && bracket != 29U && bracket != 39U && bracket != 49U)
+        return true;
+
+    const float clampedPvp = ClampFloat(pvpDrive, 0.0f, 1.0f);
+    if (clampedPvp < 0.20f)
+        return true;
+
+    uint64_t state = botGuid ^ (static_cast<uint64_t>(bracket) * 0x517cc1b727220a95ULL);
+    const uint32_t jitter = static_cast<uint32_t>(SplitMix64(state) % 15U);
+    const uint32_t baseThreshold = (bracket == 19U) ? 20U :
+                                   (bracket == 29U) ? 25U :
+                                   (bracket == 39U) ? 30U : 35U;
+    const uint32_t scaledThreshold = baseThreshold + jitter + static_cast<uint32_t>(clampedPvp * 20.0f);
+    return matchesPlayed >= scaledThreshold;
+}
+
+LifeArc DeriveLifeArc(const DriveVector& drives, uint32_t level, uint32_t twinkBracket) noexcept
+{
+    if (twinkBracket == 19U || twinkBracket == 29U || twinkBracket == 39U || twinkBracket == 49U)
+    {
+        if (level == twinkBracket && drives.pvp >= 0.25f)
+            return LifeArc::PvpTwink;
+    }
+
+    float best = drives.progression;
+    LifeArc arc = (level >= 60U) ? LifeArc::EndgameRaider : LifeArc::Leveling;
+
+    if (drives.wealth > best)
+    {
+        best = drives.wealth;
+        arc = LifeArc::Merchant;
+    }
+    if (drives.pvp > best)
+    {
+        best = drives.pvp;
+        arc = (level <= 49U && twinkBracket != 0U) ? LifeArc::PvpTwink : LifeArc::PvpTwink;
+    }
+    if (drives.pveGroup > best)
+    {
+        best = drives.pveGroup;
+        arc = (level >= 60U) ? LifeArc::EndgameRaider : LifeArc::DungeonRunner;
+    }
+    if (drives.socialGuild > best)
+    {
+        best = drives.socialGuild;
+        arc = LifeArc::Socialite;
+    }
+    if (drives.chillExplore > best)
+    {
+        best = drives.chillExplore;
+        arc = LifeArc::Explorer;
+    }
+
+    if (best <= 0.0f)
+        return LifeArc::Idle;
+
+    return arc;
+}
+
+SyntheticProfile BuildSyntheticProfile(uint64_t botGuid, uint32_t level, uint32_t roleHint) noexcept
+{
+    SyntheticProfile profile;
+    profile.botGuid = botGuid;
+    profile.seedRoleHint = roleHint;
+    profile.initialDrives = InitialDrivesFor(botGuid, roleHint);
+    profile.twinkBracket = DesiredTwinkBracket(level, profile.initialDrives);
+    profile.lifeArc = DeriveLifeArc(profile.initialDrives, level, profile.twinkBracket);
+
+    uint64_t state = botGuid ^ 0xD1B54A32D192ED03ULL;
+    profile.activeStartMinuteUtc = static_cast<uint32_t>(SplitMix64(state) % kMinutesPerDay);
+    // Active window between 180 min (3h) and 600 min (10h) per UTC day.
+    profile.activeDurationMinutes = 180U + static_cast<uint32_t>(SplitMix64(state) % 421U);
+    return profile;
+}
+
+bool IsWithinActiveSchedule(const SyntheticProfile& profile, uint32_t utcMinuteOfDay) noexcept
+{
+    if (profile.activeDurationMinutes == 0U)
+        return false;
+    if (profile.activeDurationMinutes >= kMinutesPerDay)
+        return true;
+
+    const uint32_t nowMin = utcMinuteOfDay % kMinutesPerDay;
+    const uint32_t start = profile.activeStartMinuteUtc % kMinutesPerDay;
+    const uint32_t elapsed = (nowMin + kMinutesPerDay - start) % kMinutesPerDay;
+    return elapsed < profile.activeDurationMinutes;
+}
+
+// ---------------------------------------------------------------------------
+// Permit replay protection ring
+// ---------------------------------------------------------------------------
+
+PermitReplayRing::PermitReplayRing(uint64_t ttlMs) noexcept
+    : m_ttlMs(ttlMs)
+{
+}
+
+bool PermitReplayRing::TryAccept(uint64_t decisionId, uint64_t nowMs)
+{
+    if (decisionId == 0ULL)
+        return false;
+
+    auto it = m_lastSeenMs.find(decisionId);
+    if (it != m_lastSeenMs.end())
+    {
+        const uint64_t seenAt = it->second;
+        // Conservatively reject on backward clock skew or within TTL window.
+        if (nowMs < seenAt || (nowMs - seenAt) <= m_ttlMs)
+            return false;
+    }
+
+    Entry& slot = m_ring[m_cursor];
+    if (slot.occupied)
+    {
+        auto oldIt = m_lastSeenMs.find(slot.decisionId);
+        if (oldIt != m_lastSeenMs.end() && oldIt->second == slot.timestampMs)
+            m_lastSeenMs.erase(oldIt);
+    }
+    else
+    {
+        ++m_count;
+    }
+
+    slot.decisionId = decisionId;
+    slot.timestampMs = nowMs;
+    slot.occupied = true;
+    m_lastSeenMs[decisionId] = nowMs;
+    m_cursor = (m_cursor + 1U) % kCapacity;
+    return true;
+}
+
+void PermitReplayRing::Clear()
+{
+    m_ring.fill(Entry{});
+    m_lastSeenMs.clear();
+    m_cursor = 0;
+    m_count = 0;
+}
+
+std::size_t PermitReplayRing::Size() const noexcept
+{
+    return m_count;
+}
+
+// ---------------------------------------------------------------------------
+// Indeterminate activity guard
+// ---------------------------------------------------------------------------
+
+std::size_t IndeterminateActivityGuard::ActivityKeyHash::operator()(const ActivityKey& key) const noexcept
+{
+    uint64_t x = key.botGuid ^ (key.activityId + 0x9e3779b97f4a7c15ULL + (key.botGuid << 6U) + (key.botGuid >> 2U));
+    return static_cast<std::size_t>(SplitMix64(x));
+}
+
+void IndeterminateActivityGuard::MarkIndeterminate(uint64_t botGuid, uint64_t activityId, uint64_t nowMs)
+{
+    m_blockedSinceMs[ActivityKey{botGuid, activityId}] = nowMs;
+}
+
+bool IndeterminateActivityGuard::IsBlocked(uint64_t botGuid, uint64_t activityId) const
+{
+    return m_blockedSinceMs.find(ActivityKey{botGuid, activityId}) != m_blockedSinceMs.end();
+}
+
+bool IndeterminateActivityGuard::Reconcile(uint64_t botGuid, uint64_t activityId)
+{
+    return m_blockedSinceMs.erase(ActivityKey{botGuid, activityId}) > 0U;
+}
+
+std::size_t IndeterminateActivityGuard::BlockedCountForBot(uint64_t botGuid) const
+{
+    std::size_t count = 0;
+    for (const auto& kv : m_blockedSinceMs)
+    {
+        if (kv.first.botGuid == botGuid)
+            ++count;
+    }
+    return count;
+}
+
+std::size_t IndeterminateActivityGuard::TotalBlockedCount() const noexcept
+{
+    return m_blockedSinceMs.size();
+}
+
+void IndeterminateActivityGuard::Clear()
+{
+    m_blockedSinceMs.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Per-bot episodic receipt FIFO ring
+// ---------------------------------------------------------------------------
+
+void EpisodicReceiptRing::Push(uint64_t botGuid, EpisodicReceipt receipt)
+{
+    auto& q = m_receipts[botGuid];
+    while (q.size() >= kMaxPerBot)
+        q.pop_front();
+    q.push_back(std::move(receipt));
+}
+
+std::vector<EpisodicReceipt> EpisodicReceiptRing::GetForBot(uint64_t botGuid) const
+{
+    std::vector<EpisodicReceipt> out;
+    auto it = m_receipts.find(botGuid);
+    if (it == m_receipts.end())
+        return out;
+    out.assign(it->second.begin(), it->second.end());
+    return out;
+}
+
+bool EpisodicReceiptRing::GetLatestForBot(uint64_t botGuid, EpisodicReceipt& out) const
+{
+    auto it = m_receipts.find(botGuid);
+    if (it == m_receipts.end() || it->second.empty())
+        return false;
+    out = it->second.back();
+    return true;
+}
+
+std::size_t EpisodicReceiptRing::CountForBot(uint64_t botGuid) const
+{
+    auto it = m_receipts.find(botGuid);
+    return (it == m_receipts.end()) ? 0U : it->second.size();
+}
+
+void EpisodicReceiptRing::ClearBot(uint64_t botGuid)
+{
+    m_receipts.erase(botGuid);
+}
+
+void EpisodicReceiptRing::Clear()
+{
+    m_receipts.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Audience-scoped memory filter
+// ---------------------------------------------------------------------------
+
+const char* MemoryAudienceToString(MemoryAudience audience) noexcept
+{
+    switch (audience)
+    {
+        case MemoryAudience::Public:       return "public";
+        case MemoryAudience::Group:        return "group";
+        case MemoryAudience::Guild:        return "guild";
+        case MemoryAudience::OwnerPrivate: return "owner_private";
+        default:                           return "unknown";
+    }
+}
+
+bool AudienceMemoryFilter::Add(MemoryEntry entry)
+{
+    // Strict privacy invariant: reject self-originated OwnerPrivate entries.
+    if (entry.audience == MemoryAudience::OwnerPrivate && entry.selfOriginated)
+        return false;
+
+    auto& q = m_entries[entry.ownerBotGuid];
+    while (q.size() >= kMaxEntriesPerBot)
+        q.pop_front();
+    q.push_back(std::move(entry));
+    return true;
+}
+
+std::vector<MemoryEntry> AudienceMemoryFilter::Query(uint64_t ownerBotGuid,
+                                                     MemoryAudience requestedAudience,
+                                                     uint64_t peerGuid,
+                                                     std::size_t maxResults) const
+{
+    std::vector<MemoryEntry> out;
+    if (maxResults == 0U)
+        return out;
+
+    auto it = m_entries.find(ownerBotGuid);
+    if (it == m_entries.end())
+        return out;
+
+    // Iterate newest-first to prioritize recent context.
+    for (auto rit = it->second.rbegin(); rit != it->second.rend() && out.size() < maxResults; ++rit)
+    {
+        const MemoryEntry& e = *rit;
+        bool allowed = false;
+
+        if (e.audience == MemoryAudience::OwnerPrivate)
+        {
+            // Strict isolation: ONLY OwnerPrivate requests with exact non-zero matching peerGuid.
+            allowed = (requestedAudience == MemoryAudience::OwnerPrivate) &&
+                      (peerGuid != 0ULL) &&
+                      (e.peerGuid == peerGuid) &&
+                      !e.selfOriginated;
+        }
+        else
+        {
+            switch (requestedAudience)
+            {
+                case MemoryAudience::Public:
+                    allowed = (e.audience == MemoryAudience::Public);
+                    break;
+                case MemoryAudience::Group:
+                    allowed = (e.audience == MemoryAudience::Public || e.audience == MemoryAudience::Group);
+                    break;
+                case MemoryAudience::Guild:
+                    allowed = (e.audience == MemoryAudience::Public || e.audience == MemoryAudience::Guild);
+                    break;
+                case MemoryAudience::OwnerPrivate:
+                    allowed = (e.audience == MemoryAudience::Public ||
+                               e.audience == MemoryAudience::Group ||
+                               e.audience == MemoryAudience::Guild);
+                    break;
+            }
+        }
+
+        if (allowed)
+            out.push_back(e);
+    }
+
+    return out;
+}
+
+std::size_t AudienceMemoryFilter::CountForBot(uint64_t ownerBotGuid) const
+{
+    auto it = m_entries.find(ownerBotGuid);
+    return (it == m_entries.end()) ? 0U : it->second.size();
+}
+
+void AudienceMemoryFilter::ClearBot(uint64_t ownerBotGuid)
+{
+    m_entries.erase(ownerBotGuid);
+}
+
+void AudienceMemoryFilter::Clear()
+{
+    m_entries.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Chat safety & pacing guard
+// ---------------------------------------------------------------------------
+
+const char* ChatDecisionToString(ChatDecision decision) noexcept
+{
+    switch (decision)
+    {
+        case ChatDecision::Allow:                 return "allow";
+        case ChatDecision::RejectEmpty:           return "reject_empty";
+        case ChatDecision::RejectReadyCheckNoise: return "reject_ready_check_noise";
+        case ChatDecision::RejectOvernightGate:   return "reject_overnight_gate";
+        case ChatDecision::RejectReplyDepth:      return "reject_reply_depth";
+        case ChatDecision::RejectGlobalCooldown:  return "reject_global_cooldown";
+        case ChatDecision::RejectZoneCooldown:    return "reject_zone_cooldown";
+        case ChatDecision::RejectBotCooldown:     return "reject_bot_cooldown";
+        case ChatDecision::RejectEchoSuppressed:  return "reject_echo_suppressed";
+        case ChatDecision::RejectDuplicate:       return "reject_duplicate";
+        default:                                  return "unknown";
+    }
+}
+
+ChatGuard::ChatGuard(ChatGuardConfig config) noexcept
+    : m_config(config)
+{
+}
+
+uint64_t ChatGuard::Fnv1aHash64(std::string_view text) noexcept
+{
+    uint64_t hash = 14695981039346656037ULL;
+    for (char ch : text)
+    {
+        hash ^= static_cast<uint64_t>(static_cast<unsigned char>(ch));
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+std::string ChatGuard::FoldUtf8Safe(std::string_view input, std::size_t maxBytes)
+{
+    std::string out;
+    out.reserve((std::min)(input.size(), maxBytes));
+
+    bool pendingSpace = false;
+    std::size_t i = 0;
+    while (i < input.size())
+    {
+        const unsigned char lead = static_cast<unsigned char>(input[i]);
+        if (lead < 0x80U)
+        {
+            if (IsAsciiSpace(lead))
+            {
+                if (!out.empty())
+                    pendingSpace = true;
+            }
+            else
+            {
+                const std::size_t needed = pendingSpace ? 2U : 1U;
+                if (out.size() + needed > maxBytes)
+                    break;
+                if (pendingSpace)
+                {
+                    out.push_back(' ');
+                    pendingSpace = false;
+                }
+                out.push_back(AsciiToLower(lead));
+            }
+            ++i;
+        }
+        else
+        {
+            const std::size_t charLen = (std::min)(Utf8CharLength(lead), input.size() - i);
+            const std::size_t needed = (pendingSpace ? 1U : 0U) + charLen;
+            if (out.size() + needed > maxBytes)
+                break;
+            if (pendingSpace)
+            {
+                out.push_back(' ');
+                pendingSpace = false;
+            }
+            out.append(input.data() + i, charLen);
+            i += charLen;
+        }
+    }
+
+    return out;
+}
+
+bool ChatGuard::IsReadyCheckInventoryNoise(std::string_view foldedText)
+{
+    if (foldedText.empty())
+        return false;
+
+    const bool hasInventoryWord =
+        ContainsToken(foldedText, "water") ||
+        ContainsToken(foldedText, "food") ||
+        ContainsToken(foldedText, "arrow") ||
+        ContainsToken(foldedText, "arrows") ||
+        ContainsToken(foldedText, "bullet") ||
+        ContainsToken(foldedText, "bullets") ||
+        ContainsToken(foldedText, "shard") ||
+        ContainsToken(foldedText, "shards") ||
+        ContainsToken(foldedText, "bag") ||
+        ContainsToken(foldedText, "bags") ||
+        ContainsToken(foldedText, "bandage") ||
+        ContainsToken(foldedText, "potion") ||
+        ContainsToken(foldedText, "reagent");
+
+    if (!hasInventoryWord)
+        return false;
+
+    return ContainsToken(foldedText, "ready check") ||
+           ContainsToken(foldedText, "out of ") ||
+           ContainsToken(foldedText, "need more ") ||
+           ContainsToken(foldedText, "low on ") ||
+           ContainsToken(foldedText, "bags full") ||
+           ContainsToken(foldedText, "no space") ||
+           ContainsToken(foldedText, "inventory full") ||
+           ContainsToken(foldedText, "free slots") ||
+           ContainsToken(foldedText, "0/");
+}
+
+ChatDecision ChatGuard::EvaluateAndRecord(const ChatCandidate& candidate)
+{
+    const std::string folded = FoldUtf8Safe(candidate.text, m_config.maxFoldedBytes);
+    if (folded.empty())
+        return ChatDecision::RejectEmpty;
+
+    if (IsReadyCheckInventoryNoise(folded))
+        return ChatDecision::RejectReadyCheckNoise;
+
+    // Overnight human-online gate: suppress ambient chatter overnight if no humans online.
+    const uint32_t hour = candidate.utcHour % 24U;
+    const bool inOvernight = (m_config.overnightStartHourUtc <= m_config.overnightEndHourUtc)
+        ? (hour >= m_config.overnightStartHourUtc && hour < m_config.overnightEndHourUtc)
+        : (hour >= m_config.overnightStartHourUtc || hour < m_config.overnightEndHourUtc);
+    if (inOvernight && candidate.humansOnline == 0U && !candidate.isDirectHumanReply)
+        return ChatDecision::RejectOvernightGate;
+
+    // Reply-chain depth cap for bot-to-bot banter.
+    if (candidate.replyChainDepth > m_config.maxReplyChainDepth && !candidate.isDirectHumanReply)
+        return ChatDecision::RejectReplyDepth;
+
+    // Global / zone / per-bot cooldowns (direct human replies still respect echo/dedup).
+    if (!candidate.isDirectHumanReply)
+    {
+        if (m_hasGlobal && (candidate.nowMs < m_lastGlobalMs || (candidate.nowMs - m_lastGlobalMs) < m_config.globalCooldownMs))
+            return ChatDecision::RejectGlobalCooldown;
+
+        auto zIt = m_lastZoneMs.find(candidate.zoneId);
+        if (zIt != m_lastZoneMs.end() && (candidate.nowMs < zIt->second || (candidate.nowMs - zIt->second) < m_config.zoneCooldownMs))
+            return ChatDecision::RejectZoneCooldown;
+
+        auto bIt = m_lastBotMs.find(candidate.botGuid);
+        if (bIt != m_lastBotMs.end() && (candidate.nowMs < bIt->second || (candidate.nowMs - bIt->second) < m_config.botCooldownMs))
+            return ChatDecision::RejectBotCooldown;
+    }
+
+    const uint64_t hash = Fnv1aHash64(folded);
+
+    // 3-second synthetic echo suppression.
+    auto echoIt = m_recentSyntheticEchoMs.find(hash);
+    if (echoIt != m_recentSyntheticEchoMs.end())
+    {
+        if (candidate.nowMs < echoIt->second || (candidate.nowMs - echoIt->second) <= m_config.echoSuppressWindowMs)
+            return ChatDecision::RejectEchoSuppressed;
+    }
+
+    // Dedup hash window.
+    auto dedupIt = m_recentHashesMs.find(hash);
+    if (dedupIt != m_recentHashesMs.end())
+    {
+        if (candidate.nowMs < dedupIt->second || (candidate.nowMs - dedupIt->second) < m_config.dedupWindowMs)
+            return ChatDecision::RejectDuplicate;
+    }
+
+    // Accepted — record timestamps.
+    m_hasGlobal = true;
+    m_lastGlobalMs = candidate.nowMs;
+    m_lastZoneMs[candidate.zoneId] = candidate.nowMs;
+    m_lastBotMs[candidate.botGuid] = candidate.nowMs;
+    m_recentHashesMs[hash] = candidate.nowMs;
+    if (candidate.syntheticOrigin)
+        m_recentSyntheticEchoMs[hash] = candidate.nowMs;
+
+    // Periodic lazy pruning to keep maps bounded.
+    if (m_recentHashesMs.size() > 1024U)
+    {
+        for (auto it = m_recentHashesMs.begin(); it != m_recentHashesMs.end();)
+        {
+            if (candidate.nowMs >= it->second && (candidate.nowMs - it->second) >= m_config.dedupWindowMs)
+                it = m_recentHashesMs.erase(it);
+            else
+                ++it;
+        }
+    }
+    if (m_recentSyntheticEchoMs.size() > 512U)
+    {
+        for (auto it = m_recentSyntheticEchoMs.begin(); it != m_recentSyntheticEchoMs.end();)
+        {
+            if (candidate.nowMs >= it->second && (candidate.nowMs - it->second) > m_config.echoSuppressWindowMs)
+                it = m_recentSyntheticEchoMs.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    return ChatDecision::Allow;
+}
+
+void ChatGuard::RecordSyntheticEcho(uint64_t /*botGuid*/, std::string_view text, uint64_t nowMs)
+{
+    const std::string folded = FoldUtf8Safe(text, m_config.maxFoldedBytes);
+    if (folded.empty())
+        return;
+    m_recentSyntheticEchoMs[Fnv1aHash64(folded)] = nowMs;
+}
+
+void ChatGuard::Clear()
+{
+    m_lastGlobalMs = 0;
+    m_hasGlobal = false;
+    m_lastZoneMs.clear();
+    m_lastBotMs.clear();
+    m_recentHashesMs.clear();
+    m_recentSyntheticEchoMs.clear();
+}
+
+// ---------------------------------------------------------------------------
+// EWMA market bias tracker
+// ---------------------------------------------------------------------------
+
+bool EwmaMarketBias::Observe(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot)
+{
+    // Strictly ignore AHBot-originated listings for player market telemetry.
+    if (sellerIsAhBot || itemId == 0U || !std::isfinite(percentDeltaFromBaseline))
+        return false;
+
+    const double clampedSample = ClampDouble(percentDeltaFromBaseline, kMinBias, kMaxBias);
+    auto it = m_biasByItem.find(itemId);
+    const double prev = (it == m_biasByItem.end()) ? 0.0 : it->second;
+    const double revertedPrev = prev * kMeanReversion;
+    const double updated = kAlpha * clampedSample + (1.0 - kAlpha) * revertedPrev;
+    m_biasByItem[itemId] = ClampDouble(updated, kMinBias, kMaxBias);
+    return true;
+}
+
+void EwmaMarketBias::RevertItem(uint32_t itemId)
+{
+    auto it = m_biasByItem.find(itemId);
+    if (it != m_biasByItem.end())
+        it->second = ClampDouble(it->second * kMeanReversion, kMinBias, kMaxBias);
+}
+
+void EwmaMarketBias::RevertAll()
+{
+    for (auto& kv : m_biasByItem)
+        kv.second = ClampDouble(kv.second * kMeanReversion, kMinBias, kMaxBias);
+}
+
+double EwmaMarketBias::GetBias(uint32_t itemId) const
+{
+    auto it = m_biasByItem.find(itemId);
+    return (it == m_biasByItem.end()) ? 0.0 : it->second;
+}
+
+std::size_t EwmaMarketBias::TrackedItemCount() const noexcept
+{
+    return m_biasByItem.size();
+}
+
+double EwmaMarketBias::MeanAbsoluteBias() const noexcept
+{
+    if (m_biasByItem.empty())
+        return 0.0;
+    double total = 0.0;
+    for (const auto& kv : m_biasByItem)
+        total += std::fabs(kv.second);
+    return total / static_cast<double>(m_biasByItem.size());
+}
+
+void EwmaMarketBias::Clear()
+{
+    m_biasByItem.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Thread-safe UTC-day budget ledger & HTTP circuit breaker
+// ---------------------------------------------------------------------------
+
+BudgetLedger::BudgetLedger(BudgetConfig config) noexcept
+    : m_config(config)
+{
+    m_config.dailyLimitUsd = std::isfinite(m_config.dailyLimitUsd) ? (std::max)(0.0, m_config.dailyLimitUsd) : 0.0;
+    m_config.interactiveReserveFraction = ClampDouble(m_config.interactiveReserveFraction, 0.0, 1.0);
+}
+
+bool BudgetLedger::IsBreakerHttpStatus(int httpStatus) noexcept
+{
+    return httpStatus == 401 ||
+           httpStatus == 402 ||
+           httpStatus == 403 ||
+           httpStatus == 404 ||
+           httpStatus == 429 ||
+           (httpStatus >= 500 && httpStatus <= 599);
+}
+
+void BudgetLedger::RolloverIfNeededLocked(uint32_t utcDayKey) noexcept
+{
+    if (utcDayKey != 0U && utcDayKey != m_utcDayKey)
+    {
+        m_utcDayKey = utcDayKey;
+        m_spentUsd = 0.0;
+    }
+}
+
+bool BudgetLedger::CanSpendLocked(double estimatedUsd, bool interactive, uint64_t nowMs) const noexcept
+{
+    if (nowMs < m_breakerOpenUntilMs)
+        return false;
+
+    const double est = std::isfinite(estimatedUsd) ? (std::max)(0.0, estimatedUsd) : 0.0;
+    const double cap = interactive
+        ? m_config.dailyLimitUsd
+        : m_config.dailyLimitUsd * (1.0 - m_config.interactiveReserveFraction);
+
+    return (m_spentUsd + est) <= (cap + 1e-12);
+}
+
+void BudgetLedger::SetUtcDay(uint32_t utcDayKey)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    RolloverIfNeededLocked(utcDayKey);
+}
+
+bool BudgetLedger::CanSpend(double estimatedUsd, bool interactive, uint64_t nowMs) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return CanSpendLocked(estimatedUsd, interactive, nowMs);
+}
+
+bool BudgetLedger::RecordSpend(double actualUsd, uint32_t utcDayKey, bool interactive, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    RolloverIfNeededLocked(utcDayKey);
+
+    const double cost = std::isfinite(actualUsd) ? (std::max)(0.0, actualUsd) : 0.0;
+    if (!CanSpendLocked(cost, interactive, nowMs))
+        return false;
+
+    m_spentUsd += cost;
+    return true;
+}
+
+void BudgetLedger::RecordHttpStatus(int httpStatus, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lastHttpStatus = httpStatus;
+
+    if (IsBreakerHttpStatus(httpStatus))
+    {
+        m_consecutiveErrors = (std::min)(m_consecutiveErrors + 1U, 16U);
+        const uint32_t shift = (std::min)(m_consecutiveErrors - 1U, 10U);
+        const uint64_t base = (m_config.baseBackoffMs > 0ULL) ? m_config.baseBackoffMs : 1000ULL;
+        const uint64_t maxB = (std::max)(base, m_config.maxBackoffMs);
+        uint64_t backoff = base;
+        for (uint32_t i = 0; i < shift; ++i)
+        {
+            if (backoff >= maxB / 2ULL)
+            {
+                backoff = maxB;
+                break;
+            }
+            backoff *= 2ULL;
+        }
+        backoff = (std::min)(backoff, maxB);
+        m_breakerOpenUntilMs = nowMs + backoff;
+    }
+    else if (httpStatus >= 200 && httpStatus < 300)
+    {
+        m_consecutiveErrors = 0;
+        m_breakerOpenUntilMs = 0;
+    }
+}
+
+void BudgetLedger::ResetBreaker()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_consecutiveErrors = 0;
+    m_breakerOpenUntilMs = 0;
+}
+
+BudgetSnapshot BudgetLedger::Snapshot(uint64_t nowMs) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    BudgetSnapshot snap;
+    snap.utcDayKey = m_utcDayKey;
+    snap.spentUsd = m_spentUsd;
+    snap.dailyLimitUsd = m_config.dailyLimitUsd;
+    snap.interactiveReserveFraction = m_config.interactiveReserveFraction;
+    snap.circuitBreakerOpen = (nowMs < m_breakerOpenUntilMs);
+    snap.breakerOpenUntilMs = m_breakerOpenUntilMs;
+    snap.consecutiveHttpErrors = m_consecutiveErrors;
+    snap.lastHttpStatus = m_lastHttpStatus;
+    snap.interactiveAllowed = CanSpendLocked(0.0, true, nowMs);
+    snap.backgroundAllowed = CanSpendLocked(0.0, false, nowMs);
+    return snap;
+}
+
+// ---------------------------------------------------------------------------
+// 24-bucket hourly activity rollup
+// ---------------------------------------------------------------------------
+
+HourlyBucket& HourlyActivityRollup::BucketForLocked(uint64_t hourIndex) noexcept
+{
+    HourlyBucket& b = m_buckets[static_cast<std::size_t>(hourIndex % kBucketCount)];
+    if (b.hourIndex != hourIndex)
+    {
+        b = HourlyBucket{};
+        b.hourIndex = hourIndex;
+    }
+    return b;
+}
+
+void HourlyActivityRollup::RecordDecision(uint64_t nowMs)
+{
+    ++BucketForLocked(nowMs / kMsPerHour).decisions;
+}
+
+void HourlyActivityRollup::RecordCompletion(uint64_t nowMs)
+{
+    ++BucketForLocked(nowMs / kMsPerHour).completions;
+}
+
+void HourlyActivityRollup::RecordFailure(uint64_t nowMs)
+{
+    ++BucketForLocked(nowMs / kMsPerHour).failures;
+}
+
+void HourlyActivityRollup::RecordFallback(uint64_t nowMs)
+{
+    ++BucketForLocked(nowMs / kMsPerHour).fallbacks;
+}
+
+RollupTotals HourlyActivityRollup::Totals(uint64_t nowMs) const noexcept
+{
+    RollupTotals totals;
+    const uint64_t currentHour = nowMs / kMsPerHour;
+    for (const HourlyBucket& b : m_buckets)
+    {
+        if (b.hourIndex == 0ULL && b.decisions == 0U && b.completions == 0U &&
+            b.failures == 0U && b.fallbacks == 0U)
+            continue;
+        if (currentHour >= b.hourIndex && (currentHour - b.hourIndex) < kBucketCount)
+        {
+            totals.decisions += b.decisions;
+            totals.completions += b.completions;
+            totals.failures += b.failures;
+            totals.fallbacks += b.fallbacks;
+            ++totals.activeBuckets;
+        }
+    }
+    return totals;
+}
+
+std::array<HourlyBucket, HourlyActivityRollup::kBucketCount>
+HourlyActivityRollup::SnapshotBuckets(uint64_t nowMs) const noexcept
+{
+    std::array<HourlyBucket, kBucketCount> out{};
+    const uint64_t currentHour = nowMs / kMsPerHour;
+    for (std::size_t i = 0; i < kBucketCount; ++i)
+    {
+        const HourlyBucket& b = m_buckets[i];
+        if (currentHour >= b.hourIndex && (currentHour - b.hourIndex) < kBucketCount)
+            out[i] = b;
+    }
+    return out;
+}
+
+void HourlyActivityRollup::Clear() noexcept
+{
+    m_buckets.fill(HourlyBucket{});
+}
+
+// ---------------------------------------------------------------------------
+// Thread-safe runtime facade singleton
+// ---------------------------------------------------------------------------
+
+AiMmoBridgeRuntime& AiMmoBridgeRuntime::Instance()
+{
+    static AiMmoBridgeRuntime s_instance;
+    return s_instance;
+}
+
+AiMmoBridgeRuntime::AiMmoBridgeRuntime() = default;
+
+void AiMmoBridgeRuntime::SetBootContext(uint64_t bootNonce, uint64_t generation)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_bootNonce = bootNonce;
+    m_generation = generation;
+}
+
+uint64_t AiMmoBridgeRuntime::BootNonce() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_bootNonce;
+}
+
+uint64_t AiMmoBridgeRuntime::Generation() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_generation;
+}
+
+SyntheticProfile AiMmoBridgeRuntime::EnsureProfile(uint64_t botGuid, uint32_t level, uint32_t roleHint)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_levels[botGuid] = level;
+
+    auto it = m_profiles.find(botGuid);
+    if (it != m_profiles.end())
+        return it->second;
+
+    SyntheticProfile profile = BuildSyntheticProfile(botGuid, level, roleHint);
+    m_drives[botGuid] = profile.initialDrives;
+    m_profiles.emplace(botGuid, profile);
+    return profile;
+}
+
+DriveVector AiMmoBridgeRuntime::GetDrives(uint64_t botGuid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_drives.find(botGuid);
+    if (it != m_drives.end())
+        return it->second;
+
+    DriveVector d = InitialDrivesFor(botGuid, 0U);
+    m_drives.emplace(botGuid, d);
+    return d;
+}
+
+void AiMmoBridgeRuntime::ApplyDriveOutcome(uint64_t botGuid, const DriveVector& delta, float learningRate)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_drives.find(botGuid);
+    if (it == m_drives.end())
+        it = m_drives.emplace(botGuid, InitialDrivesFor(botGuid, 0U)).first;
+    ApplyOutcome(it->second, delta, learningRate);
+}
+
+bool AiMmoBridgeRuntime::TryAcceptPermit(uint64_t decisionId, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_permitRing.TryAccept(decisionId, nowMs);
+}
+
+void AiMmoBridgeRuntime::MarkActivityIndeterminate(uint64_t botGuid, uint64_t activityId, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_indeterminateGuard.MarkIndeterminate(botGuid, activityId, nowMs);
+}
+
+bool AiMmoBridgeRuntime::IsActivityBlocked(uint64_t botGuid, uint64_t activityId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_indeterminateGuard.IsBlocked(botGuid, activityId);
+}
+
+bool AiMmoBridgeRuntime::ReconcileActivity(uint64_t botGuid, uint64_t activityId)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_indeterminateGuard.Reconcile(botGuid, activityId);
+}
+
+void AiMmoBridgeRuntime::RecordReceipt(uint64_t botGuid, EpisodicReceipt receipt)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (receipt.bootNonce == 0ULL)
+        receipt.bootNonce = m_bootNonce;
+    if (receipt.generation == 0ULL)
+        receipt.generation = m_generation;
+    m_receiptRing.Push(botGuid, std::move(receipt));
+}
+
+std::vector<EpisodicReceipt> AiMmoBridgeRuntime::GetReceipts(uint64_t botGuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_receiptRing.GetForBot(botGuid);
+}
+
+bool AiMmoBridgeRuntime::StoreMemory(MemoryEntry entry)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_memoryFilter.Add(std::move(entry));
+}
+
+std::vector<MemoryEntry> AiMmoBridgeRuntime::QueryMemories(uint64_t ownerBotGuid,
+                                                           MemoryAudience requestedAudience,
+                                                           uint64_t peerGuid,
+                                                           std::size_t maxResults) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_memoryFilter.Query(ownerBotGuid, requestedAudience, peerGuid, maxResults);
+}
+
+ChatDecision AiMmoBridgeRuntime::EvaluateChat(const ChatCandidate& candidate)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_chatGuard.EvaluateAndRecord(candidate);
+}
+
+void AiMmoBridgeRuntime::RecordSyntheticChatEcho(uint64_t botGuid, std::string_view text, uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_chatGuard.RecordSyntheticEcho(botGuid, text, nowMs);
+}
+
+bool AiMmoBridgeRuntime::ObserveMarketPrice(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_marketBias.Observe(itemId, percentDeltaFromBaseline, sellerIsAhBot);
+}
+
+void AiMmoBridgeRuntime::RevertMarketBiases()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_marketBias.RevertAll();
+}
+
+double AiMmoBridgeRuntime::GetMarketBias(uint32_t itemId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_marketBias.GetBias(itemId);
+}
+
+void AiMmoBridgeRuntime::RecordDecisionEvent(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rollup.RecordDecision(nowMs);
+}
+
+void AiMmoBridgeRuntime::RecordCompletionEvent(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rollup.RecordCompletion(nowMs);
+}
+
+void AiMmoBridgeRuntime::RecordFailureEvent(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rollup.RecordFailure(nowMs);
+}
+
+void AiMmoBridgeRuntime::RecordFallbackEvent(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rollup.RecordFallback(nowMs);
+}
+
+RollupTotals AiMmoBridgeRuntime::GetRollupTotals(uint64_t nowMs) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rollup.Totals(nowMs);
+}
+
+std::vector<std::string> AiMmoBridgeRuntime::BuildDiagnosticsLines(uint64_t botGuid, uint64_t nowMs) const
+{
+    std::vector<std::string> lines;
+    lines.reserve(6);
+
+    DriveVector d;
+    uint32_t level = 1U;
+    uint32_t twink = 0U;
+    LifeArc arc = LifeArc::Leveling;
+    uint64_t bootNonce = 0ULL;
+    uint64_t generation = 0ULL;
+    std::size_t blockedForBot = 0U;
+    std::size_t permitRingSize = 0U;
+    std::size_t receiptCount = 0U;
+    bool hasLatest = false;
+    EpisodicReceipt latest{};
+    std::size_t ewmaItems = 0U;
+    double ewmaMeanAbs = 0.0;
+    RollupTotals rollup{};
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        bootNonce = m_bootNonce;
+        generation = m_generation;
+        auto lvlIt = m_levels.find(botGuid);
+        if (lvlIt != m_levels.end())
+            level = lvlIt->second;
+
+        auto drvIt = m_drives.find(botGuid);
+        d = (drvIt != m_drives.end()) ? drvIt->second : InitialDrivesFor(botGuid, 0U);
+        twink = DesiredTwinkBracket(level, d);
+        arc = DeriveLifeArc(d, level, twink);
+
+        blockedForBot = m_indeterminateGuard.BlockedCountForBot(botGuid);
+        permitRingSize = m_permitRing.Size();
+        receiptCount = m_receiptRing.CountForBot(botGuid);
+        hasLatest = m_receiptRing.GetLatestForBot(botGuid, latest);
+        ewmaItems = m_marketBias.TrackedItemCount();
+        ewmaMeanAbs = m_marketBias.MeanAbsoluteBias();
+        rollup = m_rollup.Totals(nowMs);
+    }
+
+    const BudgetSnapshot budget = m_budget.Snapshot(nowMs);
+
+    {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(3)
+            << "DRIVES|bot=" << botGuid
+            << "|prog=" << d.progression
+            << "|wealth=" << d.wealth
+            << "|pvp=" << d.pvp
+            << "|pve=" << d.pveGroup
+            << "|social=" << d.socialGuild
+            << "|chill=" << d.chillExplore
+            << "|arc=" << LifeArcToString(arc)
+            << "|twink=" << twink;
+        lines.push_back(oss.str());
+    }
+
+    {
+        std::ostringstream oss;
+        oss << "PROVENANCE|bot=" << botGuid
+            << "|boot=" << bootNonce
+            << "|gen=" << generation
+            << "|indeterminate=" << blockedForBot
+            << "|permit_ring=" << permitRingSize;
+        lines.push_back(oss.str());
+    }
+
+    {
+        std::ostringstream oss;
+        oss << "RECEIPT|bot=" << botGuid
+            << "|count=" << receiptCount;
+        if (hasLatest)
+        {
+            oss << "|last_act=" << latest.activityId
+                << "|adapter=" << SanitizeDiagToken(latest.adapter, 24)
+                << "|ok=" << (latest.ok ? 1 : 0)
+                << "|indet=" << (latest.indeterminate ? 1 : 0)
+                << "|ts=" << latest.timestampMs;
+        }
+        else
+        {
+            oss << "|last_act=0|adapter=none|ok=0|indet=0|ts=0";
+        }
+        lines.push_back(oss.str());
+    }
+
+    {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(3)
+            << "EWMA|items=" << ewmaItems
+            << "|mean_abs_bias=" << ewmaMeanAbs
+            << "|alpha=" << EwmaMarketBias::kAlpha
+            << "|reversion=" << EwmaMarketBias::kMeanReversion
+            << "|clamp=" << EwmaMarketBias::kMaxBias;
+        lines.push_back(oss.str());
+    }
+
+    {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(4)
+            << "BUDGET|day=" << budget.utcDayKey
+            << "|spent=" << budget.spentUsd
+            << "|limit=" << budget.dailyLimitUsd
+            << "|reserve=" << budget.interactiveReserveFraction
+            << "|interactive_ok=" << (budget.interactiveAllowed ? 1 : 0)
+            << "|bg_ok=" << (budget.backgroundAllowed ? 1 : 0)
+            << "|breaker_open=" << (budget.circuitBreakerOpen ? 1 : 0)
+            << "|http_err=" << budget.consecutiveHttpErrors
+            << "|last_status=" << budget.lastHttpStatus;
+        lines.push_back(oss.str());
+    }
+
+    {
+        std::ostringstream oss;
+        oss << "ROLLUP|decisions=" << rollup.decisions
+            << "|completions=" << rollup.completions
+            << "|failures=" << rollup.failures
+            << "|fallbacks=" << rollup.fallbacks
+            << "|active_buckets=" << rollup.activeBuckets
+            << "|window_hours=" << HourlyActivityRollup::kBucketCount;
+        lines.push_back(oss.str());
+    }
+
+    return lines;
+}
+
+void AiMmoBridgeRuntime::ResetAll()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_bootNonce = 0ULL;
+    m_generation = 1ULL;
+    m_profiles.clear();
+    m_drives.clear();
+    m_levels.clear();
+    m_permitRing.Clear();
+    m_indeterminateGuard.Clear();
+    m_receiptRing.Clear();
+    m_memoryFilter.Clear();
+    m_chatGuard.Clear();
+    m_marketBias.Clear();
+    m_budget.ResetBreaker();
+    m_rollup.Clear();
+}
+
+} // namespace AiMmo
+} // namespace AzerothFriend

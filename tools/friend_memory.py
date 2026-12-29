@@ -55,25 +55,48 @@ class BotMemoryCache:
 
     # --------------------------------------------------------------- transient
     def note_dialogue(self, text: str, speaker: str = "", channel: str = "",
-                      is_master: bool = False, now: Optional[float] = None) -> None:
+                      is_master: bool = False, now: Optional[float] = None,
+                      audience: str = "public", peer_guid: int = 0) -> None:
         text = str(text or "").strip()
         if not text:
             return
         current = time.time() if now is None else now
+        channel_str = str(channel or "")
+        audience_norm = str(audience or "public").strip().lower() or "public"
+        if channel_str.strip().lower() == "whisper" and audience_norm == "public":
+            audience_norm = "private"
         self._dialogue_seq += 1
         self._dialogue[self._dialogue_seq] = {
             "text": text,
             "speaker": str(speaker or ""),
-            "channel": str(channel or ""),
+            "channel": channel_str,
             "is_master": bool(is_master),
+            "audience": audience_norm,
+            "peer_guid": int(peer_guid or 0),
             "at": current,
         }
         self.expire(now=current)
 
-    def get_dialogue(self, limit: int = DIALOGUE_MAX_LINES, now: Optional[float] = None) -> List[str]:
+    def get_dialogue(self, limit: int = DIALOGUE_MAX_LINES, now: Optional[float] = None,
+                     target_audience: Optional[str] = None, peer_guid: int = 0,
+                     strict_privacy: bool = False) -> List[str]:
         current = time.time() if now is None else now
         self.expire(now=current)
         entries = list(self._dialogue.values())
+        if target_audience is not None or strict_privacy:
+            target_norm = str(target_audience or "").strip().lower()
+            target_peer = int(peer_guid or 0)
+            filtered: List[Dict[str, Any]] = []
+            for entry in entries:
+                entry_channel = str(entry.get("channel") or "").strip().lower()
+                entry_audience = str(entry.get("audience") or "").strip().lower()
+                is_private = entry_channel == "whisper" or entry_audience in ("private", "whisper")
+                if is_private:
+                    if target_norm in ("private", "whisper") and int(entry.get("peer_guid") or 0) == target_peer:
+                        filtered.append(entry)
+                else:
+                    filtered.append(entry)
+            entries = filtered
         rendered: List[str] = []
         for entry in entries[-max(1, int(limit)):]:
             tag = "[MASTER] " if entry.get("is_master") else ""
@@ -288,14 +311,22 @@ class WorkingMemory:
 
     # ------------------------------------------------------ chat / outcomes
     def note_dialogue(self, bot_guid: int, text: str, speaker: str = "", channel: str = "",
-                      is_master: bool = False, now: Optional[float] = None) -> None:
+                      is_master: bool = False, now: Optional[float] = None,
+                      audience: str = "public", peer_guid: int = 0) -> None:
         with self._lock:
-            self.bot(bot_guid).note_dialogue(text, speaker, channel, is_master, now=now)
+            self.bot(bot_guid).note_dialogue(
+                text, speaker, channel, is_master, now=now,
+                audience=audience, peer_guid=peer_guid,
+            )
 
     def get_dialogue(self, bot_guid: int, limit: int = DIALOGUE_MAX_LINES,
-                     now: Optional[float] = None) -> List[str]:
+                     now: Optional[float] = None, target_audience: Optional[str] = None,
+                     peer_guid: int = 0, strict_privacy: bool = False) -> List[str]:
         with self._lock:
-            return self.bot(bot_guid).get_dialogue(limit, now=now)
+            return self.bot(bot_guid).get_dialogue(
+                limit, now=now, target_audience=target_audience,
+                peer_guid=peer_guid, strict_privacy=strict_privacy,
+            )
 
     def note_outcome(self, bot_guid: int, text: str, now: Optional[float] = None) -> None:
         with self._lock:

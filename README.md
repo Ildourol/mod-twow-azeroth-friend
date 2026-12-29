@@ -16,17 +16,19 @@
 ## Installation
 
 1. **Module Source**: Place this repository at `modules/mod-twow-azeroth-friend` inside your `tortoise-wow` source tree and configure your Release x64 build with `-DMODULES=static` (and static `TortoiseBots`).
-2. **Configuration**: Copy [conf/mod-twow-azeroth-friend.conf.dist](conf/mod-twow-azeroth-friend.conf.dist) to `Server/etc/modules/mod-twow-azeroth-friend.conf` (UTF-8 without BOM) and review `AzerothFriend.Enable`, `AzerothFriend.BotControl.Enable`, `AzerothFriend.Debug`, and `AzerothFriend.NpcInteract.*`.
-3. **Database SQL**: Back up your Characters database, then apply the SQL files in [data/sql/character](data/sql/character) in filename order:
+2. **Configuration**: Copy [conf/mod-twow-azeroth-friend.conf.dist](conf/mod-twow-azeroth-friend.conf.dist) to `server/etc/modules/mod-twow-azeroth-friend.conf` (UTF-8 without BOM) and review `AzerothFriend.Enable`, `AzerothFriend.BotControl.Enable`, `AzerothFriend.Debug`, and `AzerothFriend.NpcInteract.*`.
+3. **Database SQL**: Back up your Characters database, then apply **all** SQL files in [data/sql/character](data/sql/character) in filename order:
    - `00000000_azeroth_friend_tables.sql`
    - `2026_12_05_azeroth_friend_automatic_mode.sql`
-   - Plus any older migration files if upgrading an existing database.
+   - `2026_12_29_azeroth_friend_aimmo_bridge.sql`
+   - Plus all other migration files in `data/sql/character/` in filename order (including older migrations when upgrading an existing database).
 4. **Client Addon**: Copy `addon/AzerothFriendUI` into your WoW 1.12.1 client's `Interface/AddOns/` folder.
 
 ## Commands
 
 ### In-Game Addon & Slash Commands
-- `/af` — Open/toggle the `AzerothFriendUI` companion window.
+- `/af`, `/azerothfriend`, `/friend` — Open/toggle the `AzerothFriendUI` companion window and run subcommands.
+- `/afm`, `/afmonitor`, `/oapm`, `/om` — Toggle the companion monitor HUD.
 - `/afi` or `/afinspect` — Open the Companion Inspector (`gear`, `bags`, `diag`).
 - `/af feedback <note>` / `/af feedback log` — Save or view local HUD notes.
 - `/af attack [name]`, `/af interrupt`, `/af stopcombat` — Order the selected companion to engage, interrupt, or disengage. With no name, `attack` uses your in-game target.
@@ -52,6 +54,23 @@ Select the companion in the roster before targeting an NPC or enemy. Overview sh
 - `.af survey <bot> <hazards|pull|tactical|loot [before]>` — Show the selected report. `.af quests <bot> turnin <quest ID> [reward slot]` hands in a completed quest.
 - `.af cancel <bot|@role> [all|queue|plan|fishing|errands|hunt]` — Cancel active module work.
 
+## AI-MMO Best-of-Both-Worlds Additions (First Final Release)
+
+This release adds an opt-in, additive AI-MMO bridge layer designed to combine Azeroth Friend's native C++ companion control with structured LLM decision-making, safety guards, and economic tracking:
+
+- **Additive C++17 Bridge (`AzerothFriendAiMmoBridge`)**: Connects the native module runtime to the extended decision, guard, and telemetry pipeline without replacing existing native planning.
+- **Python Bridge Modules (`tools/`)**:
+  - `friend_budget.py` — Token/request budget tracking and enforcement.
+  - `friend_circuit_breaker.py` — Failure-threshold circuit breaker for upstream LLM/RPC calls.
+  - `friend_decision_schema.py` — Structured validation schema for AI decision payloads.
+  - `friend_local_drive.py` — Local/offline driving fallback logic when external AI is unavailable or tripped.
+  - `friend_chat_guard.py` — Input/output chat safety and formatting guardrails.
+  - `friend_market_ewma.py` — Exponentially weighted moving average (EWMA) market/price tracking.
+  - `friend_decide_router.py` — Routing layer coordinating decision requests across local and external backends.
+- **`/v3/decide` RPC Endpoint**: Structured decision RPC endpoint exposed by the bridge for validated, schema-checked companion actions.
+- **Audience-Isolated Whisper Memory**: Keeps private whisper conversation context isolated by audience so confidential exchanges do not leak into shared/public memory summaries.
+- **SQL Migration & Tables**: Schema additions shipped in `data/sql/character/2026_12_29_azeroth_friend_aimmo_bridge.sql` (applied in filename order with all other `data/sql/character/` files).
+
 ## Optional Python Bridge (`tools/`)
 
 Native C++ planning is enabled by default and requires no Python process. For external LLM planning, memory condensation, or tactics plugins, configure the loopback LiveState listener in `mod-twow-azeroth-friend.conf` and run:
@@ -62,7 +81,7 @@ python tools/azeroth_friend_bridge.py --help
 
 ## Database Setup (VMaNGOS)
 
-`Database.AutoUpdate.Enabled = 1` in `mangosd.conf` does **not** auto-import this module's SQL files. Import all files under `data/sql/character/` in filename order into your `characters` database manually before starting `mangosd` (otherwise `mangosd` will fail on startup when `azeroth_friend_actions` is missing).
+`Database.AutoUpdate.Enabled = 1` in `mangosd.conf` does **not** auto-import this module's SQL files. Import all files under `data/sql/character/` in filename order (including `2026_12_29_azeroth_friend_aimmo_bridge.sql`) into your `characters` database manually before starting `mangosd` (otherwise `mangosd` will fail on startup when `azeroth_friend_actions` is missing).
 
 ## License
 
