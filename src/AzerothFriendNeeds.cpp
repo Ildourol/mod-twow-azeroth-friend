@@ -1,4 +1,5 @@
 #include "AzerothFriendNeeds.h"
+#include "AzerothFriendMindIntegrity.h"
 #include "Group/Group.h"
 #include "Spells/Spell.h"
 #include "Maps/CellImpl.h"
@@ -129,7 +130,7 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
     {
         out.kind = BotNeedKind::Survival;
         out.urgent = true;
-        out.score = static_cast<uint16>(900 + std::min(99.0f, 30.0f - hpPct));
+        out.score = static_cast<uint16>(900 + (std::min)(99.0f, 30.0f - hpPct));
         out.reason = "critical_health_in_combat";
         return out;
     }
@@ -140,13 +141,17 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
         if (IsHealerOrRezClass(bot->GetClass()))
         {
             bool foundDeadMember = false;
+            bool hasHealCandidate = false;
+            float bestHealScore = 1000.0f;
             float lowestMemberHp = 100.0f;
+            ObjectGuid const mainTankGuid = group->GetMainTankGuid();
             for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
             {
                 Player const* member = itr->getSource();
                 if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
                     continue;
-                if (bot->GetDistance(member) > 40.0f)
+                float const distYd = bot->GetDistance(member);
+                if (distYd > 40.0f)
                     continue;
                 if (!member->IsAlive())
                 {
@@ -157,7 +162,24 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
                 {
                     float const mHp = static_cast<float>(member->GetHealth()) * 100.0f /
                                       static_cast<float>(member->GetMaxHealth());
-                    lowestMemberHp = std::min(lowestMemberHp, mHp);
+                    if (mHp <= 45.0f)
+                    {
+                        AzerothFriend::MindIntegrity::TriageCandidate candidate;
+                        candidate.guid = member->GetGUIDLow();
+                        candidate.hpPct = mHp;
+                        candidate.distYd = distYd;
+                        candidate.incomingHealPct = 0.0f;
+                        candidate.hpLostLast3sPct = 0.0f;
+                        candidate.isTank = !mainTankGuid.IsEmpty() && member->GetObjectGuid() == mainTankGuid;
+                        float const triageScore =
+                            AzerothFriend::MindIntegrity::RestAndTriagePolicy::ScoreHealTarget(candidate);
+                        if (!hasHealCandidate || triageScore < bestHealScore)
+                        {
+                            hasHealCandidate = true;
+                            bestHealScore = triageScore;
+                            lowestMemberHp = mHp;
+                        }
+                    }
                 }
             }
 
@@ -170,37 +192,61 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
                 return out;
             }
 
-            if (lowestMemberHp <= 45.0f)
+            if (hasHealCandidate)
             {
                 out.kind = BotNeedKind::PartyHeal;
                 out.urgent = lowestMemberHp <= 25.0f;
-                out.score = static_cast<uint16>(800 + std::min(45.0f, 45.0f - lowestMemberHp));
+                out.score = static_cast<uint16>(800 + (std::min)(45.0f, (std::max)(0.0f, 45.0f - bestHealScore)));
                 out.reason = out.urgent ? "party_member_critical_health" : "party_member_low_health";
                 return out;
             }
         }
     }
 
-    if (!bot->IsInCombat() && hpPct <= 45.0f)
+    using AzerothFriend::MindIntegrity::RestAndTriagePolicy;
+    BotNeedAssessment topOff;
+
+    if (!bot->IsInCombat() && RestAndTriagePolicy::ShouldEatOoc(hpPct))
     {
-        out.kind = BotNeedKind::Health;
-        out.urgent = hpPct <= 25.0f;
-        out.score = static_cast<uint16>(700 + std::min(99.0f, 45.0f - hpPct));
-        out.reason = out.urgent ? "critical_health_recovery" : "health_recovery";
-        return out;
+        if (hpPct <= 45.0f)
+        {
+            out.kind = BotNeedKind::Health;
+            out.urgent = hpPct <= 25.0f;
+            out.score = static_cast<uint16>(700 + (std::min)(99.0f, 45.0f - hpPct));
+            out.reason = out.urgent ? "critical_health_recovery" : "health_recovery";
+            return out;
+        }
+        topOff.kind = BotNeedKind::Health;
+        topOff.urgent = false;
+        topOff.score = static_cast<uint16>(320 + (RestAndTriagePolicy::kOocEatPct - hpPct));
+        topOff.reason = "health_top_off";
     }
 
     uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
     if (!bot->IsInCombat() && maxMana > 0)
     {
         float const manaPct = static_cast<float>(bot->GetPower(POWER_MANA)) * 100.0f / static_cast<float>(maxMana);
-        if (manaPct <= 30.0f)
+        bool const isHealer = IsHealerOrRezClass(bot->GetClass());
+        if (RestAndTriagePolicy::ShouldDrinkOoc(manaPct, isHealer))
         {
-            out.kind = BotNeedKind::Mana;
-            out.urgent = manaPct <= 12.0f;
-            out.score = static_cast<uint16>(500 + std::min(99.0f, 30.0f - manaPct));
-            out.reason = out.urgent ? "critical_mana_recovery" : "mana_recovery";
-            return out;
+            if (manaPct <= 30.0f)
+            {
+                out.kind = BotNeedKind::Mana;
+                out.urgent = manaPct <= 12.0f;
+                out.score = static_cast<uint16>(500 + (std::min)(99.0f, 30.0f - manaPct));
+                out.reason = out.urgent ? "critical_mana_recovery" : "mana_recovery";
+                return out;
+            }
+            float const drinkThreshold =
+                isHealer ? RestAndTriagePolicy::kOocHealerDrinkPct : RestAndTriagePolicy::kOocDrinkPct;
+            uint16 const topOffScore = static_cast<uint16>(310 + (drinkThreshold - manaPct));
+            if (topOff.kind == BotNeedKind::None || topOffScore > topOff.score)
+            {
+                topOff.kind = BotNeedKind::Mana;
+                topOff.urgent = false;
+                topOff.score = topOffScore;
+                topOff.reason = "mana_top_off";
+            }
         }
     }
 
@@ -230,6 +276,9 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
             return out;
         }
 
+        if (topOff.kind != BotNeedKind::None)
+            return topOff;
+
         bool const inDungeon = bot->GetMap() && bot->GetMap()->IsDungeon();
         bool const inTown = !inDungeon && IsInTownContext(bot);
 
@@ -244,7 +293,7 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
                 continue;
             uint32 const curDur = eq->GetUInt32Value(ITEM_FIELD_DURABILITY);
             uint8 const pct = static_cast<uint8>((curDur * 100ULL) / maxDur);
-            lowestDur = std::min(lowestDur, pct);
+            lowestDur = (std::min)(lowestDur, pct);
         }
         uint8 const repairThreshold = inTown ? 85 : (inDungeon ? 10 : 20);
         if (lowestDur < repairThreshold || (!inTown && lowestDur <= repairThreshold))
@@ -284,7 +333,7 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
             out.kind = BotNeedKind::BagFull;
             out.urgent = (freeSlots == 0);
             out.score = static_cast<uint16>(250 + (freeSlots <= 2 ? (2 - freeSlots) * 10 : 0) +
-                                            std::min<uint32>(grayCount, 10));
+                                            (std::min)<uint32>(grayCount, 10));
             out.reason = out.urgent ? "bags_full"
                 : (freeSlots <= 2 ? "bags_nearly_full" : "town_sell_junk");
             return out;

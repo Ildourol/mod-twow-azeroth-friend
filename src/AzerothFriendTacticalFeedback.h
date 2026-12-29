@@ -1,6 +1,7 @@
 #ifndef MOD_AZEROTH_FRIEND_TACTICAL_FEEDBACK_H
 #define MOD_AZEROTH_FRIEND_TACTICAL_FEEDBACK_H
 
+#include "AzerothFriendMindIntegrity.h"
 #include "Common.h"
 #include <cstdint>
 #include <ctime>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Player;
@@ -138,6 +140,17 @@ namespace AzerothFriend
         AFBrainStatusSnapshot GetBrainStatusSnapshot(uint32 botGuid) const;
         std::string FormatBrainTelemetry(uint32 botGuid) const;
 
+        // Thread-safe MindIntegrity helpers (LOS override cache, MoveLock, dispel blacklist, rez declines).
+        void RecordTargetLosBlocked(uint32 botGuid, uint32 targetGuid, float x, float y, float z, uint64 nowMs);
+        bool IsTargetLosBlockedNear(uint32 botGuid, uint32 targetGuid, float x, float y, float z, uint64 nowMs) const;
+        bool NeedsLosReposition(uint32 botGuid, uint32 targetGuid, float x, float y, float z, uint64 nowMs) const;
+        void AcquireMoveLock(uint32 botGuid, uint8 priority, std::string const& reason, uint64 durationMs);
+        void ReleaseMoveLock(uint32 botGuid, uint8 priority);
+        bool IsMoveLocked(uint32 botGuid, uint8 requesterPriority) const;
+        bool IsDispelBlacklisted(uint32 auraSpellId) const;
+        void RecordRezDecline(uint32 botGuid, uint32 targetGuid);
+        bool IsRezSkipped(uint32 botGuid, uint32 targetGuid) const;
+
         // Thread-safe JSON summary for Environment surroundings/telemetry.
         std::string BuildTacticalJson(Player const* bot) const;
 
@@ -152,6 +165,7 @@ namespace AzerothFriend
             std::deque<TacticalFeedbackEntry> feedback;
             uint64 nextHazardAssistMs = 0;
             uint64 nextFastDispatchMs = 0;
+            uint64 lastFastDispatchMs = 0;
             AFBrainStatusSnapshot brain;
             std::vector<AFActionHoldEntry> holds;
         };
@@ -161,6 +175,11 @@ namespace AzerothFriend
         uint32 _fastBrainElapsedMs = 0;
         mutable std::mutex _mutex;
         mutable std::unordered_map<uint32, BotTacticalState> _states;
+        MindIntegrity::SpellHoldPolicy m_spellHolds;
+        MindIntegrity::LosOverrideCache m_losCache;
+        MindIntegrity::MoveLock m_moveLock;
+        MindIntegrity::RestAndTriagePolicy m_restAndTriage;
+        std::unordered_set<uint32> m_noDispelBlacklist{ 28169 }; // Mutating Injection
     };
 }
 
