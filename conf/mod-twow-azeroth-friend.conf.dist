@@ -1305,7 +1305,7 @@ AzerothFriend.NativeMode.MaxResponseBytes = 65536
 #       Master switch for the AI-MMO bridge subsystem.
 #       Default: 0 (disabled)
 #
-AzerothFriend.AiMmo.Enable = 0
+AzerothFriend.AiMmo.Enable = 1
 
 #
 #   AzerothFriend.AiMmo.DriveArbitration
