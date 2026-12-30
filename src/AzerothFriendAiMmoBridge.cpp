@@ -2925,7 +2925,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "dailybudgetusd" || normKey == "daily_budget_usd")
+    else if (normKey == "dailybudgetusd" || normKey == "daily_budget_usd" || normKey == "daily_cap_usd")
     {
         if (!ParseDoubleStrict(value, opt.dailyBudgetUsd))
         {
@@ -2941,6 +2941,16 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
+    else if (normKey == "reserve_pct")
+    {
+        double pct = 0.0;
+        if (!ParseDoubleStrict(value, pct))
+        {
+            outError = "invalid double for reserve_pct";
+            return false;
+        }
+        opt.interactiveReserveFraction = pct / 100.0;
+    }
     else if (normKey == "minconfidence" || normKey == "min_confidence")
     {
         if (!ParseDoubleStrict(value, opt.minConfidence))
@@ -2949,7 +2959,17 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "maxpricingbiaspct" || normKey == "max_pricing_bias_pct")
+    else if (normKey == "min_confidence_pct")
+    {
+        double pct = 0.0;
+        if (!ParseDoubleStrict(value, pct))
+        {
+            outError = "invalid double for min_confidence_pct";
+            return false;
+        }
+        opt.minConfidence = pct / 100.0;
+    }
+    else if (normKey == "maxpricingbiaspct" || normKey == "max_pricing_bias_pct" || normKey == "max_bias_pct")
     {
         if (!ParseInt32Strict(value, opt.maxPricingBiasPct))
         {
@@ -2957,7 +2977,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "maxreplychaindepth" || normKey == "max_reply_chain_depth")
+    else if (normKey == "maxreplychaindepth" || normKey == "max_reply_chain_depth" || normKey == "max_reply_depth")
     {
         if (!ParseUint32Strict(value, opt.maxReplyChainDepth))
         {
@@ -2965,7 +2985,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "maxactivebgbots" || normKey == "max_active_bg_bots")
+    else if (normKey == "maxactivebgbots" || normKey == "max_active_bg_bots" || normKey == "max_bg_bots")
     {
         if (!ParseUint32Strict(value, opt.maxActiveBgBots))
         {
@@ -2981,7 +3001,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "globalchatcooldownms" || normKey == "global_chat_cooldown_ms")
+    else if (normKey == "globalchatcooldownms" || normKey == "global_chat_cooldown_ms" || normKey == "global_chat_cd_ms")
     {
         if (!ParseUint32Strict(value, opt.globalChatCooldownMs))
         {
@@ -2989,7 +3009,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "zonechatcooldownms" || normKey == "zone_chat_cooldown_ms")
+    else if (normKey == "zonechatcooldownms" || normKey == "zone_chat_cooldown_ms" || normKey == "zone_chat_cd_ms")
     {
         if (!ParseUint32Strict(value, opt.zoneChatCooldownMs))
         {
@@ -2997,7 +3017,7 @@ bool AiMmoBridgeRuntime::ApplyOptionKV(const std::string& key, const std::string
             return false;
         }
     }
-    else if (normKey == "botpubliccooldownms" || normKey == "bot_public_cooldown_ms")
+    else if (normKey == "botpubliccooldownms" || normKey == "bot_public_cooldown_ms" || normKey == "bot_public_cd_ms")
     {
         if (!ParseUint32Strict(value, opt.botPublicCooldownMs))
         {
