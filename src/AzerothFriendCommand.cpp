@@ -4856,21 +4856,7 @@ namespace
     }
 }
 
-AzerothFriendCommandScript::AzerothFriendCommandScript()
-    : CommandScript("AzerothFriendCommandScript")
-{
-}
-
-std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
-{
-    auto moduleCommand = [](char const* name, uint8 security, char const* help,
-                            bool (*handler)(ChatHandler*, char*))
-    {
-        ChatCommand command(name, security, false, nullptr, help, nullptr);
-        command.ModuleHandler = handler;
-        return command;
-    };
-    static bool HandleAiMmo(ChatHandler* handler, char* args)
+static bool HandleAiMmo(ChatHandler* handler, char* args)
 {
     Player* player = handler ? handler->GetSession()->GetPlayer() : nullptr;
     if (!player)
@@ -5196,6 +5182,20 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
     return true;
 }
 
+AzerothFriendCommandScript::AzerothFriendCommandScript()
+    : CommandScript("AzerothFriendCommandScript")
+{
+}
+
+std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
+{
+    auto moduleCommand = [](char const* name, uint8 security, char const* help,
+                            bool (*handler)(ChatHandler*, char*))
+    {
+        ChatCommand command(name, security, false, nullptr, help, nullptr);
+        command.ModuleHandler = handler;
+        return command;
+    };
 static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
         moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|tool <bot> <toolName> [targetGuid] [note]|logs [filter]|clearlogs>", &HandleAiMmo),
