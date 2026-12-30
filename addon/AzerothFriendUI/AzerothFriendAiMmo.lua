@@ -73,16 +73,110 @@ local ROUTER_MODES = {
 }
 
 local OPTION_DEFS = {
-    { key = "daily_cap_usd",      label = "Daily Cap $",          default = "0.00" },
-    { key = "reserve_pct",        label = "Reserve %",            default = "10" },
-    { key = "min_confidence_pct", label = "Min Confidence %",     default = "70" },
-    { key = "max_bias_pct",       label = "Max Bias %",           default = "28" },
-    { key = "max_reply_depth",    label = "Max Reply Depth",      default = "2" },
-    { key = "max_bg_bots",        label = "Max BG Bots",          default = "60" },
-    { key = "max_raid_size",      label = "Max Raid Size",        default = "20" },
-    { key = "global_chat_cd_ms",  label = "Global Chat CD (ms)",  default = "22000" },
-    { key = "zone_chat_cd_ms",    label = "Zone Chat CD (ms)",    default = "20000" },
-    { key = "bot_public_cd_ms",   label = "Bot Public CD (ms)",   default = "300000" },
+    { key = "daily_cap_usd",      label = "Daily Cap $ (0=unlim)", default = "0.00" },
+    { key = "reserve_pct",        label = "Reserve %",             default = "10" },
+    { key = "min_confidence_pct", label = "Min Confidence %",      default = "70" },
+    { key = "max_bias_pct",       label = "Max Bias %",            default = "28" },
+    { key = "max_reply_depth",    label = "Max Reply Depth",       default = "2" },
+    { key = "max_bg_bots",        label = "Max BG Bots",           default = "60" },
+    { key = "max_raid_size",      label = "Max Raid Size",         default = "20" },
+    { key = "global_chat_cd_ms",  label = "Global Chat CD (ms)",   default = "22000" },
+    { key = "zone_chat_cd_ms",    label = "Zone Chat CD (ms)",     default = "20000" },
+    { key = "bot_public_cd_ms",   label = "Bot Public CD (ms)",    default = "300000" },
+}
+
+local API_OPTION_DEFS = {
+    { key = "router_url",    label = "Router URL",         default = "http://127.0.0.1:8787" },
+    { key = "token_env_var", label = "Token Env Var Name", default = "AIMMO_SIDECAR_TOKEN" },
+    { key = "timeout_ms",    label = "Router Timeout (ms)", default = "450" },
+}
+
+local SUBSYSTEM_MODES = { "inherit", "native", "python", "local" }
+
+local SUBSYSTEM_DEFS = {
+    { key = "planning", label = "Planning" },
+    { key = "decide",   label = "Decision Router" },
+    { key = "budget",   label = "Budget Ledger" },
+    { key = "breaker",  label = "Circuit Breaker" },
+    { key = "chat",     label = "Chat Guard" },
+    { key = "market",   label = "EWMA Market" },
+    { key = "drives",   label = "Drive Engine" },
+    { key = "world",    label = "World / Caps" },
+    { key = "logs",     label = "Event Logs" },
+    { key = "privacy",  label = "Whisper Privacy" },
+}
+
+local BEHAVIOR_OPTION_DEFS = {
+    { key = "bot_reply_cooldown_ms",    label = "Bot Reply CD (ms)",     default = "40000" },
+    { key = "orphan_reaper_interval_ms", label = "Reaper Interval (ms)",  default = "30000" },
+    { key = "orphan_alive_timeout_ms",  label = "Alive Timeout (ms)",    default = "90000" },
+    { key = "orphan_dead_timeout_ms",   label = "Dead Timeout (ms)",     default = "180000" },
+    { key = "orphan_reaper_batch_size", label = "Reaper Batch Size",     default = "24" },
+}
+
+local BEHAVIOR_PRESETS = {
+    {
+        key = "quiet",
+        label = "Quiet $0",
+        cmds = {
+            ".af aimmo mode local",
+            ".af aimmo flag event_driven_replan on",
+            ".af aimmo flag zero_token_fast_paths on",
+            ".af aimmo flag two_tier_models on",
+            ".af aimmo flag overnight_chat off",
+        },
+        note = "Local $0 mode, fast paths ON, overnight chat OFF",
+    },
+    {
+        key = "balanced",
+        label = "Balanced",
+        cmds = {
+            ".af aimmo mode native",
+            ".af aimmo panic off",
+            ".af aimmo flag chat_guard on",
+            ".af aimmo flag auto_fallback on",
+            ".af aimmo flag companion_diary on",
+            ".af aimmo flag memory_condensation on",
+            ".af aimmo flag tool_calls on",
+        },
+        note = "Native C++ mode, diary & safety guards ON",
+    },
+    {
+        key = "social",
+        label = "Social",
+        cmds = {
+            ".af aimmo mode native",
+            ".af aimmo panic off",
+            ".af aimmo flag chat_guard on",
+            ".af aimmo flag drive_arbitration on",
+            ".af aimmo flag tool_calls on",
+            ".af aimmo set global_chat_cooldown_ms 10000",
+            ".af aimmo set bot_reply_cooldown_ms 15000",
+        },
+        note = "Active chat cooldowns, drives & tool actions ON",
+    },
+    {
+        key = "safelock",
+        label = "Safe Lock",
+        cmds = {
+            ".af aimmo panic on",
+            ".af aimmo flag tool_calls off",
+            ".af aimmo flag allow_ownerless_autonomy off",
+            ".af aimmo flag overnight_chat off",
+        },
+        note = "Paused paid LLM, tool calls & ownerless OFF",
+    },
+}
+
+local TOOL_ACTION_DEFS = {
+    { key = "invite_to_party",    label = "Invite Party" },
+    { key = "buff_player",        label = "Buff Player" },
+    { key = "challenge_duel",     label = "Duel" },
+    { key = "offer_trade",        label = "Offer Trade" },
+    { key = "share_quest",        label = "Share Quest" },
+    { key = "hearth_to_inn",      label = "Hearth Inn" },
+    { key = "set_camp",           label = "Set Camp" },
+    { key = "send_mail_thank_you", label = "Mail Thanks" },
 }
 
 local LOG_FILTERS = { "All", "Decision", "Fallback", "Chat", "Budget", "Market", "System" }
@@ -98,12 +192,14 @@ local GATE_DEFS = {
 }
 
 local TAB_DEFS = {
-    { key = "drives",  label = "Drives & Rollup" },
-    { key = "flags",   label = "Feature Toggles" },
-    { key = "options", label = "Options & Budget" },
-    { key = "logs",    label = "Live Logs" },
-    { key = "gates",   label = "Acceptance Gates" },
-    { key = "diary",   label = "Journal" },
+    { key = "drives",   label = "Drives" },
+    { key = "flags",    label = "Toggles" },
+    { key = "options",  label = "Budget" },
+    { key = "api",      label = "LLM & API" },
+    { key = "behavior", label = "Behavior" },
+    { key = "logs",     label = "Logs" },
+    { key = "gates",    label = "Gates" },
+    { key = "diary",    label = "Journal" },
 }
 
 local state = {
@@ -125,16 +221,24 @@ local state = {
     },
     cfg = {
         router_mode = "local_drive",
-        daily_cap_usd = "5.00",
+        router_url = "http://127.0.0.1:8787",
+        token_env_var = "AIMMO_SIDECAR_TOKEN",
+        timeout_ms = "450",
+        daily_cap_usd = "0.00",
         reserve_pct = "10",
-        min_confidence_pct = "60",
-        max_bias_pct = "25",
-        max_reply_depth = "3",
-        max_bg_bots = "20",
-        max_raid_size = "40",
-        global_chat_cd_ms = "4000",
-        zone_chat_cd_ms = "8000",
-        bot_public_cd_ms = "15000",
+        min_confidence_pct = "70",
+        max_bias_pct = "28",
+        max_reply_depth = "2",
+        max_bg_bots = "60",
+        max_raid_size = "20",
+        global_chat_cd_ms = "22000",
+        zone_chat_cd_ms = "20000",
+        bot_public_cd_ms = "300000",
+        bot_reply_cooldown_ms = "40000",
+        orphan_reaper_interval_ms = "30000",
+        orphan_alive_timeout_ms = "90000",
+        orphan_dead_timeout_ms = "180000",
+        orphan_reaper_batch_size = "24",
     },
     flags = {},
     drives = {
@@ -260,6 +364,16 @@ local diaryFilterButtons = {}
 local diaryScrollFrame = nil
 local diaryScrollChild = nil
 local diaryBodyText = nil
+
+-- Tab 7 widgets (LLM & API)
+local apiOptionInputs = {}
+local submodeButtons = {}
+local apiModeStatusText = nil
+
+-- Tab 8 widgets (Behavior & Tools)
+local behaviorOptionInputs = {}
+local toolNoteInput = nil
+local behaviorStatusText = nil
 
 local function Trim(s)
     if type(s) ~= "string" then return "" end
@@ -901,6 +1015,62 @@ local function RefreshDiaryTab()
     AF_SyncScrollFrame(diaryScrollFrame, false)
 end
 
+local function RefreshApiTab()
+    if not tabPanels["api"] then return end
+    for i = 1, table.getn(API_OPTION_DEFS) do
+        local def = API_OPTION_DEFS[i]
+        local eb = apiOptionInputs[def.key]
+        if eb and not AF_HasFocus(eb) then
+            eb:SetText(tostring(state.cfg[def.key] or def.default or ""))
+        end
+    end
+    for i = 1, table.getn(SUBSYSTEM_DEFS) do
+        local sKey = SUBSYSTEM_DEFS[i].key
+        local cur = string.lower(tostring(state.mode[sKey] or "inherit"))
+        local rowBtns = submodeButtons[sKey]
+        if rowBtns then
+            for j = 1, table.getn(SUBSYSTEM_MODES) do
+                local mKey = SUBSYSTEM_MODES[j]
+                local btn = rowBtns[mKey]
+                if btn then
+                    if cur == mKey then
+                        btn:SetText(COLORS.CYAN .. string.upper(mKey) .. COLORS.RESET)
+                        if btn.LockHighlight then btn:LockHighlight() end
+                    else
+                        btn:SetText(mKey)
+                        if btn.UnlockHighlight then btn:UnlockHighlight() end
+                    end
+                end
+            end
+        end
+    end
+    if apiModeStatusText then
+        apiModeStatusText:SetText(
+            COLORS.LABEL .. "Global Exec Mode: " .. COLORS.CYAN .. string.upper(tostring(state.mode.global or "native")) ..
+            COLORS.LABEL .. "  |  Router: " .. COLORS.VALUE .. tostring(state.cfg.router_mode or "local_drive") ..
+            COLORS.MUTED .. "  (Raw API keys are NEVER sent over addon chat)" .. COLORS.RESET
+        )
+    end
+end
+
+local function RefreshBehaviorTab()
+    if not tabPanels["behavior"] then return end
+    for i = 1, table.getn(BEHAVIOR_OPTION_DEFS) do
+        local def = BEHAVIOR_OPTION_DEFS[i]
+        local eb = behaviorOptionInputs[def.key]
+        if eb and not AF_HasFocus(eb) then
+            eb:SetText(tostring(state.cfg[def.key] or def.default or ""))
+        end
+    end
+    if behaviorStatusText then
+        behaviorStatusText:SetText(
+            COLORS.LABEL .. "Active Bot: " .. COLORS.VALUE .. tostring(state.botName or "None") ..
+            COLORS.LABEL .. "  |  Tools OK/Rej: " .. COLORS.SUCCESS .. tostring(state.mind and state.mind.tools_ok or 0) ..
+            COLORS.LABEL .. " / " .. COLORS.ALERT .. tostring(state.mind and state.mind.tools_rej or 0) .. COLORS.RESET
+        )
+    end
+end
+
 local function RefreshAllUI()
     if not mainFrame or not mainFrame:IsShown() then return end
     RefreshHeader()
@@ -911,6 +1081,10 @@ local function RefreshAllUI()
         RefreshFlagsTab()
     elseif activeTab == "options" then
         RefreshOptionsTab()
+    elseif activeTab == "api" then
+        RefreshApiTab()
+    elseif activeTab == "behavior" then
+        RefreshBehaviorTab()
     elseif activeTab == "logs" then
         RefreshLogsTab()
     elseif activeTab == "gates" then
@@ -1679,6 +1853,237 @@ local function BuildDiaryTab(parent)
     AF_EnableMouseWheelScroll(diaryScrollFrame, 36, { diaryScrollChild })
 end
 
+local function BuildApiTab(parent)
+    local topCard = CreateInnerCard(parent, 708, 120)
+    topCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+
+    local tTitle = topCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    tTitle:SetPoint("TOPLEFT", topCard, "TOPLEFT", 10, -8)
+    tTitle:SetText(COLORS.HEADER .. "LLM Router & API Endpoint (Live — No Raw Keys Sent)" .. COLORS.RESET)
+
+    apiModeStatusText = topCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    apiModeStatusText:SetPoint("TOPLEFT", topCard, "TOPLEFT", 10, -26)
+    apiModeStatusText:SetWidth(688)
+    apiModeStatusText:SetJustifyH("LEFT")
+
+    for i = 1, table.getn(API_OPTION_DEFS) do
+        local def = API_OPTION_DEFS[i]
+        local optKey = def.key
+        local yOff = -44 - ((i - 1) * 24)
+
+        local lbl = topCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("TOPLEFT", topCard, "TOPLEFT", 12, yOff - 4)
+        lbl:SetWidth(150)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetText(COLORS.VALUE .. def.label .. COLORS.RESET)
+
+        local eb = CreateFrame("EditBox", "AzerothFriendAiMmoApi_" .. optKey, topCard)
+        AF_SetSize(eb, 360, 20)
+        eb:SetPoint("TOPLEFT", topCard, "TOPLEFT", 168, yOff)
+        eb:SetAutoFocus(false)
+        eb:SetFontObject(GameFontHighlightSmall)
+        eb:SetTextInsets(6, 6, 2, 2)
+        ApplySlateBackdrop(eb, false)
+        eb:SetText(def.default)
+        AF_TrackFocus(eb)
+        eb:SetScript("OnEscapePressed", function() this:ClearFocus() end)
+        eb:SetScript("OnEnterPressed", function()
+            local val = Trim(this:GetText() or "")
+            if val ~= "" then
+                state.cfg[optKey] = val
+                SendSayCmd(".af aimmo set " .. optKey .. " " .. val)
+                AppendLog("System", "Set " .. optKey .. " -> " .. val)
+            end
+            this:ClearFocus()
+        end)
+        apiOptionInputs[optKey] = eb
+
+        local applyBtn = CreateFrame("Button", "AzerothFriendAiMmoApiApply_" .. optKey, topCard, "UIPanelButtonTemplate")
+        AF_SetSize(applyBtn, 68, 20)
+        applyBtn:SetPoint("LEFT", eb, "RIGHT", 8, 0)
+        applyBtn:SetText("Apply")
+        applyBtn:SetScript("OnClick", function()
+            local val = Trim(eb:GetText() or "")
+            if val ~= "" then
+                state.cfg[optKey] = val
+                SendSayCmd(".af aimmo set " .. optKey .. " " .. val)
+                AppendLog("System", "Set " .. optKey .. " -> " .. val)
+                eb:ClearFocus()
+            end
+        end)
+    end
+
+    local matCard = CreateInnerCard(parent, 708, 286)
+    matCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -6)
+
+    local mTitle = matCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    mTitle:SetPoint("TOPLEFT", matCard, "TOPLEFT", 10, -8)
+    mTitle:SetText(COLORS.HEADER .. "Per-Subsystem Execution Backend Matrix (.af aimmo submode)" .. COLORS.RESET)
+
+    for i = 1, table.getn(SUBSYSTEM_DEFS) do
+        local sDef = SUBSYSTEM_DEFS[i]
+        local sKey = sDef.key
+        local yOff = -28 - ((i - 1) * 25)
+
+        local lbl = matCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("TOPLEFT", matCard, "TOPLEFT", 12, yOff - 4)
+        lbl:SetWidth(180)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetText(COLORS.VALUE .. sDef.label .. COLORS.MUTED .. " (" .. sKey .. ")" .. COLORS.RESET)
+
+        submodeButtons[sKey] = {}
+        for j = 1, table.getn(SUBSYSTEM_MODES) do
+            local mKey = SUBSYSTEM_MODES[j]
+            local btn = CreateFrame("Button", "AzerothFriendAiMmoSub_" .. sKey .. "_" .. mKey, matCard, "UIPanelButtonTemplate")
+            AF_SetSize(btn, 108, 20)
+            btn:SetPoint("TOPLEFT", matCard, "TOPLEFT", 204 + ((j - 1) * 116), yOff)
+            btn:SetText(mKey)
+            btn:SetScript("OnClick", function()
+                state.mode[sKey] = mKey
+                SendSayCmd(".af aimmo submode " .. sKey .. " " .. mKey)
+                AppendLog("System", "Set submode " .. sKey .. " -> " .. mKey)
+                RefreshApiTab()
+            end)
+            submodeButtons[sKey][mKey] = btn
+        end
+    end
+end
+
+local function BuildBehaviorTab(parent)
+    -- Row 1: One-click real-time behavior presets
+    local pCard = CreateInnerCard(parent, 708, 72)
+    pCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+
+    local pTitle = pCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pTitle:SetPoint("TOPLEFT", pCard, "TOPLEFT", 10, -8)
+    pTitle:SetText(COLORS.HEADER .. "One-Click Live Behavior Presets" .. COLORS.RESET)
+
+    behaviorStatusText = pCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    behaviorStatusText:SetPoint("TOPRIGHT", pCard, "TOPRIGHT", -10, -10)
+
+    for i = 1, table.getn(BEHAVIOR_PRESETS) do
+        local preset = BEHAVIOR_PRESETS[i]
+        local btn = CreateFrame("Button", "AzerothFriendAiMmoPreset_" .. preset.key, pCard, "UIPanelButtonTemplate")
+        AF_SetSize(btn, 162, 24)
+        btn:SetPoint("TOPLEFT", pCard, "TOPLEFT", 10 + ((i - 1) * 172), -28)
+        btn:SetText(preset.label)
+        btn:SetScript("OnClick", function()
+            for j = 1, table.getn(preset.cmds) do
+                SendSayCmd(preset.cmds[j])
+            end
+            AppendLog("System", "Applied preset [" .. preset.label .. "]: " .. preset.note)
+            SendSayCmd(".af aimmo status")
+        end)
+    end
+
+    local pNote = pCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pNote:SetPoint("BOTTOMLEFT", pCard, "BOTTOMLEFT", 10, 5)
+    pNote:SetText(COLORS.MUTED .. "Presets apply immediately over .af aimmo flags/modes without restarting mangosd." .. COLORS.RESET)
+
+    -- Left column: Orphan Reaper & Reply Cooldown tuning
+    local rCard = CreateInnerCard(parent, 348, 220)
+    rCard:SetPoint("TOPLEFT", pCard, "BOTTOMLEFT", 0, -6)
+
+    local rTitle = rCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    rTitle:SetPoint("TOPLEFT", rCard, "TOPLEFT", 10, -8)
+    rTitle:SetText(COLORS.HEADER .. "Chat Reply & Orphan Reaper Tuning" .. COLORS.RESET)
+
+    for i = 1, table.getn(BEHAVIOR_OPTION_DEFS) do
+        local def = BEHAVIOR_OPTION_DEFS[i]
+        local optKey = def.key
+        local yOff = -32 - ((i - 1) * 32)
+
+        local lbl = rCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("TOPLEFT", rCard, "TOPLEFT", 10, yOff - 5)
+        lbl:SetWidth(148)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetText(COLORS.VALUE .. def.label .. COLORS.RESET)
+
+        local eb = CreateFrame("EditBox", "AzerothFriendAiMmoBeh_" .. optKey, rCard)
+        AF_SetSize(eb, 108, 22)
+        eb:SetPoint("TOPLEFT", rCard, "TOPLEFT", 162, yOff)
+        eb:SetAutoFocus(false)
+        eb:SetFontObject(GameFontHighlightSmall)
+        eb:SetTextInsets(6, 6, 2, 2)
+        ApplySlateBackdrop(eb, false)
+        eb:SetText(def.default)
+        AF_TrackFocus(eb)
+        eb:SetScript("OnEscapePressed", function() this:ClearFocus() end)
+        eb:SetScript("OnEnterPressed", function()
+            local val = Trim(this:GetText() or "")
+            if val ~= "" then
+                state.cfg[optKey] = val
+                SendSayCmd(".af aimmo set " .. optKey .. " " .. val)
+                AppendLog("System", "Set " .. optKey .. " -> " .. val)
+            end
+            this:ClearFocus()
+        end)
+        behaviorOptionInputs[optKey] = eb
+
+        local applyBtn = CreateFrame("Button", "AzerothFriendAiMmoBehApply_" .. optKey, rCard, "UIPanelButtonTemplate")
+        AF_SetSize(applyBtn, 60, 22)
+        applyBtn:SetPoint("LEFT", eb, "RIGHT", 6, 0)
+        applyBtn:SetText("Apply")
+        applyBtn:SetScript("OnClick", function()
+            local val = Trim(eb:GetText() or "")
+            if val ~= "" then
+                state.cfg[optKey] = val
+                SendSayCmd(".af aimmo set " .. optKey .. " " .. val)
+                AppendLog("System", "Set " .. optKey .. " -> " .. val)
+                eb:ClearFocus()
+            end
+        end)
+    end
+
+    -- Right column: Validated Tool-Call Actions (v1.7.0 8-action allowlist)
+    local toolCard = CreateInnerCard(parent, 352, 220)
+    toolCard:SetPoint("TOPLEFT", rCard, "TOPRIGHT", 8, 0)
+
+    local toolTitle = toolCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    toolTitle:SetPoint("TOPLEFT", toolCard, "TOPLEFT", 10, -8)
+    toolTitle:SetText(COLORS.HEADER .. "Validated Tool Calls (8 Allowlisted)" .. COLORS.RESET)
+
+    local nLbl = toolCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    nLbl:SetPoint("TOPLEFT", toolCard, "TOPLEFT", 10, -30)
+    nLbl:SetText(COLORS.LABEL .. "Optional Note (max 140 chars):" .. COLORS.RESET)
+
+    toolNoteInput = CreateFrame("EditBox", "AzerothFriendAiMmoToolNote", toolCard)
+    AF_SetSize(toolNoteInput, 330, 22)
+    toolNoteInput:SetPoint("TOPLEFT", toolCard, "TOPLEFT", 10, -46)
+    toolNoteInput:SetAutoFocus(false)
+    toolNoteInput:SetFontObject(GameFontHighlightSmall)
+    toolNoteInput:SetTextInsets(6, 6, 2, 2)
+    ApplySlateBackdrop(toolNoteInput, false)
+    AF_TrackFocus(toolNoteInput)
+    toolNoteInput:SetScript("OnEscapePressed", function() this:ClearFocus() end)
+
+    for i = 1, table.getn(TOOL_ACTION_DEFS) do
+        local tDef = TOOL_ACTION_DEFS[i]
+        local tKey = tDef.key
+        local zeroIdx = i - 1
+        local col = math.mod(zeroIdx, 2)
+        local row = math.floor(zeroIdx / 2)
+        local btn = CreateFrame("Button", "AzerothFriendAiMmoTool_" .. tKey, toolCard, "UIPanelButtonTemplate")
+        AF_SetSize(btn, 160, 26)
+        btn:SetPoint("TOPLEFT", toolCard, "TOPLEFT", 10 + (col * 170), -78 - (row * 34))
+        btn:SetText(tDef.label)
+        btn:SetScript("OnClick", function()
+            local bName = Trim(tostring(state.botName or ""))
+            if bName == "" or bName == "None" then
+                AppendLog("System", "Select a companion bot before running tool " .. tKey)
+                return
+            end
+            local note = Trim(toolNoteInput and toolNoteInput:GetText() or "")
+            local cmd = ".af aimmo tool " .. bName .. " " .. tKey
+            if note ~= "" then
+                cmd = cmd .. " 0 " .. note
+            end
+            SendSayCmd(cmd)
+            AppendLog("System", "Dispatched tool " .. tKey .. " for " .. bName)
+        end)
+    end
+end
+
 local function CreateMainFrame()
     if mainFrame then return end
     EnsureSavedLogs()
@@ -1733,8 +2138,8 @@ local function CreateMainFrame()
         local def = TAB_DEFS[i]
         local tabKey = def.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoTab_" .. tabKey, mainFrame, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 112, 24)
-        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 119), -58)
+        AF_SetSize(btn, 85, 24)
+        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 89), -58)
         btn:SetText(def.label)
         btn:SetScript("OnClick", function()
             activeTab = tabKey
@@ -1758,6 +2163,8 @@ local function CreateMainFrame()
     BuildDrivesTab(tabPanels["drives"])
     BuildFlagsTab(tabPanels["flags"])
     BuildOptionsTab(tabPanels["options"])
+    BuildApiTab(tabPanels["api"])
+    BuildBehaviorTab(tabPanels["behavior"])
     BuildLogsTab(tabPanels["logs"])
     BuildGatesTab(tabPanels["gates"])
     BuildDiaryTab(tabPanels["diary"])
@@ -1804,10 +2211,18 @@ SLASH_AZEROTHFRIEND_AIMMO2 = "/afa"
 SLASH_AZEROTHFRIEND_AIMMO3 = "/afaimmo"
 SlashCmdList["AZEROTHFRIEND_AIMMO"] = function(msg)
     local cmd = string.lower(Trim(msg or ""))
-    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "logs" or cmd == "gates" or cmd == "diary" then
+    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "api" or cmd == "behavior" or cmd == "logs" or cmd == "gates" or cmd == "diary" then
         AFShowAiMmo(cmd)
     elseif cmd == "journal" then
         AFShowAiMmo("diary")
+    elseif cmd == "llm" then
+        AFShowAiMmo("api")
+    elseif cmd == "tools" then
+        AFShowAiMmo("behavior")
+    elseif cmd == "budget" then
+        AFShowAiMmo("options")
+    elseif cmd == "toggles" then
+        AFShowAiMmo("flags")
     elseif cmd == "refresh" then
         CreateMainFrame()
         SendSayCmd(".af aimmo status")
