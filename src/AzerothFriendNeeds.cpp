@@ -333,7 +333,7 @@ BotNeedAssessment AssessBotNeeds(Player const* bot)
             out.kind = BotNeedKind::BagFull;
             out.urgent = (freeSlots == 0);
             out.score = static_cast<uint16>(250 + (freeSlots <= 2 ? (2 - freeSlots) * 10 : 0) +
-                                            (std::min)<uint32>(grayCount, 10));
+                                            (std::min)(grayCount, 10u));
             out.reason = out.urgent ? "bags_full"
                 : (freeSlots <= 2 ? "bags_nearly_full" : "town_sell_junk");
             return out;
