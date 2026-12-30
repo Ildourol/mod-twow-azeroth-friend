@@ -932,7 +932,7 @@ ChatDecision ChatGuard::EvaluateAndRecord(const ChatCandidate& candidate)
             return ChatDecision::RejectDuplicate;
     }
 
-    // Accepted — record timestamps.
+    // Accepted â€” record timestamps.
     m_hasGlobal = true;
     m_lastGlobalMs = candidate.nowMs;
     m_lastZoneMs[candidate.zoneId] = candidate.nowMs;
@@ -1079,6 +1079,9 @@ bool BudgetLedger::CanSpendLocked(double estimatedUsd, bool interactive, uint64_
 
     if (nowMs < m_breakerOpenUntilMs)
         return false;
+
+    if (m_config.dailyLimitUsd <= 0.0)
+        return true;
 
     const double est = std::isfinite(estimatedUsd) ? (std::max)(0.0, estimatedUsd) : 0.0;
     const double cap = interactive

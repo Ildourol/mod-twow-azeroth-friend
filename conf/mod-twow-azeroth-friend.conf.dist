@@ -1337,6 +1337,7 @@ AzerothFriend.AiMmo.ChatGuard.MaxReplyChainDepth = 2
 #   AzerothFriend.AiMmo.Budget.*
 #       Daily USD spend cap (0.00 = no paid calls), interactive reserve share,
 #       and hourly per-bot / per-player LLM call caps.
+#       DailyCapUsd = 0.00 means unlimited (use PAUSE PAID LLM panic switch to halt).
 #
 AzerothFriend.AiMmo.Budget.DailyCapUsd = 0.00
 AzerothFriend.AiMmo.Budget.InteractiveReserveFraction = 0.10
