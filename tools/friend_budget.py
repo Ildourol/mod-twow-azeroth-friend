@@ -105,11 +105,13 @@ class BudgetLedger:
         daily_cap_usd: float = 0.0,
         interactive_reserve_fraction: float = 0.10,
         persist_path: Optional[Union[str, os.PathLike[str]]] = None,
+        paused: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self._daily_cap_usd = max(0.0, float(daily_cap_usd))
         self._interactive_reserve_fraction = min(1.0, max(0.0, float(interactive_reserve_fraction)))
         self._persist_path = os.fspath(persist_path) if persist_path is not None else None
+        self._paused = bool(paused)
 
         self._utc_day = _utc_day_str()
         self._spent_usd = 0.0
@@ -192,15 +194,30 @@ class BudgetLedger:
         self._persist_unlocked()
         return cost
 
+    def set_paused(self, paused: bool) -> None:
+        """Set the authoritative panic/pause switch for paid LLM calls."""
+        with self._lock:
+            self._paused = bool(paused)
+            self._persist_unlocked()
+
+    def is_paused(self) -> bool:
+        """Return whether paid LLM calls are currently paused."""
+        with self._lock:
+            return self._paused
+
     def _can_spend_unlocked(self, estimated_usd: float, priority_class: str) -> Tuple[bool, str]:
-        if self._daily_cap_usd <= 0.0:
-            return False, "daily_cap_disabled"
+        if self._paused:
+            return False, "paid_llm_paused"
 
         est = float(estimated_usd)
         if not math.isfinite(est):
             return False, "invalid_estimate"
         if est < 0.0:
             est = 0.0
+
+        # Aligned with C++ commit e2f93f7: daily_cap_usd <= 0.0 means unlimited.
+        if self._daily_cap_usd <= 0.0:
+            return True, "ok"
 
         projected = self._spent_usd + self._reserved_usd + est
         if priority_class == _INTERACTIVE_PRIORITY:
@@ -317,6 +334,7 @@ class BudgetLedger:
         committed = self._spent_usd + self._reserved_usd
         return {
             "utc_day": self._utc_day,
+            "paused": self._paused,
             "daily_cap_usd": self._daily_cap_usd,
             "interactive_reserve_fraction": self._interactive_reserve_fraction,
             "interactive_reserve_usd": reserve_usd,
@@ -356,6 +374,8 @@ class BudgetLedger:
         if data.get("utc_day") != self._utc_day:
             return
 
+        if "paused" in data:
+            self._paused = self._paused or bool(data.get("paused"))
         self._spent_usd = max(0.0, float(data.get("spent_usd", 0.0)))
         self._total_calls = max(0, int(data.get("total_calls", 0)))
         self._prompt_tokens = max(0, int(data.get("prompt_tokens", 0)))

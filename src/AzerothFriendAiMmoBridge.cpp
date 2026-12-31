@@ -783,6 +783,11 @@ ChatGuard::ChatGuard(ChatGuardConfig config) noexcept
 {
 }
 
+void ChatGuard::SetConfig(ChatGuardConfig config) noexcept
+{
+    m_config = config;
+}
+
 uint64_t ChatGuard::Fnv1aHash64(std::string_view text) noexcept
 {
     uint64_t hash = 14695981039346656037ULL;
@@ -988,18 +993,25 @@ void ChatGuard::Clear()
 // EWMA market bias tracker
 // ---------------------------------------------------------------------------
 
+void EwmaMarketBias::SetConfig(double alpha, double meanReversion, double maxBiasPct) noexcept
+{
+    m_alpha = std::isfinite(alpha) ? ClampDouble(alpha, 0.0, 1.0) : kAlpha;
+    m_meanReversion = std::isfinite(meanReversion) ? ClampDouble(meanReversion, 0.0, 1.0) : kMeanReversion;
+    m_maxBias = std::isfinite(maxBiasPct) ? ClampDouble(maxBiasPct, 0.0, 100.0) : kMaxBias;
+}
+
 bool EwmaMarketBias::Observe(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot)
 {
     // Strictly ignore AHBot-originated listings for player market telemetry.
     if (sellerIsAhBot || itemId == 0U || !std::isfinite(percentDeltaFromBaseline))
         return false;
 
-    const double clampedSample = ClampDouble(percentDeltaFromBaseline, kMinBias, kMaxBias);
+    const double clampedSample = ClampDouble(percentDeltaFromBaseline, -m_maxBias, m_maxBias);
     auto it = m_biasByItem.find(itemId);
     const double prev = (it == m_biasByItem.end()) ? 0.0 : it->second;
-    const double revertedPrev = prev * kMeanReversion;
-    const double updated = kAlpha * clampedSample + (1.0 - kAlpha) * revertedPrev;
-    m_biasByItem[itemId] = ClampDouble(updated, kMinBias, kMaxBias);
+    const double revertedPrev = prev * m_meanReversion;
+    const double updated = m_alpha * clampedSample + (1.0 - m_alpha) * revertedPrev;
+    m_biasByItem[itemId] = ClampDouble(updated, -m_maxBias, m_maxBias);
     return true;
 }
 
@@ -1007,13 +1019,13 @@ void EwmaMarketBias::RevertItem(uint32_t itemId)
 {
     auto it = m_biasByItem.find(itemId);
     if (it != m_biasByItem.end())
-        it->second = ClampDouble(it->second * kMeanReversion, kMinBias, kMaxBias);
+        it->second = ClampDouble(it->second * m_meanReversion, -m_maxBias, m_maxBias);
 }
 
 void EwmaMarketBias::RevertAll()
 {
     for (auto& kv : m_biasByItem)
-        kv.second = ClampDouble(kv.second * kMeanReversion, kMinBias, kMaxBias);
+        kv.second = ClampDouble(kv.second * m_meanReversion, -m_maxBias, m_maxBias);
 }
 
 double EwmaMarketBias::GetBias(uint32_t itemId) const
@@ -1051,6 +1063,21 @@ BudgetLedger::BudgetLedger(BudgetConfig config) noexcept
 {
     m_config.dailyLimitUsd = std::isfinite(m_config.dailyLimitUsd) ? (std::max)(0.0, m_config.dailyLimitUsd) : 0.0;
     m_config.interactiveReserveFraction = ClampDouble(m_config.interactiveReserveFraction, 0.0, 1.0);
+}
+
+void BudgetLedger::SetConfig(double dailyLimitUsd, double interactiveReserveFraction) noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_config.dailyLimitUsd = std::isfinite(dailyLimitUsd) ? (std::max)(0.0, dailyLimitUsd) : 0.0;
+    m_config.interactiveReserveFraction = ClampDouble(interactiveReserveFraction, 0.0, 1.0);
+}
+
+void BudgetLedger::SetBackoffConfig(uint64_t baseBackoffMs, uint64_t maxBackoffMs) noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const uint64_t base = (baseBackoffMs > 0ULL) ? baseBackoffMs : 1000ULL;
+    m_config.baseBackoffMs = base;
+    m_config.maxBackoffMs = (std::max)(base, maxBackoffMs);
 }
 
 bool BudgetLedger::IsBreakerHttpStatus(int httpStatus) noexcept
@@ -1120,12 +1147,12 @@ bool BudgetLedger::RecordSpend(double actualUsd, uint32_t utcDayKey, bool intera
     std::lock_guard<std::mutex> lock(m_mutex);
     RolloverIfNeededLocked(utcDayKey);
 
+    const bool wasWithinBudget = CanSpendLocked(0.0, interactive, nowMs);
     const double cost = std::isfinite(actualUsd) ? (std::max)(0.0, actualUsd) : 0.0;
-    if (!CanSpendLocked(cost, interactive, nowMs))
-        return false;
-
+    // Always record already-billed post-call spend so crossing the cap or finishing
+    // after a pause/breaker trip cannot silently undercount actual daily spend.
     m_spentUsd += cost;
-    return true;
+    return wasWithinBudget && CanSpendLocked(0.0, interactive, nowMs);
 }
 
 void BudgetLedger::RecordHttpStatus(int httpStatus, uint64_t nowMs)
@@ -2394,7 +2421,9 @@ bool TryParseAllowedToolAction(std::string_view raw, AllowedToolAction& out) noe
         out = AllowedToolAction::SetCamp;
         return true;
     }
-    if (EqualsIgnoreCaseAscii(trimmed, "send_mail_thank_you") || EqualsIgnoreCaseAscii(trimmed, "SendMailThankYou"))
+    if (EqualsIgnoreCaseAscii(trimmed, "send_mail_thank_you") ||
+        EqualsIgnoreCaseAscii(trimmed, "send_mail_thankyou") ||
+        EqualsIgnoreCaseAscii(trimmed, "SendMailThankYou"))
     {
         out = AllowedToolAction::SendMailThankYou;
         return true;
@@ -2631,6 +2660,12 @@ void AiMmoBridgeRuntime::RecordSyntheticChatEcho(uint64_t botGuid, std::string_v
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_chatGuard.RecordSyntheticEcho(botGuid, text, nowMs);
+}
+
+void AiMmoBridgeRuntime::SetMarketConfig(double alpha, double meanReversion, double maxBiasPct)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_marketBias.SetConfig(alpha, meanReversion, maxBiasPct);
 }
 
 bool AiMmoBridgeRuntime::ObserveMarketPrice(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot)
@@ -2886,7 +2921,15 @@ void AiMmoBridgeRuntime::SetOptions(AiMmoRuntimeOptions opt)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_options = opt;
+        ChatGuardConfig cg = m_chatGuard.GetConfig();
+        cg.globalCooldownMs = opt.globalChatCooldownMs;
+        cg.zoneCooldownMs = opt.zoneChatCooldownMs;
+        cg.botCooldownMs = opt.botReplyCooldownMs;
+        cg.maxReplyChainDepth = opt.maxReplyChainDepth;
+        m_chatGuard.SetConfig(cg);
     }
+    // Push budget settings into the thread-safe ledger (dailyLimitUsd <= 0.0 stays unlimited).
+    m_budget.SetConfig(opt.dailyBudgetUsd, opt.interactiveReserveFraction);
     m_world.SetMaxActiveBgBots(opt.maxActiveBgBots);
     m_world.ConfigureOrphanReaper(opt.orphanAliveTimeoutMs,
                                   opt.orphanDeadTimeoutMs,
@@ -3083,20 +3126,44 @@ RuntimeModeConfig AiMmoBridgeRuntime::GetModeConfig() const
 
 void AiMmoBridgeRuntime::SetModeConfig(const RuntimeModeConfig& cfg)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_modeConfig = cfg;
+    bool planningChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const BackendMode before = m_modeConfig.EffectiveFor("llm_planning");
+        m_modeConfig = cfg;
+        planningChanged = (m_modeConfig.EffectiveFor("llm_planning") != before);
+    }
+    if (planningChanged)
+        m_planningModeGeneration.fetch_add(1ULL, std::memory_order_release);
 }
 
 void AiMmoBridgeRuntime::SetGlobalMode(BackendMode mode)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_modeConfig.globalMode = mode;
+    bool planningChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const BackendMode before = m_modeConfig.EffectiveFor("llm_planning");
+        m_modeConfig.globalMode = mode;
+        planningChanged = (m_modeConfig.EffectiveFor("llm_planning") != before);
+    }
+    if (planningChanged)
+        m_planningModeGeneration.fetch_add(1ULL, std::memory_order_release);
 }
 
 bool AiMmoBridgeRuntime::SetSubsystemMode(std::string_view subsystem, SubsystemBackend mode)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_modeConfig.SetSubsystem(subsystem, mode);
+    bool ok = false;
+    bool planningChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const BackendMode before = m_modeConfig.EffectiveFor("llm_planning");
+        ok = m_modeConfig.SetSubsystem(subsystem, mode);
+        if (ok)
+            planningChanged = (m_modeConfig.EffectiveFor("llm_planning") != before);
+    }
+    if (planningChanged)
+        m_planningModeGeneration.fetch_add(1ULL, std::memory_order_release);
+    return ok;
 }
 
 BackendMode AiMmoBridgeRuntime::EffectiveModeFor(std::string_view subsystem) const
@@ -3108,6 +3175,30 @@ BackendMode AiMmoBridgeRuntime::EffectiveModeFor(std::string_view subsystem) con
 bool AiMmoBridgeRuntime::ShouldRunNative(std::string_view subsystem) const
 {
     return EffectiveModeFor(subsystem) == BackendMode::Native;
+}
+
+uint64_t AiMmoBridgeRuntime::PlanningModeGeneration() const noexcept
+{
+    return m_planningModeGeneration.load(std::memory_order_acquire);
+}
+
+void AiMmoBridgeRuntime::ClearBot(uint64_t botGuid)
+{
+    if (botGuid == 0ULL)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_profiles.erase(botGuid);
+        m_drives.erase(botGuid);
+        m_levels.erase(botGuid);
+        m_goalHierarchies.erase(botGuid);
+        m_receiptRing.ClearBot(botGuid);
+        m_memoryFilter.ClearBot(botGuid);
+    }
+    m_insights.ClearBot(botGuid);
+    m_diary.ClearBot(botGuid);
+    m_world.RemoveDungeonOccupant(botGuid);
+    m_world.ReleaseBgSlot(botGuid);
 }
 
 void AiMmoBridgeRuntime::SetGoalHierarchy(uint64_t botGuid, GoalHierarchy hierarchy)

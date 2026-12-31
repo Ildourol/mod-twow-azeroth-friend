@@ -77,7 +77,7 @@ class JSONRPCServer:
         self.action_queue_enabled = bool(action_queue_enabled)
         self.auth_token = str(auth_token or "").strip()
         self.methods: Dict[str, Callable[..., Any]] = {}
-        self._server: Optional[socketserver.TCPServer] = None
+        self._server: Optional[socketserver.ThreadingTCPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._start_time = time.monotonic()
@@ -539,12 +539,16 @@ class JSONRPCServer:
         if not callable(handler):
             return 503, {"error": "v3_decide_unavailable", "message": "friend_decide_router.handle_v3_decide is not available"}
         try:
-            try:
-                result = handler(payload, bridge=self.bridge)
-            except TypeError as exc:
-                if "unexpected keyword argument" not in str(exc):
-                    raise
-                result = handler(payload)
+            bridge = self.bridge
+            result = handler(
+                payload,
+                budget_ledger=getattr(bridge, "budget_ledger", None) if bridge is not None else None,
+                provider_router=getattr(bridge, "provider_router", None) if bridge is not None else None,
+                llm_fn=getattr(bridge, "llm_fn", None) if bridge is not None else None,
+                chat_gate=getattr(bridge, "chat_gate", None) if bridge is not None else None,
+                market_tracker=getattr(bridge, "market_tracker", None) if bridge is not None else None,
+                rollup=getattr(bridge, "rollup", None) if bridge is not None else None,
+            )
             if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], int) and isinstance(result[1], dict):
                 return result[0], result[1]
             if isinstance(result, dict):
@@ -645,8 +649,9 @@ class JSONRPCServer:
             return
 
         try:
-            socketserver.TCPServer.allow_reuse_address = True
-            self._server = socketserver.TCPServer((self.host, self.port), _Handler)
+            socketserver.ThreadingTCPServer.allow_reuse_address = True
+            self._server = socketserver.ThreadingTCPServer((self.host, self.port), _Handler)
+            self._server.daemon_threads = True
             self._running = True
             self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
             self._thread.start()

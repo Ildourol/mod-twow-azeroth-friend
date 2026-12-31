@@ -1294,6 +1294,20 @@ AzerothFriend.NativeMode.Enable = 1
 AzerothFriend.NativeMode.PlanIntervalSeconds = 30
 AzerothFriend.NativeMode.MaxPlanSteps = 3
 AzerothFriend.NativeMode.MaxResponseBytes = 65536
+#
+#   AzerothFriend.NativeMode.RequestTimeoutSeconds
+#       HTTP request timeout in seconds for the in-process C++ LLM planner
+#       (clamped to 2..120 in C++).
+#       Default: 20
+#
+AzerothFriend.NativeMode.RequestTimeoutSeconds = 20
+
+#
+#   AzerothFriend.PlanLint.Enable (Python bridge)
+#       Enable static plan linting warnings in the optional Python bridge planner.
+#       Default: 0 (disabled)
+#
+AzerothFriend.PlanLint.Enable = 0
 
 ###############################################################################
 # AI-MMO BRIDGE (DEFAULT OFF / LOOPBACK SIDECAR)
@@ -1303,7 +1317,7 @@ AzerothFriend.NativeMode.MaxResponseBytes = 65536
 #
 #   AzerothFriend.AiMmo.Enable
 #       Master switch for the AI-MMO bridge subsystem.
-#       Default: 0 (disabled)
+#       Default: 1 (enabled)
 #
 AzerothFriend.AiMmo.Enable = 1
 
@@ -1335,9 +1349,9 @@ AzerothFriend.AiMmo.ChatGuard.MaxReplyChainDepth = 2
 
 #
 #   AzerothFriend.AiMmo.Budget.*
-#       Daily USD spend cap (0.00 = no paid calls), interactive reserve share,
-#       and hourly per-bot / per-player LLM call caps.
-#       DailyCapUsd = 0.00 means unlimited (use PAUSE PAID LLM panic switch to halt).
+#       Daily USD spend cap (0.00 or <= 0.0 = unlimited spend cap; the
+#       PAUSE PAID LLM panic switch and circuit breaker remain enforced),
+#       interactive reserve share, and hourly per-bot / per-player LLM call caps.
 #
 AzerothFriend.AiMmo.Budget.DailyCapUsd = 0.00
 AzerothFriend.AiMmo.Budget.InteractiveReserveFraction = 0.10

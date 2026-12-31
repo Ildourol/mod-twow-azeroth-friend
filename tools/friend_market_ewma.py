@@ -8,6 +8,7 @@ Pure Python 3 stdlib module implementing:
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -21,6 +22,10 @@ class EwmaMarketTracker:
         alpha: float = 0.25,
         decay: float = 0.70,
         max_bias_pct: int = 28,
+        stale_ttl_s: float = 86400.0,
+        max_items: int = 5000,
+        max_price_copper: int = 10_000_000,
+        max_price_delta_pct: float = 100.0,
     ) -> None:
         if not (0.0 < alpha <= 1.0):
             raise ValueError("alpha must be in (0.0, 1.0]")
@@ -28,10 +33,20 @@ class EwmaMarketTracker:
             raise ValueError("decay must be in [0.0, 1.0]")
         if max_bias_pct < 0:
             raise ValueError("max_bias_pct must be >= 0")
+        if max_items < 1:
+            raise ValueError("max_items must be >= 1")
+        if max_price_copper < 0:
+            raise ValueError("max_price_copper must be >= 0")
+        if max_price_delta_pct < 0.0 or not math.isfinite(max_price_delta_pct):
+            raise ValueError("max_price_delta_pct must be a finite number >= 0")
 
         self.alpha = float(alpha)
         self.decay_factor = float(decay)
         self.max_bias_pct = int(max_bias_pct)
+        self.stale_ttl_s = max(0.0, float(stale_ttl_s))
+        self.max_items = int(max_items)
+        self.max_price_copper = float(max_price_copper)
+        self.max_price_delta_pct = float(max_price_delta_pct)
 
         self._lock = threading.Lock()
         self._items: Dict[int, Dict[str, Any]] = {}
@@ -39,10 +54,18 @@ class EwmaMarketTracker:
         self._player_expired = 0
         self._ahbot_ignored = 0
         self._decay_runs = 0
+        self._evicted_items = 0
 
     def _clamp(self, value: float) -> float:
         limit = float(self.max_bias_pct)
         return max(-limit, min(limit, value))
+
+    def _evict_oldest_locked(self) -> None:
+        if len(self._items) < self.max_items:
+            return
+        oldest_key = min(self._items, key=lambda k: self._items[k].get("last_seen_ts", 0.0))
+        del self._items[oldest_key]
+        self._evicted_items += 1
 
     def record_auction(
         self,
@@ -52,8 +75,10 @@ class EwmaMarketTracker:
         unit_price_copper: int = 0,
         stack_count: int = 1,
         seller_is_ahbot: bool = False,
+        now_ts: Optional[float] = None,
     ) -> None:
         """Record an auction outcome. Listings from AHBot are explicitly ignored."""
+        ts = time.time() if now_ts is None else float(now_ts)
         with self._lock:
             if seller_is_ahbot:
                 self._ahbot_ignored += 1
@@ -61,9 +86,13 @@ class EwmaMarketTracker:
 
             key = int(item_entry)
             qty = max(1, int(stack_count or 1))
-            price = max(0.0, float(unit_price_copper or 0))
+            raw_price = float(unit_price_copper or 0)
+            if not math.isfinite(raw_price):
+                raw_price = 0.0
+            price = max(0.0, min(self.max_price_copper, raw_price))
             state = self._items.get(key)
             if state is None:
+                self._evict_oldest_locked()
                 state = {
                     "ewma_price": 0.0,
                     "last_price": 0.0,
@@ -71,8 +100,11 @@ class EwmaMarketTracker:
                     "expired_count": 0,
                     "sold_units": 0,
                     "bias_pct": 0.0,
+                    "last_seen_ts": ts,
                 }
                 self._items[key] = state
+            else:
+                state["last_seen_ts"] = ts
 
             if sold:
                 self._player_sold += 1
@@ -85,7 +117,8 @@ class EwmaMarketTracker:
                         price_delta_pct = 0.0
                     else:
                         state["ewma_price"] = (self.alpha * price) + ((1.0 - self.alpha) * prev_ewma)
-                        price_delta_pct = ((price - prev_ewma) / prev_ewma) * 100.0
+                        raw_delta = ((price - prev_ewma) / prev_ewma) * 100.0
+                        price_delta_pct = max(-self.max_price_delta_pct, min(self.max_price_delta_pct, raw_delta))
                     state["last_price"] = price
                     nudge = self.alpha * (8.0 + price_delta_pct * 0.25)
                 else:
@@ -96,21 +129,32 @@ class EwmaMarketTracker:
                 state["expired_count"] += 1
                 state["bias_pct"] = self._clamp(state["bias_pct"] - (self.alpha * 12.0))
 
-    def pricing_bias_pct(self, item_entry: int) -> int:
+    def pricing_bias_pct(self, item_entry: int, now_ts: Optional[float] = None) -> int:
         """Return integer pricing bias percentage clamped to [-max_bias_pct, +max_bias_pct]."""
+        ts = time.time() if now_ts is None else float(now_ts)
         with self._lock:
             state = self._items.get(int(item_entry))
             if state is None:
                 return 0
+            if self.stale_ttl_s > 0.0 and (ts - state.get("last_seen_ts", 0.0)) > self.stale_ttl_s:
+                return 0
             raw = int(round(state["bias_pct"]))
             return max(-self.max_bias_pct, min(self.max_bias_pct, raw))
 
-    def decay(self) -> None:
-        """Decay every tracked item's pricing bias toward zero."""
+    def decay(self, now_ts: Optional[float] = None) -> None:
+        """Decay every tracked item's pricing bias toward zero and evict stale items."""
+        ts = time.time() if now_ts is None else float(now_ts)
         with self._lock:
             self._decay_runs += 1
-            for state in self._items.values():
-                state["bias_pct"] = self._clamp(state["bias_pct"] * self.decay_factor)
+            stale_keys: List[int] = []
+            for item_id, state in self._items.items():
+                if self.stale_ttl_s > 0.0 and (ts - state.get("last_seen_ts", 0.0)) > self.stale_ttl_s:
+                    stale_keys.append(item_id)
+                else:
+                    state["bias_pct"] = self._clamp(state["bias_pct"] * self.decay_factor)
+            for item_id in stale_keys:
+                del self._items[item_id]
+                self._evicted_items += 1
 
     def telemetry(self) -> Dict[str, Any]:
         """Return thread-safe telemetry snapshot excluding AHBot activity from EWMA stats."""
@@ -122,6 +166,7 @@ class EwmaMarketTracker:
                     "sold_count": state["sold_count"],
                     "expired_count": state["expired_count"],
                     "sold_units": state["sold_units"],
+                    "last_seen_ts": round(state.get("last_seen_ts", 0.0), 3),
                     "bias_pct": max(
                         -self.max_bias_pct,
                         min(self.max_bias_pct, int(round(state["bias_pct"]))),
@@ -133,10 +178,15 @@ class EwmaMarketTracker:
                 "alpha": self.alpha,
                 "decay": self.decay_factor,
                 "max_bias_pct": self.max_bias_pct,
+                "stale_ttl_s": self.stale_ttl_s,
+                "max_items": self.max_items,
+                "max_price_copper": self.max_price_copper,
+                "max_price_delta_pct": self.max_price_delta_pct,
                 "player_sold": self._player_sold,
                 "player_expired": self._player_expired,
                 "ahbot_ignored": self._ahbot_ignored,
                 "decay_runs": self._decay_runs,
+                "evicted_items": self._evicted_items,
                 "items_tracked": len(self._items),
                 "items": items_summary,
             }

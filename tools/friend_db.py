@@ -646,7 +646,7 @@ class DatabaseManager:
         try:
             with self.get_connection() as conn:
                 with conn.cursor() as cursor:
-                    # Schema creation lives in data/sql/characters (migrations own
+                    # Schema creation lives in data/sql/character (migrations own
                     # the schema); the runtime loop only writes counters.
                     cursor.execute(query, (co_processed, sensory_reused, tokens_saved, co_processed, sensory_reused, tokens_saved))
         except Exception as e:

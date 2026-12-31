@@ -17,10 +17,15 @@ ALLOWED_TOOLS: Tuple[str, ...] = (
     "share_quest",
     "hearth_to_inn",
     "set_camp",
-    "send_mail_thankyou",
+    "send_mail_thank_you",
 )
 
 _ALLOWED_TOOLS_SET = frozenset(ALLOWED_TOOLS)
+
+# Backward-compatible aliases normalized to canonical C++ tool names.
+_TOOL_ALIASES: Dict[str, str] = {
+    "send_mail_thankyou": "send_mail_thank_you",
+}
 
 COMBAT_BLOCKED_TOOLS = frozenset(
     (
@@ -43,7 +48,7 @@ _TOOL_DESCRIPTIONS: Dict[str, str] = {
     "share_quest": "Share an eligible active quest with a party member.",
     "hearth_to_inn": "Use your hearthstone to return to your bound inn (out of combat only).",
     "set_camp": "Set up camp to rest nearby (out of combat only).",
-    "send_mail_thankyou": "Send a short thank-you note by in-game mail.",
+    "send_mail_thank_you": "Send a short thank-you note by in-game mail.",
 }
 
 
@@ -105,6 +110,7 @@ class ToolCallValidator:
         if not isinstance(tool_name, str):
             return self._reject("invalid_tool_name")
         name = tool_name.strip()
+        name = _TOOL_ALIASES.get(name, name)
         if not name or name not in _ALLOWED_TOOLS_SET:
             return self._reject(f"disallowed_tool:{name}")
 

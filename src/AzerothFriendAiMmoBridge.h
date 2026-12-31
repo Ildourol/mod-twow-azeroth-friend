@@ -301,6 +301,9 @@ class ChatGuard
 public:
     explicit ChatGuard(ChatGuardConfig config = {}) noexcept;
 
+    void SetConfig(ChatGuardConfig config) noexcept;
+    ChatGuardConfig GetConfig() const noexcept { return m_config; }
+
     // 64-bit FNV-1a hash of text.
     static uint64_t Fnv1aHash64(std::string_view text) noexcept;
 
@@ -343,9 +346,10 @@ public:
 
     // Records a market observation. Strictly ignores AHBot listings for player telemetry.
     // Returns true if the observation updated the item bias.
+    void SetConfig(double alpha, double meanReversion, double maxBiasPct) noexcept;
     bool Observe(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot);
 
-    // Applies one mean-reversion step toward 0 (multiplies by 0.7).
+    // Applies one mean-reversion step toward 0 (multiplies by configured meanReversion).
     void RevertItem(uint32_t itemId);
     void RevertAll();
 
@@ -355,6 +359,9 @@ public:
     void Clear();
 
 private:
+    double m_alpha = kAlpha;
+    double m_meanReversion = kMeanReversion;
+    double m_maxBias = kMaxBias;
     std::unordered_map<uint32_t, double> m_biasByItem;
 };
 
@@ -389,6 +396,13 @@ class BudgetLedger
 {
 public:
     explicit BudgetLedger(BudgetConfig config = {}) noexcept;
+
+    // Updates daily USD limit and interactive reserve fraction (thread-safe).
+    // dailyLimitUsd <= 0.0 means unlimited spend (panic pause & circuit breaker still apply).
+    void SetConfig(double dailyLimitUsd, double interactiveReserveFraction) noexcept;
+
+    // Updates HTTP circuit-breaker exponential backoff bounds in milliseconds (thread-safe).
+    void SetBackoffConfig(uint64_t baseBackoffMs, uint64_t maxBackoffMs) noexcept;
 
     // Updates UTC day key (YYYYMMDD). Resets daily spend when day changes.
     void SetUtcDay(uint32_t utcDayKey);
@@ -989,6 +1003,7 @@ public:
     void RecordSyntheticChatEcho(uint64_t botGuid, std::string_view text, uint64_t nowMs);
 
     // EWMA market bias
+    void SetMarketConfig(double alpha, double meanReversion, double maxBiasPct);
     bool ObserveMarketPrice(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot);
     void RevertMarketBiases();
     double GetMarketBias(uint32_t itemId) const;
@@ -1071,6 +1086,11 @@ public:
     bool SetSubsystemMode(std::string_view subsystem, SubsystemBackend mode);
     BackendMode EffectiveModeFor(std::string_view subsystem) const;
     bool ShouldRunNative(std::string_view subsystem) const;
+    // Monotonic counter bumped whenever EffectiveModeFor("llm_planning") changes.
+    uint64_t PlanningModeGeneration() const noexcept;
+
+    // Removes per-bot state across bounded runtime caches.
+    void ClearBot(uint64_t botGuid);
 
     // Hourly activity rollup
     void RecordDecisionEvent(uint64_t nowMs);
@@ -1127,6 +1147,7 @@ private:
     std::atomic<uint64_t> m_voiceLinesEmitted{0};
     std::unordered_map<uint64_t, GoalHierarchy> m_goalHierarchies;
     std::atomic<uint64_t> m_fastPathHits{0};
+    std::atomic<uint64_t> m_planningModeGeneration{0};
     std::string m_fastModel;
     std::string m_reasoningModel;
 };

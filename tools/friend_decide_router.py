@@ -24,24 +24,42 @@ def validate_llm_decision(raw: Any) -> Tuple[bool, Optional[Dict[str, Any]], str
     decision_obj = raw.get("decision") if isinstance(raw.get("decision"), dict) else raw
     action = decision_obj.get("action")
     intent = decision_obj.get("intent")
-    if isinstance(intent, str) and intent.strip() and not (isinstance(action, str) and action.strip()):
-        try:
-            import friend_decision_schema
+    has_action = isinstance(action, str) and bool(action.strip())
+    has_intent = isinstance(intent, str) and bool(intent.strip())
 
-            res = friend_decision_schema.validate_llm_decision(decision_obj)
-            if not res.ok:
-                return False, None, (res.errors[0] if res.errors else "invalid_decision")
-            normalized_intent = dict(res.data)
-            normalized_intent.setdefault("action", res.data["intent"])
-            if isinstance(normalized_intent.get("speech"), str):
-                normalized_intent["speech"] = normalized_intent["speech"].strip()
-            return True, normalized_intent, "ok"
-        except ImportError:
-            pass
-    if not isinstance(action, str) or not action.strip():
+    if not has_action and not has_intent:
         return False, None, "missing_action"
 
-    normalized: Dict[str, Any] = dict(decision_obj)
+    try:
+        import friend_decision_schema
+
+        schema_input: Dict[str, Any] = dict(decision_obj)
+        injected_intent = False
+        if not has_intent and has_action:
+            schema_input["intent"] = "continue"
+            injected_intent = True
+
+        res = friend_decision_schema.validate_llm_decision(schema_input)
+        if not res.ok:
+            return False, None, (res.errors[0] if res.errors else "invalid_decision")
+
+        normalized: Dict[str, Any] = dict(res.data)
+        if injected_intent:
+            normalized.pop("intent", None)
+        if has_action:
+            normalized["action"] = action.strip()
+        else:
+            normalized.setdefault("action", res.data["intent"])
+        if isinstance(normalized.get("speech"), str):
+            normalized["speech"] = normalized["speech"].strip()
+        return True, normalized, "ok"
+    except ImportError:
+        pass
+
+    if not has_action:
+        return False, None, "missing_action"
+
+    normalized = dict(decision_obj)
     normalized["action"] = action.strip()
 
     speech = normalized.get("speech")
@@ -77,9 +95,23 @@ def build_local_drive_plan(payload: Dict[str, Any], reason: str = "local_fallbac
     }
 
 
+def _is_budget_paused(budget_ledger: Any) -> bool:
+    if budget_ledger is None:
+        return False
+    is_paused_fn = getattr(budget_ledger, "is_paused", None)
+    if callable(is_paused_fn):
+        try:
+            return bool(is_paused_fn())
+        except Exception:
+            return False
+    return False
+
+
 def _check_budget(budget_ledger: Any, payload: Dict[str, Any]) -> Tuple[bool, str]:
     if budget_ledger is None:
         return True, "ok"
+    if _is_budget_paused(budget_ledger):
+        return False, "paid_llm_paused"
     try:
         can_spend = getattr(budget_ledger, "can_spend", None)
         if callable(can_spend):
@@ -245,34 +277,77 @@ def handle_v3_decide(
             reason = "no_llm_configured"
             decision = build_local_drive_plan(payload, reason=reason)
         else:
-            try:
-                raw_result = llm_fn(payload)
-                is_valid, validated, val_reason = validate_llm_decision(raw_result)
-                if is_valid and validated is not None:
-                    mode = "llm"
-                    from_fallback = False
-                    decision = validated
-                    reason = "ok"
-                    if isinstance(raw_result, dict):
-                        try:
-                            cost_usd = float(raw_result.get("cost_usd", 0.0) or 0.0)
-                        except (TypeError, ValueError):
-                            cost_usd = 0.0
-                        try:
-                            confidence = float(raw_result.get("confidence", 0.8) or 0.8)
-                        except (TypeError, ValueError):
+            reservation_id: Optional[str] = None
+            reservation_committed = False
+            try_reserve = getattr(budget_ledger, "try_reserve", None) if budget_ledger is not None else None
+            if callable(try_reserve):
+                try:
+                    est_usd = float(payload.get("estimated_usd", 0.001))
+                except (TypeError, ValueError):
+                    est_usd = 0.001
+                prio = "interactive" if interactive else "autonomous"
+                reservation_id = try_reserve(est_usd, priority_class=prio)
+                if reservation_id is None:
+                    reason = "paid_llm_paused" if _is_budget_paused(budget_ledger) else "budget_exhausted"
+                    decision = build_local_drive_plan(payload, reason=reason)
+            if not (callable(try_reserve) and reservation_id is None):
+                try:
+                    raw_result = llm_fn(payload)
+                    is_valid, validated, val_reason = validate_llm_decision(raw_result)
+                    if is_valid and validated is not None:
+                        mode = "llm"
+                        from_fallback = False
+                        decision = validated
+                        reason = "ok"
+                        if isinstance(raw_result, dict):
+                            try:
+                                cost_usd = float(raw_result.get("cost_usd", 0.0) or 0.0)
+                            except (TypeError, ValueError):
+                                cost_usd = 0.0
+                            try:
+                                confidence = float(raw_result.get("confidence", 0.8) or 0.8)
+                            except (TypeError, ValueError):
+                                confidence = 0.8
+                        else:
                             confidence = 0.8
+                        if reservation_id is not None:
+                            commit_fn = getattr(budget_ledger, "commit_reservation", None)
+                            if callable(commit_fn):
+                                meta = raw_result.get("_meta") if isinstance(raw_result, dict) and isinstance(raw_result.get("_meta"), dict) else {}
+                                tokens = meta.get("tokens") if isinstance(meta.get("tokens"), dict) else {}
+                                model_name = str(meta.get("model") or (raw_result.get("model") if isinstance(raw_result, dict) else "") or "default")
+                                prompt_toks = _extract_int(tokens, "prompt", default=0)
+                                completion_toks = _extract_int(tokens, "completion", default=0)
+                                reasoning_toks = _extract_int(tokens, "reasoning", default=0)
+                                bot_guid_val = _extract_int(bot, "guid", "bot_guid", default=0)
+                                billed = commit_fn(
+                                    reservation_id,
+                                    model=model_name,
+                                    prompt_tokens=prompt_toks,
+                                    completion_tokens=completion_toks,
+                                    reasoning_tokens=reasoning_toks,
+                                    bot_guid=bot_guid_val,
+                                )
+                                reservation_committed = True
+                                if cost_usd <= 0.0 and isinstance(billed, (int, float)) and billed > 0.0:
+                                    cost_usd = float(billed)
+                        _notify_provider(provider_router, success=True)
                     else:
-                        confidence = 0.8
-                    _notify_provider(provider_router, success=True)
-                else:
-                    reason = val_reason
+                        reason = val_reason
+                        decision = build_local_drive_plan(payload, reason=reason)
+                        _notify_provider(provider_router, success=False)
+                except Exception as exc:
+                    reason = f"llm_error:{type(exc).__name__}"
                     decision = build_local_drive_plan(payload, reason=reason)
                     _notify_provider(provider_router, success=False)
-            except Exception as exc:
-                reason = f"llm_error:{type(exc).__name__}"
-                decision = build_local_drive_plan(payload, reason=reason)
-                _notify_provider(provider_router, success=False)
+                finally:
+                    if reservation_id is not None and not reservation_committed:
+                        release_fn = getattr(budget_ledger, "release_reservation", None)
+                        if callable(release_fn):
+                            try:
+                                release_fn(reservation_id)
+                            except Exception:
+                                pass
 
     speech_blocked_reason: Optional[str] = None
     speech = decision.get("speech")

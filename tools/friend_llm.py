@@ -2,6 +2,8 @@
 
 import json
 import logging
+import math
+import os
 from typing import Any, Dict, List, Optional
 from openai import OpenAI
 
@@ -31,7 +33,19 @@ class LLMClient:
         self.model = config.get("AzerothFriend.LLM.Model", DEFAULT_MODEL)
         self.max_tokens = int(config.get("AzerothFriend.LLM.MaxTokens", str(DEFAULT_MAX_TOKENS)))
         self.temperature = float(config.get("AzerothFriend.LLM.Temperature", str(DEFAULT_TEMPERATURE)))
-        self.api_key = config.get("AzerothFriend.LLM.ApiKey", "dummy-key")
+        raw_api_key = config.get("AzerothFriend.LLM.ApiKey", "").strip()
+        if not raw_api_key or raw_api_key == "YOUR_API_KEY_HERE":
+            self.api_key = ""
+        else:
+            self.api_key = raw_api_key
+
+        raw_timeout = config.get("AzerothFriend.LLM.TimeoutSeconds") or os.getenv("OPENAI_TIMEOUT_SECONDS", "30")
+        try:
+            self.timeout = float(raw_timeout)
+        except (TypeError, ValueError):
+            self.timeout = 30.0
+        if not math.isfinite(self.timeout) or self.timeout <= 0.0:
+            self.timeout = 30.0
 
         # Thinking policy and model classification
         self.thinking_policy = ThinkingPolicy(config)
@@ -59,6 +73,7 @@ class LLMClient:
         self.client = OpenAI(
             api_key=self.api_key if self.api_key else "ollama",
             base_url=self.base_url,
+            timeout=self.timeout,
         )
 
     def _build_completion_kwargs(

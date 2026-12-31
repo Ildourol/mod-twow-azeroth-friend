@@ -260,11 +260,11 @@ void AzerothFriendConfig::Load()
     npcInteractHoldSeconds = std::min<uint32>(60, GetConfigUInt32("AzerothFriend.NpcInteract.HoldSeconds", 12));
     npcInteractApproachTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NpcInteract.ApproachTimeoutSeconds", 20)));
 
-    // AI-MMO Best-of-Both-Worlds additive config (all safe defaults off).
+    // AI-MMO Best-of-Both-Worlds additive config (defaults match conf.dist).
     {
         auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
         auto& flags = rt.Flags();
-        flags.Set("enable", GetConfigBool("AzerothFriend.AiMmo.Enable", false));
+        flags.Set("enable", GetConfigBool("AzerothFriend.AiMmo.Enable", true));
         flags.Set("drive_arbitration", GetConfigBool("AzerothFriend.AiMmo.DriveArbitration", false));
         flags.Set("emergent_twinks", GetConfigBool("AzerothFriend.AiMmo.EmergentTwinks", false));
         flags.Set("chat_guard", GetConfigBool("AzerothFriend.AiMmo.ChatGuard.Enable", true));
@@ -305,6 +305,14 @@ void AzerothFriendConfig::Load()
         opt.timeoutMs = GetConfigUInt32("AzerothFriend.AiMmo.Router.TimeoutMs", 450);
         opt.minConfidence = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Router.MinConfidence", 0.70f));
         rt.SetOptions(opt);
+
+        uint32 const cbBaseBackoffMs = GetConfigUInt32("AzerothFriend.AiMmo.CircuitBreaker.BaseBackoffMs", 30000);
+        uint32 const cbMaxBackoffMs = GetConfigUInt32("AzerothFriend.AiMmo.CircuitBreaker.MaxBackoffMs", 900000);
+        rt.Budget().SetBackoffConfig(static_cast<uint64_t>(cbBaseBackoffMs), static_cast<uint64_t>(cbMaxBackoffMs));
+
+        double const ewmaAlpha = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Market.EwmaAlpha", 0.25f));
+        double const ewmaDecay = static_cast<double>(GetConfigFloat("AzerothFriend.AiMmo.Market.EwmaDecay", 0.70f));
+        rt.SetMarketConfig(ewmaAlpha, ewmaDecay, static_cast<double>(opt.maxPricingBiasPct));
 
         AzerothFriend::AiMmo::RuntimeModeConfig modeCfg;
         modeCfg.globalMode = AzerothFriend::AiMmo::ParseBackendMode(
