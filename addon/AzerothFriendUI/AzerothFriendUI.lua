@@ -3504,7 +3504,8 @@ local function ProcessMessage(msg)
         AF_Match(innerMsg, "^%[FRIEND_CRAFT%]") or
         AF_Match(innerMsg, "^%[FRIEND_CHOICES%]") or
         AF_Match(innerMsg, "^%[FRIEND_PLANNER_DIAG%]") or
-        AF_Match(innerMsg, "^%[FRIEND_RESULTS%]")
+        AF_Match(innerMsg, "^%[FRIEND_RESULTS%]") or
+        AF_Match(innerMsg, "^%[FRIEND_AIMMO%]")
     if M.selectedName and packetName and packetName ~= M.selectedName and packetName ~= M.requestedBotName then
         if isInspectorPacket and AFProcessExtension then
             AFProcessExtension(msg)

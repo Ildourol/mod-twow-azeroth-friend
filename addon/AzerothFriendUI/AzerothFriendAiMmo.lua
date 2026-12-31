@@ -191,6 +191,14 @@ local GATE_DEFS = {
     { key = "opposite_personas",      title = "Opposite Personas" },
 }
 
+local AUTONOMY_LEVELS = {
+    { num = "0", key = "manual",          label = "0 Manual" },
+    { num = "1", key = "assisted",        label = "1 Assisted" },
+    { num = "2", key = "semi_autonomous", label = "2 Semi" },
+    { num = "3", key = "autonomous",      label = "3 Auto" },
+    { num = "4", key = "living_player",   label = "4 Living" },
+}
+
 local TAB_DEFS = {
     { key = "drives",   label = "Drives" },
     { key = "flags",    label = "Toggles" },
@@ -200,6 +208,7 @@ local TAB_DEFS = {
     { key = "logs",     label = "Logs" },
     { key = "gates",    label = "Gates" },
     { key = "diary",    label = "Journal" },
+    { key = "brain",    label = "Brain" },
 }
 
 local state = {
@@ -302,6 +311,38 @@ local state = {
     logPaused = false,
     diary = {},
     diaryFilter = "All",
+    brain = {
+        bot = "",
+        autonomy = "semi_autonomous",
+        mood = "neutral",
+        conf = "60",
+        intention = "none",
+        activity = "idle",
+        reason = "none",
+    },
+    personality = {
+        courage = "0",
+        curiosity = "0",
+        social = "0",
+        loyalty = "0",
+        caution = "0",
+        ambition = "0",
+        discipline = "0",
+        explore = "0",
+        risk = "0",
+    },
+    needs = {
+        safety = "0",
+        rest = "0",
+        recover = "0",
+        repair = "0",
+        prog = "0",
+        explore = "0",
+        social = "0",
+    },
+    ambitions = {},
+    relationships = {},
+    learning = {},
 }
 
 for i = 1, table.getn(FLAG_DEFS) do
@@ -375,6 +416,15 @@ local behaviorOptionInputs = {}
 local toolNoteInput = nil
 local behaviorStatusText = nil
 
+-- Tab 9 widgets (Brain Inspector)
+local brainAutonomyButtons = {}
+local brainSummaryText = nil
+local brainPersonalityText = nil
+local brainNeedsText = nil
+local brainAmbitionsText = nil
+local brainRelationshipsText = nil
+local brainLearningText = nil
+
 local function Trim(s)
     if type(s) ~= "string" then return "" end
     return string.gsub(string.gsub(s, "^%s+", ""), "%s+$", "")
@@ -401,9 +451,29 @@ local function NowStamp()
 end
 
 local function SendSayCmd(cmd)
+    if AF_SendQuietCommand then
+        AF_SendQuietCommand(cmd)
+        return
+    end
     if SendChatMessage then
         SendChatMessage(cmd, "SAY")
     end
+end
+
+local function FormatUnitPct(raw)
+    local n = tonumber(raw)
+    if not n then return nil end
+    local pct = math.floor((n * 100) + 0.5)
+    return tostring(pct)
+end
+
+local function ParseDrivePct(raw, fallback)
+    local n = tonumber(raw)
+    if not n then return fallback end
+    if n >= 0 and n <= 1 then
+        return n * 100
+    end
+    return n
 end
 
 local function EnsureSavedLogs()
@@ -850,13 +920,19 @@ local function RefreshOptionsTab()
     if marketInfoText then
         local e = state.ewma
         local w = state.world
-        marketInfoText:SetText(
-            COLORS.LABEL .. "Player Sales: " .. COLORS.SUCCESS .. tostring(e.player_sales or 0) .. "\n" ..
-            COLORS.LABEL .. "Expired: " .. COLORS.ORANGE .. tostring(e.expired or 0) .. "\n" ..
-            COLORS.LABEL .. "AHBot Ignored: " .. COLORS.MUTED .. tostring(e.ahbot_ignored or 0) .. "\n" ..
-            COLORS.LABEL .. "BG Active / Cap: " .. COLORS.VALUE .. tostring(w.bg_active or 0) .. " / " .. tostring(w.bg_cap or 0) .. "\n" ..
-            COLORS.LABEL .. "Raid Quota: " .. COLORS.CYAN .. tostring(w.raid_quota or 0) .. COLORS.RESET
-        )
+        local lines = {}
+        if e.items ~= nil then
+            table.insert(lines, COLORS.LABEL .. "Tracked Items: " .. COLORS.SUCCESS .. tostring(e.items) .. COLORS.RESET)
+            table.insert(lines, COLORS.LABEL .. "Mean Abs Bias: " .. COLORS.ORANGE .. tostring(e.mean_abs_bias or "0.000") .. COLORS.RESET)
+            table.insert(lines, COLORS.LABEL .. "Alpha / Rev / Clamp: " .. COLORS.MUTED .. tostring(e.alpha or "-") .. " / " .. tostring(e.reversion or "-") .. " / " .. tostring(e.clamp or "-") .. COLORS.RESET)
+        else
+            table.insert(lines, COLORS.LABEL .. "Player Sales: " .. COLORS.SUCCESS .. tostring(e.player_sales or 0) .. COLORS.RESET)
+            table.insert(lines, COLORS.LABEL .. "Expired: " .. COLORS.ORANGE .. tostring(e.expired or 0) .. COLORS.RESET)
+            table.insert(lines, COLORS.LABEL .. "AHBot Ignored: " .. COLORS.MUTED .. tostring(e.ahbot_ignored or 0) .. COLORS.RESET)
+        end
+        table.insert(lines, COLORS.LABEL .. "BG Active / Cap: " .. COLORS.VALUE .. tostring(w.bg_active or 0) .. " / " .. tostring(w.bg_cap or 0) .. COLORS.RESET)
+        table.insert(lines, COLORS.LABEL .. "Raid Quota: " .. COLORS.CYAN .. tostring(w.raid_quota or 0) .. COLORS.RESET)
+        marketInfoText:SetText(table.concat(lines, "\n"))
     end
 
     for i = 1, table.getn(OPTION_DEFS) do
@@ -1071,6 +1147,127 @@ local function RefreshBehaviorTab()
     end
 end
 
+local function RefreshBrainTab()
+    if not tabPanels["brain"] then return end
+    local curAuto = string.lower(tostring(state.brain.autonomy or "semi_autonomous"))
+    for i = 1, table.getn(AUTONOMY_LEVELS) do
+        local aDef = AUTONOMY_LEVELS[i]
+        local btn = brainAutonomyButtons[aDef.num]
+        if btn then
+            if curAuto == aDef.key then
+                btn:SetText(COLORS.CYAN .. "[" .. aDef.label .. "]" .. COLORS.RESET)
+                if btn.LockHighlight then btn:LockHighlight() end
+            else
+                btn:SetText(aDef.label)
+                if btn.UnlockHighlight then btn:UnlockHighlight() end
+            end
+        end
+    end
+
+    if brainSummaryText then
+        local br = state.brain
+        local moodCol = MoodColor(br.mood)
+        brainSummaryText:SetText(
+            COLORS.LABEL .. "Autonomy: " .. COLORS.CYAN .. tostring(br.autonomy or "semi_autonomous") ..
+            COLORS.LABEL .. "    Mood: " .. moodCol .. tostring(br.mood or "neutral") ..
+            COLORS.LABEL .. "    Confidence: " .. COLORS.GOLD .. tostring(br.conf or "0") .. "%\n" ..
+            COLORS.LABEL .. "Current Intention: " .. COLORS.VALUE .. tostring(br.intention or "none") ..
+            COLORS.LABEL .. "    Last Activity: " .. COLORS.VALUE .. tostring(br.activity or "idle") .. "\n" ..
+            COLORS.LABEL .. "Decision Reason: " .. COLORS.MUTED .. tostring(br.reason or "none") .. COLORS.RESET
+        )
+    end
+
+    if brainPersonalityText then
+        local p = state.personality
+        brainPersonalityText:SetText(
+            COLORS.LABEL .. "Courage: " .. COLORS.VALUE .. tostring(p.courage or "0") .. "%" ..
+            COLORS.LABEL .. "   Curiosity: " .. COLORS.VALUE .. tostring(p.curiosity or "0") .. "%" ..
+            COLORS.LABEL .. "   Social: " .. COLORS.VALUE .. tostring(p.social or "0") .. "%\n" ..
+            COLORS.LABEL .. "Loyalty: " .. COLORS.VALUE .. tostring(p.loyalty or "0") .. "%" ..
+            COLORS.LABEL .. "   Caution: " .. COLORS.VALUE .. tostring(p.caution or "0") .. "%" ..
+            COLORS.LABEL .. "   Ambition: " .. COLORS.VALUE .. tostring(p.ambition or "0") .. "%\n" ..
+            COLORS.LABEL .. "Discipline: " .. COLORS.VALUE .. tostring(p.discipline or "0") .. "%" ..
+            COLORS.LABEL .. "   Explore: " .. COLORS.VALUE .. tostring(p.explore or "0") .. "%" ..
+            COLORS.LABEL .. "   Risk: " .. COLORS.VALUE .. tostring(p.risk or "0") .. "%" .. COLORS.RESET
+        )
+    end
+
+    if brainNeedsText then
+        local n = state.needs
+        brainNeedsText:SetText(
+            COLORS.LABEL .. "Safety: " .. COLORS.VALUE .. tostring(n.safety or "0") .. "%" ..
+            COLORS.LABEL .. "    Rest: " .. COLORS.VALUE .. tostring(n.rest or "0") .. "%\n" ..
+            COLORS.LABEL .. "Recover: " .. COLORS.VALUE .. tostring(n.recover or "0") .. "%" ..
+            COLORS.LABEL .. "    Repair: " .. COLORS.VALUE .. tostring(n.repair or "0") .. "%\n" ..
+            COLORS.LABEL .. "Prog: " .. COLORS.VALUE .. tostring(n.prog or "0") .. "%" ..
+            COLORS.LABEL .. "    Explore: " .. COLORS.VALUE .. tostring(n.explore or "0") .. "%\n" ..
+            COLORS.LABEL .. "Social: " .. COLORS.VALUE .. tostring(n.social or "0") .. "%" .. COLORS.RESET
+        )
+    end
+
+    if brainAmbitionsText then
+        local aCount = table.getn(state.ambitions)
+        if aCount == 0 then
+            brainAmbitionsText:SetText(COLORS.MUTED .. "No active or suspended ambitions." .. COLORS.RESET)
+        else
+            local lines = {}
+            for i = 1, aCount do
+                local a = state.ambitions[i]
+                local stU = string.upper(tostring(a.status or "ACTIVE"))
+                local stCol = (stU == "ACTIVE") and COLORS.SUCCESS or COLORS.WARNING
+                table.insert(lines,
+                    stCol .. "[" .. stU .. "] " .. COLORS.VALUE .. tostring(a.title or a.goalType or "-") .. "\n" ..
+                    COLORS.MUTED .. "  " .. tostring(a.horizon or "-") ..
+                    "  p=" .. tostring(a.prio or "0") ..
+                    "  " .. tostring(a.pct or "0") .. "%" .. COLORS.RESET
+                )
+            end
+            brainAmbitionsText:SetText(table.concat(lines, "\n"))
+        end
+    end
+
+    if brainRelationshipsText then
+        local rCount = table.getn(state.relationships)
+        if rCount == 0 then
+            brainRelationshipsText:SetText(COLORS.MUTED .. "No relationships recorded." .. COLORS.RESET)
+        else
+            local lines = {}
+            for i = 1, rCount do
+                local r = state.relationships[i]
+                table.insert(lines,
+                    COLORS.CYAN .. tostring(r.peer or "-") ..
+                    COLORS.MUTED .. " (" .. tostring(r.kind or "player") .. ")\n" ..
+                    COLORS.LABEL .. "  fam=" .. COLORS.VALUE .. tostring(r.fam or "0") .. "%" ..
+                    COLORS.LABEL .. " tr=" .. COLORS.VALUE .. tostring(r.trust or "0") .. "%" ..
+                    COLORS.LABEL .. " fr=" .. COLORS.VALUE .. tostring(r.friend or "0") .. "%" ..
+                    COLORS.MUTED .. " sh=" .. tostring(r.shared or "0") .. COLORS.RESET
+                )
+            end
+            brainRelationshipsText:SetText(table.concat(lines, "\n"))
+        end
+    end
+
+    if brainLearningText then
+        local lCount = table.getn(state.learning)
+        if lCount == 0 then
+            brainLearningText:SetText(COLORS.MUTED .. "No tactical learning entries." .. COLORS.RESET)
+        else
+            local lines = {}
+            for i = 1, lCount do
+                local lx = state.learning[i]
+                local cdStr = (tostring(lx.cd or "0") == "1") and (COLORS.ALERT .. " [CD]" .. COLORS.RESET) or ""
+                table.insert(lines,
+                    COLORS.VALUE .. tostring(lx.ctx or "-") .. cdStr .. "\n" ..
+                    COLORS.SUCCESS .. "  ok=" .. tostring(lx.ok or "0") ..
+                    COLORS.ALERT .. " fail=" .. tostring(lx.fail or "0") ..
+                    COLORS.GOLD .. " conf=" .. tostring(lx.conf or "0") .. "%" .. COLORS.RESET
+                )
+            end
+            brainLearningText:SetText(table.concat(lines, "\n"))
+        end
+    end
+end
+
 local function RefreshAllUI()
     if not mainFrame or not mainFrame:IsShown() then return end
     RefreshHeader()
@@ -1091,6 +1288,8 @@ local function RefreshAllUI()
         RefreshGatesTab()
     elseif activeTab == "diary" then
         RefreshDiaryTab()
+    elseif activeTab == "brain" then
+        RefreshBrainTab()
     end
 end
 
@@ -1103,10 +1302,40 @@ local function ParseAimmoPayload(body)
         local tag = f._tag or ""
 
         if tag == "CFG" then
-            if f.router_mode or f.router then state.cfg.router_mode = f.router_mode or f.router end
+            if f.router_mode or f.router or f.mode then state.cfg.router_mode = f.router_mode or f.router or f.mode end
+            if f.url then state.cfg.router_url = f.url end
+            if f.token_env then state.cfg.token_env_var = f.token_env end
+            if f.daily_budget then state.cfg.daily_cap_usd = f.daily_budget end
+            if f.reserve then
+                local rPct = FormatUnitPct(f.reserve)
+                if rPct then state.cfg.reserve_pct = rPct end
+            end
+            if f.min_conf then
+                local cPct = FormatUnitPct(f.min_conf)
+                if cPct then state.cfg.min_confidence_pct = cPct end
+            end
+            if f.reply_depth then state.cfg.max_reply_depth = f.reply_depth end
+            if f.bg_cap then state.cfg.max_bg_bots = f.bg_cap end
+            if f.raid_size then state.cfg.max_raid_size = f.raid_size end
+            if f.chat_global_ms then state.cfg.global_chat_cd_ms = f.chat_global_ms end
+            if f.chat_zone_ms then state.cfg.zone_chat_cd_ms = f.chat_zone_ms end
+            if f.chat_pub_ms then state.cfg.bot_public_cd_ms = f.chat_pub_ms end
+            if f.chat_reply_ms then state.cfg.bot_reply_cooldown_ms = f.chat_reply_ms end
+            if f.reaper_int_ms then state.cfg.orphan_reaper_interval_ms = f.reaper_int_ms end
+            if f.reaper_alive_ms then state.cfg.orphan_alive_timeout_ms = f.reaper_alive_ms end
+            if f.reaper_dead_ms then state.cfg.orphan_dead_timeout_ms = f.reaper_dead_ms end
+            if f.reaper_batch then state.cfg.orphan_reaper_batch_size = f.reaper_batch end
             if f.status then state.status = f.status end
             for j = 1, table.getn(OPTION_DEFS) do
                 local k = OPTION_DEFS[j].key
+                if f[k] ~= nil then state.cfg[k] = f[k] end
+            end
+            for j = 1, table.getn(API_OPTION_DEFS) do
+                local k = API_OPTION_DEFS[j].key
+                if f[k] ~= nil then state.cfg[k] = f[k] end
+            end
+            for j = 1, table.getn(BEHAVIOR_OPTION_DEFS) do
+                local k = BEHAVIOR_OPTION_DEFS[j].key
                 if f[k] ~= nil then state.cfg[k] = f[k] end
             end
         elseif tag == "MODE" then
@@ -1129,34 +1358,63 @@ local function ParseAimmoPayload(body)
                 end
             end
         elseif tag == "DRIVES" then
-            if f.progression ~= nil then state.drives.progression = tonumber(f.progression) or state.drives.progression end
-            if f.wealth ~= nil then state.drives.wealth = tonumber(f.wealth) or state.drives.wealth end
-            if f.pvp ~= nil then state.drives.pvp = tonumber(f.pvp) or state.drives.pvp end
-            if f.pve_group ~= nil or f.pve ~= nil then state.drives.pve_group = tonumber(f.pve_group or f.pve) or state.drives.pve_group end
-            if f.social_guild ~= nil or f.social ~= nil then state.drives.social_guild = tonumber(f.social_guild or f.social) or state.drives.social_guild end
-            if f.chill_explore ~= nil or f.chill ~= nil then state.drives.chill_explore = tonumber(f.chill_explore or f.chill) or state.drives.chill_explore end
+            local pVal = f.progression ~= nil and f.progression or f.prog
+            if pVal ~= nil then state.drives.progression = ParseDrivePct(pVal, state.drives.progression) end
+            if f.wealth ~= nil then state.drives.wealth = ParseDrivePct(f.wealth, state.drives.wealth) end
+            if f.pvp ~= nil then state.drives.pvp = ParseDrivePct(f.pvp, state.drives.pvp) end
+            local pveVal = f.pve_group ~= nil and f.pve_group or f.pve
+            if pveVal ~= nil then state.drives.pve_group = ParseDrivePct(pveVal, state.drives.pve_group) end
+            local socVal = f.social_guild ~= nil and f.social_guild or f.social
+            if socVal ~= nil then state.drives.social_guild = ParseDrivePct(socVal, state.drives.social_guild) end
+            local chillVal = f.chill_explore ~= nil and f.chill_explore or f.chill
+            if chillVal ~= nil then state.drives.chill_explore = ParseDrivePct(chillVal, state.drives.chill_explore) end
+            if f.life_arc or f.arc then state.provenance.life_arc = f.life_arc or f.arc end
+            if f.twink_tag or f.twink then state.provenance.twink_tag = f.twink_tag or f.twink end
         elseif tag == "PROVENANCE" then
             if f.life_arc or f.arc then state.provenance.life_arc = f.life_arc or f.arc end
             if f.twink_tag or f.twink then state.provenance.twink_tag = f.twink_tag or f.twink end
-            if f.lease or f.active_lease then state.provenance.lease = f.lease or f.active_lease end
-            if f.nonce or f.boot_nonce then state.provenance.nonce = f.nonce or f.boot_nonce end
+            if f.lease or f.active_lease or f.permit_ring then state.provenance.lease = f.lease or f.active_lease or f.permit_ring end
+            if f.nonce or f.boot_nonce or f.boot then state.provenance.nonce = f.nonce or f.boot_nonce or f.boot end
             if f.gen then state.provenance.gen = f.gen end
             if f.indeterminate_lock ~= nil or f.lock ~= nil then
                 state.provenance.indeterminate_lock = ToBool(f.indeterminate_lock ~= nil and f.indeterminate_lock or f.lock)
+            elseif f.indeterminate ~= nil then
+                state.provenance.indeterminate_lock = ((tonumber(f.indeterminate) or 0) > 0)
             end
         elseif tag == "RECEIPT" then
-            local rec = {
-                activityId = f.activityid or f.activity or f.id or "-",
-                adapter = f.adapter or "-",
-                status = f.status or "-",
-                gen = f.gen or "-",
-                note = f.note or "",
-            }
-            table.insert(state.receipts, 1, rec)
-            while table.getn(state.receipts) > MAX_RECEIPTS do
-                table.remove(state.receipts)
+            local actId = f.activityid or f.activity or f.id or f.last_act or "-"
+            local adp = f.adapter or "-"
+            if not (actId == "0" and adp == "none") then
+                local isIndet = ToBool(f.indet)
+                local recStatus = f.status
+                if not recStatus then
+                    if isIndet then
+                        recStatus = "INDET"
+                    elseif f.ok ~= nil then
+                        recStatus = ToBool(f.ok) and "OK" or "FAIL"
+                    else
+                        recStatus = "-"
+                    end
+                end
+                local rec = {
+                    activityId = actId,
+                    adapter = adp,
+                    status = recStatus,
+                    gen = f.gen or "-",
+                    note = f.note or "",
+                    indeterminate = isIndet,
+                }
+                table.insert(state.receipts, 1, rec)
+                while table.getn(state.receipts) > MAX_RECEIPTS do
+                    table.remove(state.receipts)
+                end
             end
         elseif tag == "EWMA" then
+            if f.items ~= nil then state.ewma.items = tonumber(f.items) or state.ewma.items end
+            if f.mean_abs_bias ~= nil then state.ewma.mean_abs_bias = f.mean_abs_bias end
+            if f.alpha ~= nil then state.ewma.alpha = f.alpha end
+            if f.reversion ~= nil then state.ewma.reversion = f.reversion end
+            if f.clamp ~= nil then state.ewma.clamp = f.clamp end
             if f.player_sales or f.sales then state.ewma.player_sales = tonumber(f.player_sales or f.sales) or state.ewma.player_sales end
             if f.expired then state.ewma.expired = tonumber(f.expired) or state.ewma.expired end
             if f.ahbot_ignored or f.ignored then state.ewma.ahbot_ignored = tonumber(f.ahbot_ignored or f.ignored) or state.ewma.ahbot_ignored end
@@ -1167,8 +1425,16 @@ local function ParseAimmoPayload(body)
             if f.calls then state.budget.calls = tonumber(f.calls) or state.budget.calls end
             if f.denied then state.budget.denied = tonumber(f.denied) or state.budget.denied end
             if f.tokens then state.budget.tokens = tonumber(f.tokens) or state.budget.tokens end
-            if f.breaker then state.budget.breaker = string.upper(f.breaker) end
-            if f.llm_paused ~= nil then state.llmPaused = ToBool(f.llm_paused) end
+            if f.breaker then
+                state.budget.breaker = string.upper(f.breaker)
+            elseif f.breaker_open ~= nil then
+                state.budget.breaker = ToBool(f.breaker_open) and "OPEN" or "CLOSED"
+            end
+            if f.llm_paused ~= nil then
+                state.llmPaused = ToBool(f.llm_paused)
+            elseif f.paused ~= nil then
+                state.llmPaused = ToBool(f.paused)
+            end
         elseif tag == "ROLLUP" then
             if f.decisions then state.rollup.decisions = tonumber(f.decisions) or state.rollup.decisions end
             if f.fallbacks then state.rollup.fallbacks = tonumber(f.fallbacks) or state.rollup.fallbacks end
@@ -1208,9 +1474,15 @@ local function ParseAimmoPayload(body)
             }
             UpsertDiaryEntry(entry)
         elseif tag == "WORLD" then
-            if f.bg_active then state.world.bg_active = tonumber(f.bg_active) or state.world.bg_active end
-            if f.bg_cap then state.world.bg_cap = tonumber(f.bg_cap) or state.world.bg_cap end
-            if f.raid_quota then state.world.raid_quota = tonumber(f.raid_quota) or state.world.raid_quota end
+            if f.bg_active ~= nil then state.world.bg_active = tonumber(f.bg_active) or state.world.bg_active end
+            if f.bg_cap ~= nil then state.world.bg_cap = tonumber(f.bg_cap) or state.world.bg_cap end
+            if f.raid_quota ~= nil then
+                state.world.raid_quota = tonumber(f.raid_quota) or state.world.raid_quota
+            elseif f.raid_size ~= nil then
+                state.world.raid_quota = tonumber(f.raid_size) or state.world.raid_quota
+            end
+            if f.dungeon_occupants ~= nil then state.world.dungeon_occupants = tonumber(f.dungeon_occupants) or state.world.dungeon_occupants end
+            if f.orphans_evacuated ~= nil then state.world.orphans_evacuated = tonumber(f.orphans_evacuated) or state.world.orphans_evacuated end
         elseif tag == "GATES" then
             if f.name and state.gates[f.name] then
                 if f.status then state.gates[f.name].status = string.upper(f.status) end
@@ -1227,6 +1499,62 @@ local function ParseAimmoPayload(body)
                     end
                 end
             end
+        elseif tag == "BRAIN" then
+            if f.bot ~= nil then state.brain.bot = f.bot end
+            if f.autonomy ~= nil then state.brain.autonomy = string.lower(f.autonomy) end
+            if f.mood ~= nil then state.brain.mood = f.mood end
+            if f.conf ~= nil then state.brain.conf = f.conf end
+            if f.intention ~= nil then state.brain.intention = f.intention end
+            if f.activity ~= nil then state.brain.activity = f.activity end
+            if f.reason ~= nil then state.brain.reason = f.reason end
+            state.ambitions = {}
+            state.relationships = {}
+            state.learning = {}
+        elseif tag == "PERS" then
+            if f.courage ~= nil then state.personality.courage = f.courage end
+            if f.curiosity ~= nil then state.personality.curiosity = f.curiosity end
+            if f.social ~= nil then state.personality.social = f.social end
+            if f.loyalty ~= nil then state.personality.loyalty = f.loyalty end
+            if f.caution ~= nil then state.personality.caution = f.caution end
+            if f.ambition ~= nil then state.personality.ambition = f.ambition end
+            if f.discipline ~= nil then state.personality.discipline = f.discipline end
+            if f.explore ~= nil then state.personality.explore = f.explore end
+            if f.risk ~= nil then state.personality.risk = f.risk end
+        elseif tag == "NEEDS" then
+            if f.safety ~= nil then state.needs.safety = f.safety end
+            if f.rest ~= nil then state.needs.rest = f.rest end
+            if f.recover ~= nil then state.needs.recover = f.recover end
+            if f.repair ~= nil then state.needs.repair = f.repair end
+            if f.prog ~= nil then state.needs.prog = f.prog end
+            if f.explore ~= nil then state.needs.explore = f.explore end
+            if f.social ~= nil then state.needs.social = f.social end
+        elseif tag == "AMB" then
+            table.insert(state.ambitions, {
+                id = f.id or "",
+                horizon = f.horizon or "",
+                goalType = f["type"] or "",
+                status = f.status or "active",
+                prio = f.prio or "0",
+                pct = f.pct or "0",
+                title = f.title or "",
+            })
+        elseif tag == "REL" then
+            table.insert(state.relationships, {
+                peer = f.peer or "",
+                kind = f.kind or "player",
+                fam = f.fam or "0",
+                trust = f.trust or "0",
+                friend = f.friend or "0",
+                shared = f.shared or "0",
+            })
+        elseif tag == "LEARN" then
+            table.insert(state.learning, {
+                ctx = f.ctx or "",
+                ok = f.ok or "0",
+                fail = f.fail or "0",
+                conf = f.conf or "0",
+                cd = f.cd or "0",
+            })
         elseif tag == "LOG" then
             if not state.logPaused then
                 local cat = f.cat or f.category or "System"
@@ -1292,8 +1620,47 @@ local function BuildDrivesTab(parent)
     reconcileBtn:SetPoint("TOPRIGHT", provCard, "TOPRIGHT", -10, -8)
     reconcileBtn:SetText("Reconcile")
     reconcileBtn:SetScript("OnClick", function()
-        SendSayCmd(".af aimmo reconcile")
-        AppendLog("System", "Requested lease reconciliation (.af aimmo reconcile)")
+        local bName = Trim(tostring(state.botName or ""))
+        if bName == "" or string.lower(bName) == "none" then
+            local msg = "Select a bot before requesting lease reconciliation."
+            AppendLog("System", msg)
+            if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                DEFAULT_CHAT_FRAME:AddMessage(COLORS.WARNING .. "[AzerothFriend AI-MMO] " .. msg .. COLORS.RESET)
+            end
+            RefreshAllUI()
+            return
+        end
+        local actId = nil
+        for i = 1, table.getn(state.receipts) do
+            local rec = state.receipts[i]
+            local rid = tonumber(rec and rec.activityId)
+            if rec and (rec.indeterminate or string.upper(tostring(rec.status or "")) == "INDET") and rid and rid > 0 then
+                actId = tostring(rid)
+                break
+            end
+        end
+        if not actId then
+            for i = 1, table.getn(state.receipts) do
+                local rec = state.receipts[i]
+                local rid = tonumber(rec and rec.activityId)
+                if rid and rid > 0 then
+                    actId = tostring(rid)
+                    break
+                end
+            end
+        end
+        if not actId then
+            local msg = "No active or recent activityId found to reconcile for " .. bName .. "."
+            AppendLog("System", msg)
+            if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                DEFAULT_CHAT_FRAME:AddMessage(COLORS.WARNING .. "[AzerothFriend AI-MMO] " .. msg .. COLORS.RESET)
+            end
+            RefreshAllUI()
+            return
+        end
+        local cmd = ".af aimmo reconcile " .. bName .. " " .. actId
+        SendSayCmd(cmd)
+        AppendLog("System", "Requested lease reconciliation (" .. cmd .. ")")
         RefreshAllUI()
     end)
 
@@ -2084,6 +2451,146 @@ local function BuildBehaviorTab(parent)
     end
 end
 
+local function BuildBrainTab(parent)
+    -- Top card: Autonomy level selector + Refresh Brain button
+    local topCard = CreateInnerCard(parent, 708, 68)
+    topCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+
+    local tTitle = topCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    tTitle:SetPoint("TOPLEFT", topCard, "TOPLEFT", 10, -8)
+    tTitle:SetText(COLORS.HEADER .. "Living Brain Inspector & Autonomy Level" .. COLORS.RESET)
+
+    local refBtn = CreateFrame("Button", "AzerothFriendAiMmoBrainRefreshBtn", topCard, "UIPanelButtonTemplate")
+    AF_SetSize(refBtn, 108, 22)
+    refBtn:SetPoint("TOPRIGHT", topCard, "TOPRIGHT", -10, -6)
+    refBtn:SetText("Refresh Brain")
+    refBtn:SetScript("OnClick", function()
+        local bName = Trim(tostring(state.botName or ""))
+        if bName == "" or string.lower(bName) == "none" then
+            local msg = "Select a bot before refreshing Brain Inspector."
+            AppendLog("System", msg)
+            if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                DEFAULT_CHAT_FRAME:AddMessage(COLORS.WARNING .. "[AzerothFriend AI-MMO] " .. msg .. COLORS.RESET)
+            end
+            RefreshBrainTab()
+            return
+        end
+        local cmd = ".af aimmo brain " .. bName
+        SendSayCmd(cmd)
+        AppendLog("System", "Requested brain inspector (" .. cmd .. ")")
+        RefreshBrainTab()
+    end)
+
+    for i = 1, table.getn(AUTONOMY_LEVELS) do
+        local aDef = AUTONOMY_LEVELS[i]
+        local numStr = aDef.num
+        local keyStr = aDef.key
+        local btn = CreateFrame("Button", "AzerothFriendAiMmoAutonomy_" .. numStr, topCard, "UIPanelButtonTemplate")
+        AF_SetSize(btn, 128, 24)
+        btn:SetPoint("TOPLEFT", topCard, "TOPLEFT", 10 + ((i - 1) * 138), -34)
+        btn:SetText(aDef.label)
+        btn:SetScript("OnClick", function()
+            local bName = Trim(tostring(state.botName or ""))
+            if bName == "" or string.lower(bName) == "none" then
+                local msg = "Select a bot before setting autonomy level."
+                AppendLog("System", msg)
+                if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                    DEFAULT_CHAT_FRAME:AddMessage(COLORS.WARNING .. "[AzerothFriend AI-MMO] " .. msg .. COLORS.RESET)
+                end
+                RefreshBrainTab()
+                return
+            end
+            state.brain.autonomy = keyStr
+            local cmd = ".af aimmo autonomy " .. bName .. " " .. numStr
+            SendSayCmd(cmd)
+            AppendLog("System", "Set autonomy " .. bName .. " -> " .. numStr .. " (" .. keyStr .. ")")
+            RefreshBrainTab()
+        end)
+        brainAutonomyButtons[numStr] = btn
+    end
+
+    -- Observable State card
+    local stateCard = CreateInnerCard(parent, 708, 78)
+    stateCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -6)
+
+    local sTitle = stateCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    sTitle:SetPoint("TOPLEFT", stateCard, "TOPLEFT", 10, -8)
+    sTitle:SetText(COLORS.HEADER .. "Observable State" .. COLORS.RESET)
+
+    brainSummaryText = stateCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainSummaryText:SetPoint("TOPLEFT", stateCard, "TOPLEFT", 10, -28)
+    brainSummaryText:SetWidth(688)
+    brainSummaryText:SetJustifyH("LEFT")
+    brainSummaryText:SetJustifyV("TOP")
+
+    -- Middle row: Personality (9 traits) + Simulated Needs (7 needs)
+    local persCard = CreateInnerCard(parent, 396, 88)
+    persCard:SetPoint("TOPLEFT", stateCard, "BOTTOMLEFT", 0, -6)
+
+    local pTitle = persCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pTitle:SetPoint("TOPLEFT", persCard, "TOPLEFT", 10, -8)
+    pTitle:SetText(COLORS.HEADER .. "Personality (9 Traits)" .. COLORS.RESET)
+
+    brainPersonalityText = persCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainPersonalityText:SetPoint("TOPLEFT", persCard, "TOPLEFT", 10, -28)
+    brainPersonalityText:SetWidth(376)
+    brainPersonalityText:SetJustifyH("LEFT")
+    brainPersonalityText:SetJustifyV("TOP")
+
+    local needsCard = CreateInnerCard(parent, 304, 88)
+    needsCard:SetPoint("TOPLEFT", persCard, "TOPRIGHT", 8, 0)
+
+    local nTitle = needsCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    nTitle:SetPoint("TOPLEFT", needsCard, "TOPLEFT", 10, -8)
+    nTitle:SetText(COLORS.HEADER .. "Needs (7 Simulated)" .. COLORS.RESET)
+
+    brainNeedsText = needsCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainNeedsText:SetPoint("TOPLEFT", needsCard, "TOPLEFT", 10, -28)
+    brainNeedsText:SetWidth(284)
+    brainNeedsText:SetJustifyH("LEFT")
+    brainNeedsText:SetJustifyV("TOP")
+
+    -- Bottom row: Ambitions / Relationships / Tactical Learning
+    local ambCard = CreateInnerCard(parent, 230, 158)
+    ambCard:SetPoint("TOPLEFT", persCard, "BOTTOMLEFT", 0, -6)
+
+    local aTitle = ambCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    aTitle:SetPoint("TOPLEFT", ambCard, "TOPLEFT", 10, -8)
+    aTitle:SetText(COLORS.HEADER .. "Ambitions" .. COLORS.RESET)
+
+    brainAmbitionsText = ambCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainAmbitionsText:SetPoint("TOPLEFT", ambCard, "TOPLEFT", 10, -28)
+    brainAmbitionsText:SetWidth(210)
+    brainAmbitionsText:SetJustifyH("LEFT")
+    brainAmbitionsText:SetJustifyV("TOP")
+
+    local relCard = CreateInnerCard(parent, 230, 158)
+    relCard:SetPoint("TOPLEFT", ambCard, "TOPRIGHT", 8, 0)
+
+    local rTitle = relCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    rTitle:SetPoint("TOPLEFT", relCard, "TOPLEFT", 10, -8)
+    rTitle:SetText(COLORS.HEADER .. "Relationships" .. COLORS.RESET)
+
+    brainRelationshipsText = relCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainRelationshipsText:SetPoint("TOPLEFT", relCard, "TOPLEFT", 10, -28)
+    brainRelationshipsText:SetWidth(210)
+    brainRelationshipsText:SetJustifyH("LEFT")
+    brainRelationshipsText:SetJustifyV("TOP")
+
+    local learnCard = CreateInnerCard(parent, 232, 158)
+    learnCard:SetPoint("TOPLEFT", relCard, "TOPRIGHT", 8, 0)
+
+    local lTitle = learnCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    lTitle:SetPoint("TOPLEFT", learnCard, "TOPLEFT", 10, -8)
+    lTitle:SetText(COLORS.HEADER .. "Tactical Learning" .. COLORS.RESET)
+
+    brainLearningText = learnCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    brainLearningText:SetPoint("TOPLEFT", learnCard, "TOPLEFT", 10, -28)
+    brainLearningText:SetWidth(212)
+    brainLearningText:SetJustifyH("LEFT")
+    brainLearningText:SetJustifyV("TOP")
+end
+
 local function CreateMainFrame()
     if mainFrame then return end
     EnsureSavedLogs()
@@ -2138,8 +2645,8 @@ local function CreateMainFrame()
         local def = TAB_DEFS[i]
         local tabKey = def.key
         local btn = CreateFrame("Button", "AzerothFriendAiMmoTab_" .. tabKey, mainFrame, "UIPanelButtonTemplate")
-        AF_SetSize(btn, 85, 24)
-        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 89), -58)
+        AF_SetSize(btn, 74, 24)
+        btn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16 + ((i - 1) * 79), -58)
         btn:SetText(def.label)
         btn:SetScript("OnClick", function()
             activeTab = tabKey
@@ -2168,6 +2675,7 @@ local function CreateMainFrame()
     BuildLogsTab(tabPanels["logs"])
     BuildGatesTab(tabPanels["gates"])
     BuildDiaryTab(tabPanels["diary"])
+    BuildBrainTab(tabPanels["brain"])
 
     RefreshAllUI()
 end
@@ -2211,8 +2719,10 @@ SLASH_AZEROTHFRIEND_AIMMO2 = "/afa"
 SLASH_AZEROTHFRIEND_AIMMO3 = "/afaimmo"
 SlashCmdList["AZEROTHFRIEND_AIMMO"] = function(msg)
     local cmd = string.lower(Trim(msg or ""))
-    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "api" or cmd == "behavior" or cmd == "logs" or cmd == "gates" or cmd == "diary" then
+    if cmd == "drives" or cmd == "flags" or cmd == "options" or cmd == "api" or cmd == "behavior" or cmd == "logs" or cmd == "gates" or cmd == "diary" or cmd == "brain" then
         AFShowAiMmo(cmd)
+    elseif cmd == "inspector" then
+        AFShowAiMmo("brain")
     elseif cmd == "journal" then
         AFShowAiMmo("diary")
     elseif cmd == "llm" then

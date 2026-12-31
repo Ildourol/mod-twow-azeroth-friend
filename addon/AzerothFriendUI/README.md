@@ -14,6 +14,7 @@ Open Detailed Telemetry with `/af` or the minimap spyglass. Select a companion i
 - `AzerothFriendGoals.lua` (`/af goals` panel and goal/autonomy slash dispatch)
 - `AzerothFriendInspector.lua` (Companion Inspector: action results, non-secret native diagnostics, 19-slot gear, paginated bags, and crafting inspector)
 - `AzerothFriendClassGrids.lua` (Class & Buffs sub-views: Paladin Blessing Grid, Shaman Totem Picker & Presets, Class Choices, and Economy & Errands)
+- `AzerothFriendAiMmo.lua` (AI-MMO & Living Brain control window with 9 tabs: `Drives`, `Toggles`, `Budget`, `LLM & API`, `Behavior`, `Logs`, `Gates`, `Journal`, `Brain`, including autonomy level controls `0..4`, Brain Inspector telemetry, the `PAUSE PAID LLM` panic button, and status refresh)
 
 ## Tabs (`AzerothFriendMasterFrame`)
 1. `Overview & Context` (`AzerothFriendMasterTab1`)
@@ -25,4 +26,5 @@ Open Detailed Telemetry with `/af` or the minimap spyglass. Select a companion i
 - `/af`, `/azerothfriend`, `/friend` (HUD toggle and subcommands: `overview`, `context`, `debug`, `actions`, `api`, `thoughts`, `travel`, `planner`, `events`, `goals`, `suggest`, `action`, `grind`, `attack`, `follow`, `stay`, `flee`, `loot`, `rest`, `rpg`, `accept`, `reward`, `co`, `open`, `trainer`, `mode`, `claim`, `release`, `mindset`, `sync`, `minimap`, `layout`, `reset`)
 - `/afm`, `/afmonitor`, `/oapm`, `/om` (Monitor toggle)
 - `/afi`, `/afinspect` (Companion Inspector: `gear`, `bags`, `diag`)
+- `/afai`, `/afa`, `/afaimmo` (AI-MMO & Living Brain control window toggle; optional subcommands: `drives`, `flags`/`toggles`, `options`/`budget`, `api`/`llm`, `behavior`/`tools`, `logs`, `gates`, `diary`/`journal`, `brain`/`inspector`, `refresh`)
 - The spyglass icon is visible on the minimap by default. Left-click to toggle the HUD, right-click to switch layouts, or drag to move it. Use `/af minimap` to show or hide it.

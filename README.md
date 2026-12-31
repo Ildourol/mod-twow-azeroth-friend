@@ -69,7 +69,7 @@ This release adds an opt-in, additive AI-MMO bridge layer designed to combine Az
   - `friend_decide_router.py` — Routing layer coordinating decision requests across local and external backends.
 - **`/v3/decide` RPC Endpoint**: Structured decision RPC endpoint exposed by the bridge for validated, schema-checked companion actions.
 - **Audience-Isolated Whisper Memory**: Keeps private whisper conversation context isolated by audience so confidential exchanges do not leak into shared/public memory summaries.
-- **SQL Migration & Tables**: Schema additions shipped in `data/sql/character/2026_12_29_azeroth_friend_aimmo_bridge.sql` (applied in filename order with all other `data/sql/character/` files).
+- **SQL Migration & Tables**: Schema additions shipped in `data/sql/character/2026_12_29_azeroth_friend_aimmo_bridge.sql` (applied in filename order with all other `data/sql/character/` files). The 6 tables in that migration are currently **schema-only / reserved** (drives, receipts, diary, market EWMA, activity hourly, and daily budget are not yet persisted to MariaDB; `friend_budget.py` uses optional JSON file persistence).
 
 ## Execution Backend Modes (`native` / `python` / `hybrid` / `local`)
 
@@ -116,7 +116,7 @@ Global execution mode defaults to **`native`** (`AzerothFriend.RuntimeMode = "na
 
 ## v1.7.0 Validated Tool-Call Actions
 
-Adds a closed-allowlist `ToolCallValidator` gated by `tool_calls` (`AzerothFriend.AiMmo.ToolCalls.Enable = 1`, `AzerothFriend.AiMmo.ToolCalls.CooldownSeconds = 30`) and `.af aimmo tool <botName> <toolName> [targetGuid] [note]`, with `tools_ok` / `tools_rej` counters surfaced in `MIND|...` and on the **Drives & Rollup** tab in `/afai`:
+Adds a closed-allowlist `ToolCallValidator` gated by `tool_calls` (`AzerothFriend.AiMmo.ToolCalls.Enable = 1`, `AzerothFriend.AiMmo.ToolCalls.CooldownSeconds = 30`) and `.af aimmo tool <botName> <toolName> [targetGuid] [note]` (currently **validation-only** — it does not execute in-game actions), with `tools_ok` / `tools_rej` counters surfaced in `MIND|...` and on the **Drives & Rollup** tab in `/afai`:
 
 - **Allowed Tools (8):** `invite_to_party`, `buff_player`, `challenge_duel`, `offer_trade`, `share_quest`, `hearth_to_inn`, `set_camp`, `send_mail_thank_you`.
 - **Safety Rules:**
@@ -135,9 +135,15 @@ Native C++ planning is enabled by default and requires no Python process. For ex
 python tools/azeroth_friend_bridge.py --help
 ```
 
+## Living AI Companions
+
+See [docs/LIVING_AI_COMPANIONS.md](docs/LIVING_AI_COMPANIONS.md) for the standalone cognitive extension layered directly on top of `AiMmoBridgeRuntime` (`src/AzerothFriendLivingBrain.{h,cpp}`, `tools/friend_living_brain.py`, 9th `Brain` Inspector addon tab, and `.af aimmo brain|autonomy|relationship` commands).
+
 ## Database Setup (VMaNGOS)
 
-`Database.AutoUpdate.Enabled = 1` in `mangosd.conf` does **not** auto-import this module's SQL files. Import all files under `data/sql/character/` in filename order (including `2026_12_29_azeroth_friend_aimmo_bridge.sql`) into your `characters` database manually before starting `mangosd` (otherwise `mangosd` will fail on startup when `azeroth_friend_actions` is missing).
+With `Database.AutoUpdate.Enabled = 1` in `mangosd.conf`, VMaNGOS core (`Master.cpp`) **does** auto-import this module's `data/sql/character/` SQL files in filename order via the `module_migrations` ledger. Manual import into your `characters` database remains supported as an alternative before starting `mangosd`.
+
+> **Note:** The 6 tables in `2026_12_29_azeroth_friend_aimmo_bridge.sql` and 5 tables in `2026_12_31_azeroth_friend_living_brain.sql` are currently **schema-only / reserved** and are not yet persisted to MariaDB (`friend_budget.py` and `friend_living_brain.py` support optional atomic JSON file persistence instead).
 
 ## License
 
