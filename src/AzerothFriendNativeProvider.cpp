@@ -10,6 +10,7 @@
 #include "AzerothFriendConfig.h"
 #include "AzerothFriendExpression.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLivingBrain.h"
 #include "AzerothFriendNavHops.h"
 #include "AzerothFriendPlayerbotActions.h"
 #include "AzerothFriendPostureSelector.h"
@@ -79,6 +80,87 @@ namespace
                 std::chrono::system_clock::now().time_since_epoch())
                 .count());
     }
+
+    uint32_t CurrentUtcDayKey() noexcept
+    {
+        std::time_t const now = std::time(nullptr);
+        std::tm utcTm{};
+#if defined(_WIN32)
+        if (gmtime_s(&utcTm, &now) != 0)
+            return 0U;
+#else
+        if (!gmtime_r(&now, &utcTm))
+            return 0U;
+#endif
+        return static_cast<uint32_t>((utcTm.tm_year + 1900) * 10000 +
+                                     (utcTm.tm_mon + 1) * 100 +
+                                     utcTm.tm_mday);
+    }
+
+    double EstimateProviderCostUsd(Json const& response)
+    {
+        auto readCount = [](Json const& object, char const* key) -> int64
+        {
+            auto const value = object.find(key);
+            if (value == object.end() || !value->is_number_integer())
+                return -1;
+            if (*value < 0 || *value > 2147483647)
+                return -1;
+            return value->get<int64>();
+        };
+
+        auto const usage = response.find("usage");
+        if (usage != response.end() && usage->is_object())
+        {
+            auto const explicitCost = usage->find("cost");
+            if (explicitCost != usage->end() && explicitCost->is_number())
+            {
+                double const c = explicitCost->get<double>();
+                if (std::isfinite(c) && c >= 0.0)
+                    return c;
+            }
+            auto const input = readCount(*usage, "input_tokens");
+            auto const output = readCount(*usage, "output_tokens");
+            auto const prompt = input >= 0 ? input : readCount(*usage, "prompt_tokens");
+            auto const completion = output >= 0 ? output : readCount(*usage, "completion_tokens");
+            if (prompt >= 0 || completion >= 0)
+            {
+                double const p = static_cast<double>(std::max<int64>(0, prompt));
+                double const c = static_cast<double>(std::max<int64>(0, completion));
+                return (p * 0.00015 + c * 0.00060) / 1000.0;
+            }
+        }
+
+        auto const geminiUsage = response.find("usageMetadata");
+        if (geminiUsage != response.end() && geminiUsage->is_object())
+        {
+            auto const prompt = readCount(*geminiUsage, "promptTokenCount");
+            auto const completion = readCount(*geminiUsage, "candidatesTokenCount");
+            if (prompt >= 0 || completion >= 0)
+            {
+                double const p = static_cast<double>(std::max<int64>(0, prompt));
+                double const c = static_cast<double>(std::max<int64>(0, completion));
+                return (p * 0.00015 + c * 0.00060) / 1000.0;
+            }
+        }
+
+        auto const ollamaPrompt = readCount(response, "prompt_eval_count");
+        auto const ollamaCompletion = readCount(response, "eval_count");
+        if (ollamaPrompt >= 0 || ollamaCompletion >= 0)
+        {
+            // Local Ollama inference is treated as zero marginal USD spend.
+            return 0.0;
+        }
+
+        return 0.0;
+    }
+
+    // Captured on the world thread in CaptureConfigSnapshot() to avoid worker-thread reads
+    // of sAzerothFriendConfig->autonomyFreeRoam (NativeProviderConfigSnapshot lives in .h).
+    std::atomic<bool> s_capturedAutonomyFreeRoam{true};
+    std::atomic<uint64_t> s_seenPlanningModeGen{0};
+    constexpr size_t kMaxLastReflectedPostures = 1024;
+    std::unordered_map<uint64, std::string> s_lastReflectedPosture;
 
     std::string FormatProviderTokenUsage(Json const& response)
     {
@@ -171,7 +253,7 @@ namespace
 
         size_t const maxFriendly = std::max<size_t>(2, maxVisibleEntities / 2);
         size_t const maxHostile = std::max<size_t>(2, maxVisibleEntities / 2);
-        bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
+        bool const freeRoam = s_capturedAutonomyFreeRoam.load(std::memory_order_acquire);
         float const hostileDist = freeRoam
             ? std::max(80.0f, sAzerothFriendConfig->scanRadius)
             : std::max(10.0f, std::min(60.0f, sAzerothFriendConfig->scanRadius));
@@ -997,6 +1079,7 @@ namespace
 
     NativeProviderConfigSnapshot CaptureConfigSnapshot()
     {
+        s_capturedAutonomyFreeRoam.store(sAzerothFriendConfig->autonomyFreeRoam, std::memory_order_release);
         NativeProviderConfigSnapshot cfg;
         cfg.enabled = sAzerothFriendConfig->nativeModeEnable;
         cfg.providerUrl = sAzerothFriendConfig->nativeModeProviderUrl;
@@ -2184,6 +2267,25 @@ namespace
         }
         if (!snap.personality.empty())
             userState["personality"] = snap.personality;
+        if (AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false))
+        {
+            auto const brainProfile = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().GetProfile(snap.botGuid);
+            auto const& bp = brainProfile.personality;
+            userState["living_brain"] = {
+                {"autonomy_level", AzerothFriend::LivingBrain::AutonomyLevelToString(brainProfile.autonomy)},
+                {"mood", SanitizeUtf8(brainProfile.mood)},
+                {"confidence", brainProfile.confidence},
+                {"last_activity", SanitizeUtf8(brainProfile.lastActivity)},
+                {"personality_top", {
+                    {"courage", bp.courage},
+                    {"curiosity", bp.curiosity},
+                    {"sociability", bp.sociability},
+                    {"loyalty", bp.loyalty},
+                    {"caution", bp.caution},
+                    {"ambition", bp.ambition}
+                }}
+            };
+        }
         if (!snap.hostileNpcs.empty())
         {
             Json hostileArr = Json::array();
@@ -2671,6 +2773,7 @@ void NativeProviderService::CancelAndHandoffBot(uint32 botGuid, Player* bot, Bot
 
     AzerothFriendNavHops::ClearBot(botGuid);
     sAFPostureSelector->ClearPlannerRecommendation(botGuid);
+    s_lastReflectedPosture.erase(botGuid);
     state.activeInNative = false;
     state.planInProgress = false;
     state.hasPendingOwnerCommand = false;
@@ -2717,6 +2820,19 @@ void NativeProviderService::Update(uint32 diffMs)
 
     if (!_running.load())
         Start();
+
+    {
+        auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+        uint64_t const currentModeGen = rt.PlanningModeGeneration();
+        uint64_t seenModeGen = s_seenPlanningModeGen.load(std::memory_order_acquire);
+        if (currentModeGen != seenModeGen &&
+            s_seenPlanningModeGen.compare_exchange_strong(seenModeGen, currentModeGen, std::memory_order_acq_rel))
+        {
+            _generation.fetch_add(1, std::memory_order_release);
+            CancelAllHttp();
+            rt.Logs().Push("system", "Invalidated in-flight native plans after llm_planning mode change", AimmoNowMs());
+        }
+    }
 
     EvaluateFallbackPostures(diffMs);
     EvaluateProactiveLeader(diffMs);
@@ -2916,8 +3032,11 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
     _scheduleTimerMs = 0;
 
     NativeProviderConfigSnapshot const cfg = CaptureConfigSnapshot();
+    auto& aiMmoRt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+    bool const aiMmoEnabled = aiMmoRt.Flags().Get("enable", false);
+    if (aiMmoEnabled)
     {
-        auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+        auto& rt = aiMmoRt;
         uint64_t const aimmoNow = AimmoNowMs();
         static std::atomic<int> sLastSkipReason{0}; // 0=none, 1=local/disabled, 2=breaker, 3=budget, 4=panic
 
@@ -3323,6 +3442,18 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
             }
 
             bool queued = false;
+            bool quotaAllowed = true;
+            if (aiMmoEnabled)
+            {
+                uint64_t const aimmoNow = AimmoNowMs();
+                quotaAllowed = aiMmoRt.Quotas().TryConsume(rec.botGuid, rec.masterGuid, aimmoNow);
+                if (!quotaAllowed)
+                {
+                    aiMmoRt.RecordFallbackEvent(aimmoNow);
+                    aiMmoRt.Logs().Push("budget", "Native LLM request skipped (hourly quota reached)", aimmoNow);
+                }
+            }
+            if (quotaAllowed)
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 if (_inFlightBots.find(rec.botGuid) == _inFlightBots.end() && _requests.size() < kMaxNativeQueue)
@@ -3424,6 +3555,7 @@ void NativeProviderService::DrainResponses()
             return Trim(text);
         };
 
+        uint32 const prevConsecutiveFailures = state.consecutiveFailures;
         auto publishThought = [&](bool accepted, std::string const& planId = {}, std::string const& skipReason = {})
         {
             std::string const activeBracket = Lower(Trim(sAzerothFriendConfig->GetThinkingProfile().bracket));
@@ -3552,6 +3684,36 @@ void NativeProviderService::DrainResponses()
                 if (state.recentThoughts.size() > 3)
                     state.recentThoughts.erase(state.recentThoughts.begin());
             }
+            if (accepted && AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false))
+            {
+                bool postureChanged = false;
+                if (!resp.posture.empty() && PostureSelector::IsValidConcretePosture(resp.posture))
+                {
+                    auto pit = s_lastReflectedPosture.find(resp.botGuid);
+                    if (pit == s_lastReflectedPosture.end() || pit->second != resp.posture)
+                    {
+                        postureChanged = (pit != s_lastReflectedPosture.end());
+                        if (pit == s_lastReflectedPosture.end() && s_lastReflectedPosture.size() >= kMaxLastReflectedPostures)
+                            s_lastReflectedPosture.clear();
+                        s_lastReflectedPosture[resp.botGuid] = resp.posture;
+                    }
+                }
+                bool const recoveredFromFailure = prevConsecutiveFailures > 0;
+                if (postureChanged || recoveredFromFailure)
+                {
+                    AzerothFriend::LivingBrain::SignificantEvent ev;
+                    ev.botGuid = resp.botGuid;
+                    ev.peerGuid = liveControl.masterGuid;
+                    ev.eventType = recoveredFromFailure ? "failure_recovery" : "posture_change";
+                    ev.contextKey = postureChanged ? ("posture:" + resp.posture) : "native_plan";
+                    ev.detail = cleanThought;
+                    ev.succeeded = true;
+                    ev.importance = 3;
+                    ev.nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count());
+                    AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().ReflectOnEvent(ev);
+                }
+            }
             if (sAzerothFriendConfig->debugPromptTrace)
             {
                 PromptTraceEntry trace;
@@ -3601,6 +3763,13 @@ void NativeProviderService::DrainResponses()
             AzerothFriendShared::RecordDiagnostic("error", "native_plan", resp.botGuid,
                                                   resp.error.empty() ? summary : resp.error);
             sAFTacticalFeedback->RecordActionFeedback(resp.botGuid, "native_plan", false, summary);
+            if (AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false))
+            {
+                uint64_t const failNowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+                AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().RecordTacticalOutcome(
+                    resp.botGuid, "native_plan", false, "", summary, failNowMs);
+            }
             reportSkipped(summary.c_str());
             continue;
         }
@@ -3865,6 +4034,14 @@ void NativeProviderService::DrainResponses()
                     resp.botGuid, failedStepAction.empty() ? std::string("native_plan") : failedStepAction,
                     false, rejectReason);
             }
+            if (AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false))
+            {
+                uint64_t const rejectNowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+                AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().RecordTacticalOutcome(
+                    resp.botGuid, failedStepAction.empty() ? "native_plan" : failedStepAction,
+                    false, "", rejectReason, rejectNowMs);
+            }
             AzerothFriendShared::RecordDiagnostic("warn", "native_plan", resp.botGuid, rejectReason);
             reportSkipped(rejectReason.c_str());
             continue;
@@ -3973,6 +4150,23 @@ void NativeProviderService::DrainResponses()
         }
 
         publishThought(true, planId);
+        if (AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false))
+        {
+            uint64_t const brainNowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+            auto& livingBrain = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance();
+            livingBrain.EnsureProfile(resp.botGuid, liveControl.masterGuid, 0, brainNowMs);
+            std::string const goalType = resp.steps.empty() ? "posture" : resp.steps.front().actionType;
+            std::string const goalTitle = resp.thought.empty() ? goalType : SanitizeUtf8(resp.thought.substr(0, 96));
+            livingBrain.AddOrUpdateAmbition(
+                resp.botGuid,
+                AzerothFriend::LivingBrain::AmbitionHorizon::Immediate,
+                goalType,
+                planId,
+                goalTitle,
+                60,
+                brainNowMs);
+        }
         state.planInProgress = true;
         state.planInProgressUntil = now + static_cast<time_t>(std::max<uint32>(intervalSec, planBudget));
         state.nextAllowedPlanAt = now + static_cast<time_t>(intervalSec);
@@ -4113,8 +4307,9 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     }
 
     auto& aiMmoRt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+    bool const aiMmoEnabled = aiMmoRt.Flags().Get("enable", false);
     std::string activeModel = model;
-    if (aiMmoRt.Flags().Get("two_tier_models", true))
+    if (aiMmoEnabled && aiMmoRt.Flags().Get("two_tier_models", true))
     {
         std::string const fastModel = aiMmoRt.GetFastModel();
         std::string const reasoningModel = aiMmoRt.GetReasoningModel();
@@ -4137,7 +4332,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
     static thread_local std::string tls_cachedBracket;
     static thread_local bool tls_cachedFreeRoam = false;
     static thread_local std::string tls_cachedSystemPrompt;
-    bool const freeRoam = sAzerothFriendConfig->autonomyFreeRoam;
+    bool const freeRoam = s_capturedAutonomyFreeRoam.load(std::memory_order_acquire);
     if (tls_cachedSystemPrompt.empty() ||
         tls_cachedMaxPlanSteps != cfg.maxPlanSteps ||
         tls_cachedMaxTokens != cfg.maxTokens ||
@@ -4162,13 +4357,15 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         ? std::min<uint32>(4096u, baseTokens + reasoningHeadroom)
         : baseTokens;
 
-    bool const prefixCaching = aiMmoRt.Flags().Get("prompt_prefix_caching", true);
-    std::string const groundedBlock = SanitizeUtf8(aiMmoRt.BuildGroundedPromptBlock(
-        snap.botGuid,
-        AzerothFriend::AiMmo::MemoryAudience::Public,
-        0,
-        prefixCaching,
-        768));
+    bool const prefixCaching = aiMmoEnabled && aiMmoRt.Flags().Get("prompt_prefix_caching", true);
+    std::string const groundedBlock = aiMmoEnabled
+        ? SanitizeUtf8(aiMmoRt.BuildGroundedPromptBlock(
+              snap.botGuid,
+              AzerothFriend::AiMmo::MemoryAudience::Public,
+              0,
+              prefixCaching,
+              768))
+        : std::string();
 
     std::string userStateJson = userState.dump();
     if (!groundedBlock.empty())
@@ -4215,6 +4412,12 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         if (shouldAbort())
         {
             resp.error = "Native provider request aborted due to shutdown or reload.";
+            return resp;
+        }
+
+        if (aiMmoEnabled && aiMmoRt.IsPaidLlmPaused())
+        {
+            resp.error = "Native provider request skipped: paid LLM is paused (panic switch).";
             return resp;
         }
 
@@ -4266,6 +4469,12 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
             resp.error = "Native provider request aborted due to shutdown or reload.";
             return resp;
         }
+
+        if (aiMmoEnabled && aiMmoRt.IsPaidLlmPaused())
+        {
+            resp.error = "Native provider request skipped: paid LLM is paused (panic switch).";
+            return resp;
+        }
         client.set_connection_timeout(static_cast<time_t>(connectTimeoutSec), 0);
         client.set_read_timeout(static_cast<time_t>(requestTimeoutSec), 0);
         client.set_write_timeout(static_cast<time_t>(requestTimeoutSec), 0);
@@ -4308,8 +4517,9 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
                 transportError += "; check provider DNS, port and listening address from the mangosd network environment";
         }
 #endif
+        if (aiMmoEnabled)
         {
-            auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+            auto& rt = aiMmoRt;
             uint64_t const aimmoNow = AimmoNowMs();
             if (rt.ShouldRunNative("circuit_breaker"))
                 rt.Budget().RecordHttpStatus(status, aimmoNow);
@@ -4373,6 +4583,12 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         }
 
         resp.tokenUsage = FormatProviderTokenUsage(parsedResp);
+        if (aiMmoEnabled && aiMmoRt.ShouldRunNative("budget_ledger"))
+        {
+            double const estimatedCostUsd = EstimateProviderCostUsd(parsedResp);
+            if (estimatedCostUsd > 0.0)
+                aiMmoRt.Budget().RecordSpend(estimatedCostUsd, CurrentUtcDayKey(), snap.hasPendingOwnerCommand, AimmoNowMs());
+        }
         std::string const content = ExtractProviderContent(parsedResp);
         resp.rawResponse = SanitizeUtf8(RedactSecret((content.empty() ? responseBody : content).substr(0, 512), apiKey));
         if (content.empty())

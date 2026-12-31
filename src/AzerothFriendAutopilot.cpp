@@ -5,6 +5,7 @@
 #include "AzerothFriendProfessions.h"
 #include "AzerothFriendActionDispatcher.h"
 #include "AzerothFriendAiControl.h"
+#include "AzerothFriendAiMmoBridge.h"
 #include "AzerothFriendAutopilotSchema.h"
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
@@ -15,6 +16,7 @@
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendErrands.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLivingBrain.h"
 #include "AzerothFriendLootHistory.h"
 #include "AzerothFriendPlayerbot.h"
 #include "AzerothFriendProgress.h"
@@ -513,6 +515,8 @@ void AutopilotPlayerScript::OnDelete(ObjectGuid guid, uint32 /*accountId*/)
     AzerothFriendProfessions::ClearBot(guid.GetCounter());
     AzerothFriendHunt::ClearBot(guid.GetCounter());
     AzerothFriendNavHops::ClearBot(guid.GetCounter());
+    AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().ClearBot(guid.GetCounter());
+    AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().ClearBot(guid.GetCounter());
     AzerothFriendProgress::Forget(guid.GetRawValue());
 }
 

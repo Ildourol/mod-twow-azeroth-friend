@@ -14,6 +14,7 @@
 #include "AzerothFriendExpression.h"
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLivingBrain.h"
 #include "AzerothFriendLootHistory.h"
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
@@ -100,16 +101,14 @@ public:
         try
         {
             AzerothFriendNavHops::BeginWorldTick();
-            if (sAzerothFriendConfig->enable)
-            {
-                AzerothFriendBotQueue::DrainOnWorldUpdate();
-                AzerothFriend::DrainFieldCommands();
-            }
-            else
+            if (!sAzerothFriendConfig->enable)
             {
                 AzerothFriendBotQueue::ClearAll();
                 AzerothFriend::ClearFieldCommands();
+                return;
             }
+            AzerothFriendBotQueue::DrainOnWorldUpdate();
+            AzerothFriend::DrainFieldCommands();
             AzerothFriendBotController::UpdatePendingNpcInteractions(diff);
             AzerothFriendProfessions::Update(diff);
             AzerothFriendHunt::Update(diff);
@@ -126,7 +125,9 @@ public:
             if (s_aimmoDecayElapsed >= 300000)
             {
                 s_aimmoDecayElapsed = 0;
-                AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().RevertMarketBiases();
+                auto& rt = AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance();
+                if (rt.Flags().Get("enable", false))
+                    rt.RevertMarketBiases();
             }
 
             _environmentElapsed += diff;

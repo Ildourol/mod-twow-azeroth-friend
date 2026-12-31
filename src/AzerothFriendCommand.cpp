@@ -14,6 +14,7 @@
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendInspector.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendLivingBrain.h"
 #include "AzerothFriendLootHistory.h"
 #include "AzerothFriendMonitor.h"
 #include "AzerothFriendNativeProvider.h"
@@ -4858,9 +4859,11 @@ namespace
 
 static bool HandleAiMmo(ChatHandler* handler, char* args)
 {
-    Player* player = handler ? handler->GetSession()->GetPlayer() : nullptr;
-    if (!player)
+    WorldSession* session = handler ? handler->GetSession() : nullptr;
+    Player* player = session ? session->GetPlayer() : nullptr;
+    if (!session || !player)
         return false;
+    bool const isDeveloper = session->GetSecurity() >= SEC_DEVELOPER;
 
     auto const nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
@@ -4883,14 +4886,30 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
     splitFirst(raw, sub, rest);
     for (char& ch : sub) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
-    bool const isMutation = (sub == "flag" || sub == "set" || sub == "mode" || sub == "submode" ||
-                             sub == "gate" || sub == "reconcile" || sub == "clearlogs" ||
-                             sub == "panic" || sub == "condense");
-    if (isMutation && handler->GetSession()->GetSecurity() < SEC_DEVELOPER)
+    bool const isPlayerAllowedSub = (sub == "bot" || sub == "diary" || sub == "tool" ||
+                                     sub == "brain" || sub == "autonomy" || sub == "relationship");
+    if (!isDeveloper && !isPlayerAllowedSub)
     {
-        handler->SendSysMessage("[AI-MMO] Modifying global AI-MMO flags/options requires GM/developer access.");
+        handler->SendSysMessage("[AI-MMO] This subcommand requires GM/developer access.");
         return true;
     }
+
+    auto filterPayloadForRole = [isDeveloper](std::string const& payload) -> std::string {
+        if (isDeveloper)
+            return payload;
+        std::istringstream iss(payload);
+        std::ostringstream oss;
+        std::string line;
+        while (std::getline(iss, line))
+        {
+            if (line.rfind("CFG|", 0) == 0 ||
+                line.rfind("LOG|", 0) == 0 ||
+                line.rfind("GATES|", 0) == 0)
+                continue;
+            oss << line << '\n';
+        }
+        return oss.str();
+    };
 
     uint64_t targetGuid = 0;
     Player* targetBot = nullptr;
@@ -5015,7 +5034,19 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
             handler->SendSysMessage("Usage: .af aimmo diary <botName> [filter]");
             return true;
         }
-        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        if (!isDeveloper)
+        {
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
+        }
+        else if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
         {
             targetBot = p;
             targetGuid = p->GetObjectGuid().GetCounter();
@@ -5029,20 +5060,20 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
             handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
             return true;
         }
-        std::string payload = rt.BuildAddonTelemetryPayload(targetGuid, nowMs, filter);
-        auto const entries = rt.Diary().GetEntries(targetGuid, 0, filter, 12);
-        std::ostringstream ds;
-        if (!payload.empty() && payload.back() != '\n')
-            ds << '\n';
-        for (auto const& e : entries)
+        std::string const payload = filterPayloadForRole(
+            rt.BuildAddonTelemetryPayload(targetGuid, nowMs, isDeveloper ? filter : ""));
+        unsigned diaryCount = 0;
         {
-            ds << "DIARY|id=" << e.id << "|type=" << e.entryType << "|mood=" << e.mood
-               << "|imp=" << static_cast<unsigned>(e.importance) << "|zone=" << e.zoneName
-               << "|tags=" << e.tags << "|title=" << e.title << "|body=" << e.body << '\n';
+            std::istringstream iss(payload);
+            std::string line;
+            while (std::getline(iss, line))
+            {
+                if (line.rfind("DIARY|", 0) == 0)
+                    ++diaryCount;
+            }
         }
-        payload += ds.str();
         AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", payload, player);
-        handler->PSendSysMessage("[AI-MMO] Diary synced for %s (%u entries).", botName.c_str(), static_cast<unsigned>(entries.size()));
+        handler->PSendSysMessage("[AI-MMO] Diary synced for %s (%u entries).", botName.c_str(), diaryCount);
         return true;
     }
     else if (sub == "condense")
@@ -5094,14 +5125,27 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
             handler->SendSysMessage("Usage: .af aimmo tool <botName> <toolName> [targetGuid] [note]");
             return true;
         }
-        if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        if (!isDeveloper)
         {
-            targetBot = p;
-            targetGuid = p->GetObjectGuid().GetCounter();
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
         }
         else
         {
-            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+            targetBot = sObjectAccessor.FindPlayerByName(botName.c_str());
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [VALIDATION_ONLY] Bot '%s' is offline or not found.", botName.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
         }
 
         uint64_t argTargetGuid = 0;
@@ -5132,8 +5176,9 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
 
         if (!rt.Flags().Get("tool_calls", true))
         {
-            rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=tool_calls_disabled", nowMs);
-            handler->PSendSysMessage("[AI-MMO] Tool '%s' REJECTED for %s (tool_calls_disabled).",
+            if (isDeveloper)
+                rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=tool_calls_disabled", nowMs);
+            handler->PSendSysMessage("[AI-MMO] [VALIDATION_ONLY] Tool '%s' REJECTED for %s (tool_calls_disabled).",
                                      toolName.c_str(), botName.c_str());
         }
         else
@@ -5143,15 +5188,16 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
             req.targetGuid = argTargetGuid;
             req.toolName = toolName;
             req.note = note;
-            req.inCombat = targetBot ? targetBot->IsInCombat() : false;
+            req.inCombat = targetBot->IsInCombat();
             req.nowMs = nowMs;
 
             auto const vr = rt.Tools().ValidateAndRecord(req);
             if (vr.allowed)
             {
                 char const* canon = AzerothFriend::AiMmo::AllowedToolActionToString(vr.action);
-                rt.Logs().Push("decision", "Tool OK bot=" + botName + " tool=" + canon, nowMs);
-                handler->PSendSysMessage("[AI-MMO] Tool '%s' ALLOWED for %s (target=%llu)%s%s.",
+                if (isDeveloper)
+                    rt.Logs().Push("decision", "Tool OK bot=" + botName + " tool=" + canon, nowMs);
+                handler->PSendSysMessage("[AI-MMO] [VALIDATION_ONLY] Tool '%s' ALLOWED for %s (no in-game action dispatched; target=%llu)%s%s.",
                                          canon, botName.c_str(),
                                          static_cast<unsigned long long>(argTargetGuid),
                                          vr.sanitizedNote.empty() ? "" : " note=",
@@ -5159,23 +5205,199 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
             }
             else
             {
-                rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=" + vr.rejectReason, nowMs);
-                handler->PSendSysMessage("[AI-MMO] Tool '%s' REJECTED for %s (%s).",
+                if (isDeveloper)
+                    rt.Logs().Push("decision", "Tool REJECTED bot=" + botName + " tool=" + toolName + " reason=" + vr.rejectReason, nowMs);
+                handler->PSendSysMessage("[AI-MMO] [VALIDATION_ONLY] Tool '%s' REJECTED for %s (%s).",
                                          toolName.c_str(), botName.c_str(), vr.rejectReason.c_str());
             }
         }
     }
-    else if (sub == "bot" && !rest.empty())
+    else if (sub == "brain")
     {
-        if (Player* p = sObjectAccessor.FindPlayerByName(rest.c_str()))
+        std::string botName, extra;
+        splitFirst(rest, botName, extra);
+        if (botName.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo brain <botName>");
+            return true;
+        }
+        if (!isDeveloper)
+        {
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
+        }
+        else if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
         {
             targetBot = p;
             targetGuid = p->GetObjectGuid().GetCounter();
         }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+        if (targetGuid == 0)
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
+            return true;
+        }
+        auto const lines = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().BuildBrainInspectorLines(targetGuid, nowMs);
+        std::ostringstream oss;
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            if (i > 0)
+                oss << '\n';
+            oss << lines[i];
+        }
+        AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", oss.str(), player);
+        handler->PSendSysMessage("[AI-MMO] Brain inspector synced for %s (%u lines).",
+                                 botName.c_str(), static_cast<unsigned>(lines.size()));
+        return true;
+    }
+    else if (sub == "autonomy")
+    {
+        std::string botName, levelStr;
+        splitFirst(rest, botName, levelStr);
+        if (botName.empty() || levelStr.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo autonomy <botName> <0..4|manual|assisted|semi_autonomous|autonomous|living_player>");
+            return true;
+        }
+        if (!isDeveloper)
+        {
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
+        }
+        else if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+        if (targetGuid == 0)
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
+            return true;
+        }
+        AzerothFriend::LivingBrain::AutonomyLevel level = AzerothFriend::LivingBrain::AutonomyLevel::SemiAutonomous;
+        if (!AzerothFriend::LivingBrain::TryParseAutonomyLevel(levelStr, level))
+        {
+            handler->SendSysMessage("Usage: .af aimmo autonomy <botName> <0..4|manual|assisted|semi_autonomous|autonomous|living_player>");
+            return true;
+        }
+        auto& livingBrain = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance();
+        livingBrain.SetAutonomyLevel(targetGuid, level, nowMs);
+        char const* levelName = AzerothFriend::LivingBrain::AutonomyLevelToString(level);
+        handler->PSendSysMessage("[AI-MMO] Autonomy level for %s set to %u (%s).",
+                                 botName.c_str(), static_cast<unsigned>(level), levelName);
+        return true;
+    }
+    else if (sub == "relationship")
+    {
+        std::string botName, extra;
+        splitFirst(rest, botName, extra);
+        if (botName.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo relationship <botName>");
+            return true;
+        }
+        if (!isDeveloper)
+        {
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, botName, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
+        }
+        else if (Player* p = sObjectAccessor.FindPlayerByName(botName.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            targetGuid = static_cast<uint64_t>(std::strtoull(botName.c_str(), nullptr, 10));
+        }
+        if (targetGuid == 0)
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", botName.c_str());
+            return true;
+        }
+        auto const rels = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().GetRelationships(targetGuid, 12);
+        auto pctOf = [](float v) -> int {
+            return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 100.0f));
+        };
+        std::ostringstream oss;
+        for (size_t i = 0; i < rels.size(); ++i)
+        {
+            auto const& r = rels[i];
+            if (i > 0)
+                oss << '\n';
+            oss << "REL|peer=" << r.peerGuid
+                << "|kind=" << r.peerKind
+                << "|fam=" << pctOf(r.familiarity)
+                << "|trust=" << pctOf(r.trust)
+                << "|friend=" << pctOf(r.friendship)
+                << "|shared=" << r.sharedExperiences;
+        }
+        AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", oss.str(), player);
+        handler->PSendSysMessage("[AI-MMO] Relationships synced for %s (%u entries).",
+                                 botName.c_str(), static_cast<unsigned>(rels.size()));
+        return true;
+    }
+    else if (sub == "bot")
+    {
+        if (rest.empty())
+        {
+            handler->SendSysMessage("Usage: .af aimmo bot <botName>");
+            return true;
+        }
+        if (!isDeveloper)
+        {
+            std::string denyReason;
+            targetBot = ResolveVerifiedOwnedBot(handler, player, rest, denyReason);
+            if (!targetBot)
+            {
+                handler->PSendSysMessage("[AI-MMO] [Denied]: %s",
+                    denyReason.empty() ? "Owned bot not found." : denyReason.c_str());
+                return true;
+            }
+            targetGuid = targetBot->GetObjectGuid().GetCounter();
+        }
+        else if (Player* p = sObjectAccessor.FindPlayerByName(rest.c_str()))
+        {
+            targetBot = p;
+            targetGuid = p->GetObjectGuid().GetCounter();
+        }
+        else
+        {
+            handler->PSendSysMessage("[AI-MMO] Bot '%s' not found.", rest.c_str());
+            return true;
+        }
     }
 
-    std::string const logFilter = (sub == "logs") ? rest : "";
-    std::string const payload = rt.BuildAddonTelemetryPayload(targetGuid, nowMs, logFilter);
+    std::string const logFilter = (isDeveloper && sub == "logs") ? rest : "";
+    std::string const payload = filterPayloadForRole(rt.BuildAddonTelemetryPayload(targetGuid, nowMs, logFilter));
     AzerothFriendShared::SendTelemetry(targetBot ? targetBot : player, "FRIEND_AIMMO", payload, player);
     if (sub.empty() || sub == "status")
         handler->SendSysMessage("[AI-MMO] Telemetry synced to AzerothFriendUI (/afai).");
@@ -5198,7 +5420,7 @@ std::vector<ChatCommand> AzerothFriendCommandScript::GetCommands() const
     };
 static ChatCommand azerothFriendSubCommandTable[] = {
         moduleCommand("guide", SEC_PLAYER, "Syntax: .azerothfriend guide", &HandleGuide),
-        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|tool <bot> <toolName> [targetGuid] [note]|logs [filter]|clearlogs>", &HandleAiMmo),
+        moduleCommand("aimmo", SEC_PLAYER, "Syntax: .azerothfriend aimmo <status|bot <name>|brain <bot>|autonomy <bot> <0..4|name>|relationship <bot>|flag <name> <on|off>|set <key> <val>|mode <native|python|hybrid|local>|submode <sys> <inherit|native|python|local>|gate <name> <status> [note]|reconcile <bot> <id>|panic <on|off>|diary <bot> [filter]|condense <bot>|tool <bot> <toolName> [targetGuid] [note]|logs [filter]|clearlogs>", &HandleAiMmo),
         moduleCommand("bots", SEC_PLAYER, "Syntax: .azerothfriend bots", &HandleBots),
         moduleCommand("bot", SEC_PLAYER, "Syntax: .azerothfriend bot <name> <status|follow|stay|attack|stop|strategy> [arg]", &HandleBotAction),
         moduleCommand("mode", SEC_PLAYER, "Syntax: .azerothfriend mode <botName> <combat|travel|idle|social|automatic>", &HandleMode),
