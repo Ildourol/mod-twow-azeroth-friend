@@ -3,6 +3,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
+#include "AzerothFriendBrainPersistence.h"
 #include "AzerothFriendCommand.h"
 #include "AzerothFriendCompat.h"
 #include "AzerothFriendConfig.h"
@@ -2908,10 +2909,13 @@ void AzerothFriendPlayerScript::OnLogin(Player* player)
     if (!player)
         return;
 
+    uint32 const lowGuid = player->GetObjectGuid().GetCounter();
     if (WorldSession* session = player->GetSession())
     {
         if (!session->IsHeadless())
             AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
+        else
+            AzerothFriend::BrainPersistence::LoadBotState(lowGuid);
     }
 }
 
@@ -2920,10 +2924,17 @@ void AzerothFriendPlayerScript::OnLogout(Player* player)
     if (!player)
         return;
 
-    AzerothFriendProfessions::ClearBot(player->GetObjectGuid().GetCounter());
-    AzerothFriendHunt::ClearBot(player->GetObjectGuid().GetCounter());
-    AzerothFriendBotController::CancelAttackPack(player->GetObjectGuid().GetCounter());
-    AzerothFriendNavHops::ClearBot(player->GetObjectGuid().GetCounter());
+    uint32 const lowGuid = player->GetObjectGuid().GetCounter();
+    if (WorldSession* session = player->GetSession())
+    {
+        if (session->IsHeadless())
+            AzerothFriend::BrainPersistence::SaveBotState(lowGuid);
+    }
+
+    AzerothFriendProfessions::ClearBot(lowGuid);
+    AzerothFriendHunt::ClearBot(lowGuid);
+    AzerothFriendBotController::CancelAttackPack(lowGuid);
+    AzerothFriendNavHops::ClearBot(lowGuid);
     AzerothFriendBotQueue::PurgeForGuid(player->GetObjectGuid());
     AzerothFriend::PurgeFieldCommands(player->GetObjectGuid());
 }

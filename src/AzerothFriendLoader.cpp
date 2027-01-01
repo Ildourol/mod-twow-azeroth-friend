@@ -5,6 +5,7 @@
 #include "AzerothFriendBotAdapter.h"
 #include "AzerothFriendBotController.h"
 #include "AzerothFriendBotQueue.h"
+#include "AzerothFriendBrainPersistence.h"
 #include "AzerothFriendBuffs.h"
 #include "AzerothFriendChatHook.h"
 #include "AzerothFriendCommand.h"
@@ -63,6 +64,7 @@ public:
         SyncAutopilotRuntime();
         sAFLiveState->Start();
         sAFNativeProvider->Start();
+        AzerothFriend::BrainPersistence::LoadGlobalState();
         AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Logs().Push(
             "system", "Module initialized",
             static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -130,6 +132,14 @@ public:
                     rt.RevertMarketBiases();
             }
 
+            static uint32 s_brainPersistElapsed = 0;
+            s_brainPersistElapsed += diff;
+            if (s_brainPersistElapsed >= 300000)
+            {
+                s_brainPersistElapsed = 0;
+                AzerothFriend::BrainPersistence::SaveAllLoadedBots();
+            }
+
             _environmentElapsed += diff;
             if (_environmentElapsed < 1000)
                 return;
@@ -178,6 +188,7 @@ public:
         sAFDispatcher->Shutdown();
         Autopilot_SaveAll();
         Autopilot_Off();
+        AzerothFriend::BrainPersistence::SaveAllLoadedBots();
         sAFLiveState->Stop();
     }
 
