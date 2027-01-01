@@ -354,6 +354,8 @@ public:
     void RevertAll();
 
     double GetBias(uint32_t itemId) const;
+    std::vector<std::pair<uint32_t, double>> SnapshotAll() const;
+    void ImportItem(uint32_t itemId, double bias);
     std::size_t TrackedItemCount() const noexcept;
     double MeanAbsoluteBias() const noexcept;
     void Clear();
@@ -417,6 +419,7 @@ public:
     void RecordHttpStatus(int httpStatus, uint64_t nowMs);
 
     void ResetBreaker();
+    void ImportState(uint32_t utcDayKey, double spentUsd);
     BudgetSnapshot Snapshot(uint64_t nowMs) const;
 
     static bool IsBreakerHttpStatus(int httpStatus) noexcept;
@@ -469,6 +472,7 @@ public:
 
     RollupTotals Totals(uint64_t nowMs) const noexcept;
     std::array<HourlyBucket, kBucketCount> SnapshotBuckets(uint64_t nowMs) const noexcept;
+    void ImportBucket(const HourlyBucket& bucket) noexcept;
     void Clear() noexcept;
 
 private:
@@ -847,6 +851,13 @@ public:
                                        std::string_view typeFilter = "",
                                        std::size_t maxCount = 24) const;
 
+    // Unfiltered by peerGuid; returns up to maxCount newest entries in chronological order.
+    std::vector<DiaryEntry> GetAllEntriesForBot(uint64_t botGuid,
+                                                std::size_t maxCount = kMaxEntriesPerBot) const;
+
+    // Hydrates an entry directly from persistence, preserving ID/timestamp and advancing m_nextId.
+    void ImportEntry(const DiaryEntry& entry);
+
     std::string BuildPromptContext(uint64_t botGuid,
                                    uint64_t peerGuid = 0,
                                    std::size_t maxBytes = 420) const;
@@ -976,6 +987,9 @@ public:
 
     // Drive & profile helpers
     SyntheticProfile EnsureProfile(uint64_t botGuid, uint32_t level = 1, uint32_t roleHint = 0);
+    SyntheticProfile GetProfile(uint64_t botGuid) const;
+    void ImportDrives(uint64_t botGuid, LifeArc arc, const DriveVector& drives, uint32_t twinkBracket);
+    std::vector<uint64_t> GetLoadedBotGuids() const;
     DriveVector GetDrives(uint64_t botGuid);
     void ApplyDriveOutcome(uint64_t botGuid, const DriveVector& delta, float learningRate = 0.15f);
 
@@ -1007,6 +1021,8 @@ public:
     bool ObserveMarketPrice(uint32_t itemId, double percentDeltaFromBaseline, bool sellerIsAhBot);
     void RevertMarketBiases();
     double GetMarketBias(uint32_t itemId) const;
+    std::vector<std::pair<uint32_t, double>> SnapshotMarketBiases() const;
+    void ImportMarketBias(uint32_t itemId, double bias);
 
     // Budget ledger (internally thread-safe)
     BudgetLedger& Budget() noexcept { return m_budget; }
@@ -1098,6 +1114,8 @@ public:
     void RecordFailureEvent(uint64_t nowMs);
     void RecordFallbackEvent(uint64_t nowMs);
     RollupTotals GetRollupTotals(uint64_t nowMs) const;
+    std::array<HourlyBucket, HourlyActivityRollup::kBucketCount> SnapshotRollupBuckets(uint64_t nowMs) const;
+    void ImportRollupBucket(const HourlyBucket& bucket);
 
     // Privacy-safe diagnostics lines (DRIVES|..., PROVENANCE|..., RECEIPT|...,
     // EWMA|..., BUDGET|..., ROLLUP|...). Contains zero secrets or raw prompts.

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <unordered_set>
 
 namespace AzerothFriend
 {
@@ -136,6 +137,36 @@ const char* MemoryCategoryToString(MemoryCategory cat) noexcept
     }
 }
 
+bool TryParseMemoryCategory(std::string_view raw, MemoryCategory& out) noexcept
+{
+    if (EqualsIgnoreCaseAscii(raw, "working"))
+    {
+        out = MemoryCategory::Working;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "episodic"))
+    {
+        out = MemoryCategory::Episodic;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "semantic"))
+    {
+        out = MemoryCategory::Semantic;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "social"))
+    {
+        out = MemoryCategory::Social;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "tactical"))
+    {
+        out = MemoryCategory::Tactical;
+        return true;
+    }
+    return false;
+}
+
 const char* MemoryProvenanceToString(MemoryProvenance prov) noexcept
 {
     switch (prov)
@@ -146,6 +177,31 @@ const char* MemoryProvenanceToString(MemoryProvenance prov) noexcept
         case MemoryProvenance::LlmHypothesis: return "llm_hypothesis";
         default: return "verified_event";
     }
+}
+
+bool TryParseMemoryProvenance(std::string_view raw, MemoryProvenance& out) noexcept
+{
+    if (EqualsIgnoreCaseAscii(raw, "verified_event"))
+    {
+        out = MemoryProvenance::VerifiedEvent;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "player_info"))
+    {
+        out = MemoryProvenance::PlayerInfo;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "interpretation"))
+    {
+        out = MemoryProvenance::Interpretation;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "llm_hypothesis"))
+    {
+        out = MemoryProvenance::LlmHypothesis;
+        return true;
+    }
+    return false;
 }
 
 const char* AmbitionHorizonToString(AmbitionHorizon h) noexcept
@@ -159,6 +215,26 @@ const char* AmbitionHorizonToString(AmbitionHorizon h) noexcept
     }
 }
 
+bool TryParseAmbitionHorizon(std::string_view raw, AmbitionHorizon& out) noexcept
+{
+    if (EqualsIgnoreCaseAscii(raw, "immediate"))
+    {
+        out = AmbitionHorizon::Immediate;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "short_term"))
+    {
+        out = AmbitionHorizon::ShortTerm;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "long_term"))
+    {
+        out = AmbitionHorizon::LongTerm;
+        return true;
+    }
+    return false;
+}
+
 const char* AmbitionStatusToString(AmbitionStatus s) noexcept
 {
     switch (s)
@@ -170,6 +246,36 @@ const char* AmbitionStatusToString(AmbitionStatus s) noexcept
         case AmbitionStatus::Cancelled: return "cancelled";
         default: return "active";
     }
+}
+
+bool TryParseAmbitionStatus(std::string_view raw, AmbitionStatus& out) noexcept
+{
+    if (EqualsIgnoreCaseAscii(raw, "active"))
+    {
+        out = AmbitionStatus::Active;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "suspended"))
+    {
+        out = AmbitionStatus::Suspended;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "completed"))
+    {
+        out = AmbitionStatus::Completed;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "failed"))
+    {
+        out = AmbitionStatus::Failed;
+        return true;
+    }
+    if (EqualsIgnoreCaseAscii(raw, "cancelled"))
+    {
+        out = AmbitionStatus::Cancelled;
+        return true;
+    }
+    return false;
 }
 
 PersonalityVector InitialPersonalityFor(uint64_t botGuid, uint32_t roleHint) noexcept
@@ -629,6 +735,19 @@ TacticalExperience LivingBrainRuntime::GetTacticalExperience(uint64_t botGuid, s
     TacticalExperience empty{};
     empty.contextKey = key;
     return empty;
+}
+
+std::vector<TacticalExperience> LivingBrainRuntime::GetAllTactics(uint64_t botGuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<TacticalExperience> out;
+    auto botIt = m_tactics.find(botGuid);
+    if (botIt == m_tactics.end())
+        return out;
+    out.reserve(botIt->second.size());
+    for (const auto& kv : botIt->second)
+        out.push_back(kv.second);
+    return out;
 }
 
 bool LivingBrainRuntime::IsContextOnFailureCooldown(uint64_t botGuid, std::string_view contextKey, uint64_t nowMs) const
@@ -1148,6 +1267,174 @@ std::vector<std::string> LivingBrainRuntime::BuildBrainInspectorLines(uint64_t b
     }
 
     return lines;
+}
+
+std::vector<uint64_t> LivingBrainRuntime::GetLoadedBotGuids() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unordered_set<uint64_t> unique;
+    for (const auto& kv : m_profiles)
+        unique.insert(kv.first);
+    for (const auto& kv : m_relationships)
+        unique.insert(kv.first);
+    for (const auto& kv : m_memories)
+        unique.insert(kv.first);
+    for (const auto& kv : m_tactics)
+        unique.insert(kv.first);
+    for (const auto& kv : m_ambitions)
+        unique.insert(kv.first);
+    std::vector<uint64_t> out;
+    out.reserve(unique.size());
+    for (uint64_t guid : unique)
+        out.push_back(guid);
+    return out;
+}
+
+void LivingBrainRuntime::ImportProfile(const CompanionBrainProfile& profile)
+{
+    if (profile.botGuid == 0ULL)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    CompanionBrainProfile copy = profile;
+    copy.mood = SanitizeField(copy.mood.empty() ? "neutral" : copy.mood, 24);
+    copy.confidence = Clamp01(copy.confidence);
+    ClampPersonality(copy.personality);
+    ClampNeeds(copy.needs);
+    m_profiles[copy.botGuid] = std::move(copy);
+}
+
+void LivingBrainRuntime::ImportRelationship(const RelationshipState& rel)
+{
+    if (rel.botGuid == 0ULL || rel.peerGuid == 0ULL)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto& peerMap = m_relationships[rel.botGuid];
+    if (peerMap.find(rel.peerGuid) == peerMap.end() && peerMap.size() >= kMaxRelationshipsPerBot)
+    {
+        auto oldestIt = peerMap.begin();
+        for (auto scan = peerMap.begin(); scan != peerMap.end(); ++scan)
+        {
+            if (scan->second.lastInteractionMs < oldestIt->second.lastInteractionMs)
+                oldestIt = scan;
+        }
+        peerMap.erase(oldestIt);
+    }
+    RelationshipState copy = rel;
+    copy.peerKind = SanitizeField(copy.peerKind.empty() ? "player" : copy.peerKind, 24);
+    copy.familiarity = Clamp01(copy.familiarity);
+    copy.trust = Clamp01(copy.trust);
+    copy.loyalty = Clamp01(copy.loyalty);
+    copy.friendship = Clamp01(copy.friendship);
+    copy.respect = Clamp01(copy.respect);
+    peerMap[copy.peerGuid] = std::move(copy);
+}
+
+void LivingBrainRuntime::ImportMemory(const BrainMemoryEntry& entry)
+{
+    if (entry.botGuid == 0ULL)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    BrainMemoryEntry copy = entry;
+    if (copy.id >= m_nextMemoryId)
+        m_nextMemoryId = copy.id + 1ULL;
+    copy.confidence = Clamp01(copy.confidence);
+    copy.importance = std::clamp<uint8_t>(copy.importance, 1, 5);
+    copy.summary = SanitizeField(copy.summary, 320);
+    copy.tags = SanitizeField(copy.tags, 160);
+
+    auto& q = m_memories[copy.botGuid];
+    if (copy.id != 0ULL)
+    {
+        for (auto& existing : q)
+        {
+            if (existing.id == copy.id)
+            {
+                existing = std::move(copy);
+                return;
+            }
+        }
+    }
+    q.push_back(std::move(copy));
+    while (q.size() > kMaxMemoriesPerBot)
+    {
+        auto victim = q.begin();
+        for (auto scan = q.begin(); scan != q.end(); ++scan)
+        {
+            if (scan->importance < victim->importance)
+                victim = scan;
+        }
+        q.erase(victim);
+    }
+}
+
+void LivingBrainRuntime::ImportTacticalExperience(uint64_t botGuid, const TacticalExperience& exp)
+{
+    if (botGuid == 0ULL || exp.contextKey.empty())
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto& botMap = m_tactics[botGuid];
+    const std::string key = SanitizeField(exp.contextKey, 96);
+    if (botMap.find(key) == botMap.end() && botMap.size() >= kMaxTacticsPerBot)
+    {
+        auto oldestIt = botMap.begin();
+        for (auto scan = botMap.begin(); scan != botMap.end(); ++scan)
+        {
+            if (scan->second.updatedMs < oldestIt->second.updatedMs)
+                oldestIt = scan;
+        }
+        botMap.erase(oldestIt);
+    }
+    TacticalExperience copy = exp;
+    copy.contextKey = key;
+    copy.confidence = Clamp01(copy.confidence);
+    copy.preferredStrategy = SanitizeField(copy.preferredStrategy, 64);
+    copy.lastOutcome = SanitizeField(copy.lastOutcome.empty() ? "unknown" : copy.lastOutcome, 24);
+    copy.lastFailureReason = SanitizeField(copy.lastFailureReason, 160);
+    botMap[key] = std::move(copy);
+}
+
+void LivingBrainRuntime::ImportAmbition(const CompanionAmbition& amb)
+{
+    if (amb.botGuid == 0ULL)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    CompanionAmbition copy = amb;
+    if (copy.id >= m_nextAmbitionId)
+        m_nextAmbitionId = copy.id + 1ULL;
+    copy.goalType = SanitizeField(copy.goalType, 32);
+    copy.targetRef = SanitizeField(copy.targetRef, 64);
+    copy.title = SanitizeField(copy.title, 120);
+    copy.priority = std::clamp<uint8_t>(copy.priority, 0, 100);
+    copy.progressPct = std::clamp<uint8_t>(copy.progressPct, 0, 100);
+    copy.resumeNote = SanitizeField(copy.resumeNote, 160);
+
+    auto& q = m_ambitions[copy.botGuid];
+    if (copy.id != 0ULL)
+    {
+        for (auto& existing : q)
+        {
+            if (existing.id == copy.id)
+            {
+                existing = std::move(copy);
+                return;
+            }
+        }
+    }
+    q.push_back(std::move(copy));
+    while (q.size() > kMaxAmbitionsPerBot)
+    {
+        auto victim = q.begin();
+        for (auto scan = q.begin(); scan != q.end(); ++scan)
+        {
+            const bool scanTerminal = (scan->status != AmbitionStatus::Active && scan->status != AmbitionStatus::Suspended);
+            const bool victimTerminal = (victim->status != AmbitionStatus::Active && victim->status != AmbitionStatus::Suspended);
+            if (scanTerminal && !victimTerminal)
+                victim = scan;
+            else if (scanTerminal == victimTerminal && scan->updatedMs < victim->updatedMs)
+                victim = scan;
+        }
+        q.erase(victim);
+    }
 }
 
 void LivingBrainRuntime::ClearBot(uint64_t botGuid)

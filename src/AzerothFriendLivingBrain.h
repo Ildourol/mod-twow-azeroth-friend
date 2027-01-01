@@ -137,7 +137,9 @@ enum class MemoryProvenance : uint8_t
 };
 
 const char* MemoryCategoryToString(MemoryCategory cat) noexcept;
+bool TryParseMemoryCategory(std::string_view raw, MemoryCategory& out) noexcept;
 const char* MemoryProvenanceToString(MemoryProvenance prov) noexcept;
+bool TryParseMemoryProvenance(std::string_view raw, MemoryProvenance& out) noexcept;
 
 struct BrainMemoryEntry
 {
@@ -192,7 +194,9 @@ enum class AmbitionStatus : uint8_t
 };
 
 const char* AmbitionHorizonToString(AmbitionHorizon h) noexcept;
+bool TryParseAmbitionHorizon(std::string_view raw, AmbitionHorizon& out) noexcept;
 const char* AmbitionStatusToString(AmbitionStatus s) noexcept;
+bool TryParseAmbitionStatus(std::string_view raw, AmbitionStatus& out) noexcept;
 
 struct CompanionAmbition
 {
@@ -358,6 +362,7 @@ public:
                                              std::string_view failureReason,
                                              uint64_t nowMs);
     TacticalExperience GetTacticalExperience(uint64_t botGuid, std::string_view contextKey) const;
+    std::vector<TacticalExperience> GetAllTactics(uint64_t botGuid) const;
     bool IsContextOnFailureCooldown(uint64_t botGuid, std::string_view contextKey, uint64_t nowMs) const;
 
     // Persistent ambitions with interrupt & resume
@@ -388,6 +393,14 @@ public:
 
     // Privacy-safe telemetry lines for addon Brain Inspector
     std::vector<std::string> BuildBrainInspectorLines(uint64_t botGuid, uint64_t nowMs) const;
+
+    // Persistence hydration/import API (preserves IDs, timestamps, counts, and exact state)
+    std::vector<uint64_t> GetLoadedBotGuids() const;
+    void ImportProfile(const CompanionBrainProfile& profile);
+    void ImportRelationship(const RelationshipState& rel);
+    void ImportMemory(const BrainMemoryEntry& entry);
+    void ImportTacticalExperience(uint64_t botGuid, const TacticalExperience& exp);
+    void ImportAmbition(const CompanionAmbition& amb);
 
     void ClearBot(uint64_t botGuid);
     void ResetAll();

@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <limits>
 #include <sstream>
+#include <unordered_set>
 #include <utility>
 
 namespace AzerothFriend
@@ -1034,6 +1035,22 @@ double EwmaMarketBias::GetBias(uint32_t itemId) const
     return (it == m_biasByItem.end()) ? 0.0 : it->second;
 }
 
+std::vector<std::pair<uint32_t, double>> EwmaMarketBias::SnapshotAll() const
+{
+    std::vector<std::pair<uint32_t, double>> out;
+    out.reserve(m_biasByItem.size());
+    for (const auto& kv : m_biasByItem)
+        out.emplace_back(kv.first, kv.second);
+    return out;
+}
+
+void EwmaMarketBias::ImportItem(uint32_t itemId, double bias)
+{
+    if (itemId == 0U || !std::isfinite(bias))
+        return;
+    m_biasByItem[itemId] = ClampDouble(bias, -m_maxBias, m_maxBias);
+}
+
 std::size_t EwmaMarketBias::TrackedItemCount() const noexcept
 {
     return m_biasByItem.size();
@@ -1193,6 +1210,13 @@ void BudgetLedger::ResetBreaker()
     m_breakerOpenUntilMs = 0;
 }
 
+void BudgetLedger::ImportState(uint32_t utcDayKey, double spentUsd)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_utcDayKey = utcDayKey;
+    m_spentUsd = std::isfinite(spentUsd) ? (std::max)(0.0, spentUsd) : 0.0;
+}
+
 BudgetSnapshot BudgetLedger::Snapshot(uint64_t nowMs) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1279,6 +1303,15 @@ HourlyActivityRollup::SnapshotBuckets(uint64_t nowMs) const noexcept
             out[i] = b;
     }
     return out;
+}
+
+void HourlyActivityRollup::ImportBucket(const HourlyBucket& bucket) noexcept
+{
+    if (bucket.hourIndex == 0ULL)
+        return;
+    HourlyBucket& slot = m_buckets[static_cast<std::size_t>(bucket.hourIndex % kBucketCount)];
+    if (slot.hourIndex == 0ULL || bucket.hourIndex >= slot.hourIndex)
+        slot = bucket;
 }
 
 void HourlyActivityRollup::Clear() noexcept
@@ -2236,6 +2269,68 @@ std::vector<DiaryEntry> CompanionDiary::GetEntries(uint64_t botGuid,
     return out;
 }
 
+std::vector<DiaryEntry> CompanionDiary::GetAllEntriesForBot(uint64_t botGuid, std::size_t maxCount) const
+{
+    std::vector<DiaryEntry> out;
+    if (botGuid == 0ULL || maxCount == 0U)
+        return out;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_entries.find(botGuid);
+    if (it == m_entries.end())
+        return out;
+
+    const auto& q = it->second;
+    const std::size_t start = (q.size() > maxCount) ? (q.size() - maxCount) : 0U;
+    out.reserve(q.size() - start);
+    for (std::size_t i = start; i < q.size(); ++i)
+        out.push_back(q[i]);
+    return out;
+}
+
+void CompanionDiary::ImportEntry(const DiaryEntry& entry)
+{
+    if (entry.botGuid == 0ULL)
+        return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    DiaryEntry copy = entry;
+    if (copy.id >= m_nextId)
+        m_nextId = copy.id + 1ULL;
+    copy.zoneName = SanitizeFreeText(copy.zoneName, 48U);
+    copy.mood = NormalizeDiaryMood(copy.mood);
+    copy.entryType = NormalizeDiaryType(copy.entryType);
+    copy.importance = ClampImportance(copy.importance);
+    copy.tags = SanitizeFreeText(copy.tags, 64U);
+    copy.title = SanitizeFreeText(copy.title, kMaxTitleChars);
+    copy.body = SanitizeFreeText(copy.body, kMaxBodyChars);
+
+    auto& q = m_entries[copy.botGuid];
+    if (copy.id != 0ULL)
+    {
+        for (auto& existing : q)
+        {
+            if (existing.id == copy.id)
+            {
+                existing = std::move(copy);
+                return;
+            }
+        }
+    }
+    while (q.size() >= kMaxEntriesPerBot)
+    {
+        auto victim = q.begin();
+        for (auto it = q.begin(); it != q.end(); ++it)
+        {
+            if (it->importance < victim->importance)
+                victim = it;
+        }
+        q.erase(victim);
+        ++m_totalPruned;
+    }
+    q.push_back(std::move(copy));
+}
+
 std::string CompanionDiary::BuildPromptContext(uint64_t botGuid,
                                                uint64_t peerGuid,
                                                std::size_t maxBytes) const
@@ -2574,6 +2669,51 @@ SyntheticProfile AiMmoBridgeRuntime::EnsureProfile(uint64_t botGuid, uint32_t le
     return profile;
 }
 
+SyntheticProfile AiMmoBridgeRuntime::GetProfile(uint64_t botGuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_profiles.find(botGuid);
+    if (it != m_profiles.end())
+        return it->second;
+    SyntheticProfile fallback{};
+    fallback.botGuid = botGuid;
+    return fallback;
+}
+
+void AiMmoBridgeRuntime::ImportDrives(uint64_t botGuid, LifeArc arc, const DriveVector& drives, uint32_t twinkBracket)
+{
+    if (botGuid == 0ULL)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    DriveVector normalized = drives;
+    NormalizeDrives(normalized);
+    m_drives[botGuid] = normalized;
+    auto& profile = m_profiles[botGuid];
+    if (profile.botGuid == 0ULL)
+        profile = BuildSyntheticProfile(botGuid, 1U, 0U);
+    profile.botGuid = botGuid;
+    profile.lifeArc = arc;
+    profile.initialDrives = normalized;
+    profile.twinkBracket = twinkBracket;
+}
+
+std::vector<uint64_t> AiMmoBridgeRuntime::GetLoadedBotGuids() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unordered_set<uint64_t> unique;
+    for (const auto& kv : m_profiles)
+        unique.insert(kv.first);
+    for (const auto& kv : m_drives)
+        unique.insert(kv.first);
+    for (const auto& kv : m_goalHierarchies)
+        unique.insert(kv.first);
+    std::vector<uint64_t> out;
+    out.reserve(unique.size());
+    for (uint64_t guid : unique)
+        out.push_back(guid);
+    return out;
+}
+
 DriveVector AiMmoBridgeRuntime::GetDrives(uint64_t botGuid)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -2686,6 +2826,18 @@ double AiMmoBridgeRuntime::GetMarketBias(uint32_t itemId) const
     return m_marketBias.GetBias(itemId);
 }
 
+std::vector<std::pair<uint32_t, double>> AiMmoBridgeRuntime::SnapshotMarketBiases() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_marketBias.SnapshotAll();
+}
+
+void AiMmoBridgeRuntime::ImportMarketBias(uint32_t itemId, double bias)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_marketBias.ImportItem(itemId, bias);
+}
+
 void AiMmoBridgeRuntime::RecordDecisionEvent(uint64_t nowMs)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -2714,6 +2866,19 @@ RollupTotals AiMmoBridgeRuntime::GetRollupTotals(uint64_t nowMs) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_rollup.Totals(nowMs);
+}
+
+std::array<HourlyBucket, HourlyActivityRollup::kBucketCount>
+AiMmoBridgeRuntime::SnapshotRollupBuckets(uint64_t nowMs) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rollup.SnapshotBuckets(nowMs);
+}
+
+void AiMmoBridgeRuntime::ImportRollupBucket(const HourlyBucket& bucket)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rollup.ImportBucket(bucket);
 }
 
 std::vector<std::string> AiMmoBridgeRuntime::BuildDiagnosticsLines(uint64_t botGuid, uint64_t nowMs) const
