@@ -575,7 +575,7 @@ namespace
             if (!it->isCommand)
                 continue;
             if (it->timestamp == 0)
-                return true;
+                return false;
             time_t const age = (now >= it->timestamp) ? (now - it->timestamp) : (it->timestamp - now);
             return age <= maxAgeSeconds;
         }
@@ -3501,8 +3501,7 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
 
         if (explicitLocal && state.hasPendingOwnerCommand && !HasRecentOwnerCommand(state.recentChat, std::time(nullptr)))
             state.hasPendingOwnerCommand = false;
-        if ((!state.hasPendingOwnerCommand && now < state.nextAllowedPlanAt) ||
-            (explicitLocal && HasRecentOwnerCommand(state.recentChat, std::time(nullptr))))
+        if (!state.hasPendingOwnerCommand && now < state.nextAllowedPlanAt)
             continue;
 
         {
@@ -3586,8 +3585,14 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
                 if (_requests.size() >= kMaxNativeQueue)
                     providerBlock = "Provider queue full";
             }
-            if (providerBlock && (!allowLocal || cand.hasPendingOwnerCommand))
+            if (providerBlock && !allowLocal)
                 continue;
+            if (providerBlock && cand.hasPendingOwnerCommand)
+            {
+                std::lock_guard<std::recursive_mutex> lock(_botStatesMutex);
+                _botStates[cand.rec.botGuid].lastSkipReason = providerBlock;
+                continue;
+            }
             BotControlRecord const& rec = cand.rec;
             Player* bot = cand.bot;
             Player* owner = cand.owner;
@@ -5168,8 +5173,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         }
         if (aborted || exceededMaxBytes || deadlineExceeded || status < 200 || status >= 300)
         {
-            resp.providerFallbackEligible = !aborted && !exceededMaxBytes &&
-                (deadlineExceeded || status == 0 || status == 429 || (status >= 500 && status < 600));
+            resp.providerFallbackEligible = !aborted && !exceededMaxBytes;
             if (aborted)
                 resp.error = "Native provider request aborted due to shutdown or reload.";
             else if (exceededMaxBytes)
@@ -5210,6 +5214,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         Json parsedResp = Json::parse(responseBody, nullptr, false);
         if (parsedResp.is_discarded() || !parsedResp.is_object())
         {
+            resp.providerFallbackEligible = true;
             resp.rawResponse = SanitizeUtf8(RedactSecret(responseBody.substr(0, 512), apiKey));
             resp.error = "Malformed provider JSON response.";
             return resp;
@@ -5226,6 +5231,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         resp.rawResponse = SanitizeUtf8(RedactSecret((content.empty() ? responseBody : content).substr(0, 512), apiKey));
         if (content.empty())
         {
+            resp.providerFallbackEligible = true;
             resp.error = DescribeEmptyContent(parsedResp);
             return resp;
         }
@@ -5234,6 +5240,7 @@ NativePlanResponse NativeProviderService::ExecuteRequest(NativeProviderConfigSna
         if (planJson.is_discarded() || !planJson.is_object() ||
             !(planJson.count("steps") > 0) || !planJson["steps"].is_array())
         {
+            resp.providerFallbackEligible = true;
             resp.error = "Provider content is not a valid structured plan.";
             return resp;
         }

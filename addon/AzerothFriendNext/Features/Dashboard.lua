@@ -11,13 +11,22 @@ local function Build(panel)
 
     local rowY = -140
     local actions = {
-        { label = "Follow",  fn = function() AFN.Transport.QuickAction("follow") end,  tip = ".af bot <bot> follow" },
-        { label = "Stay",    fn = function() AFN.Transport.QuickAction("stay") end,    tip = ".af bot <bot> stay" },
-        { label = "Attack",  fn = function() AFN.Transport.QuickAction("attack") end,  tip = ".af bot <bot> attack" },
-        { label = "Status",  fn = function() AFN.Transport.QuickAction("status") end,  tip = ".af bot <bot> status" },
-        { label = "Regroup", fn = function() AFN.Transport.QuickAction("regroup") end, tip = ".af order @all follow" },
-        { label = "Sync Brain", fn = function() AFN.Transport.RequestBrain() end,      tip = ".af aimmo brain <bot>" },
-        { label = "Stop AI", fn = function() AFN.Transport.QuickAction("stop") end,    tip = ".af cancel <bot> all" },
+        { label = "Claim",   fn = function() AFN.Transport.QuickAction("claim") end,   tip = ".af claim <target/bot>" },
+        { label = "Release", fn = function()
+            local bot = AFN.Transport.ResolveTargetBot()
+            if bot then
+                AFN.Widgets.Confirm("Release Companion", "Release '" .. bot .. "'?", function()
+                    AFN.Transport.QuickAction("release", bot)
+                end)
+            else
+                AFN.Store.AddNotification("warn", "command", AFN.L("ERR_NO_BOT_SELECTED"))
+            end
+        end, tip = ".af release <target/bot>" },
+        { label = "Follow",  fn = function() AFN.Transport.QuickAction("follow") end,  tip = ".af bot <target/bot> follow" },
+        { label = "Stay",    fn = function() AFN.Transport.QuickAction("stay") end,    tip = ".af bot <target/bot> stay" },
+        { label = "Attack",  fn = function() AFN.Transport.QuickAction("attack") end,  tip = ".af bot <target/bot> attack" },
+        { label = "Sync Brain", fn = function() AFN.Transport.RequestBrain() end,      tip = ".af aimmo brain <target/bot>" },
+        { label = "Stop AI", fn = function() AFN.Transport.QuickAction("stop") end,    tip = ".af cancel <target/bot> all" },
         { label = "HUD",     fn = function() AFN.HUD.Toggle() end,                     tip = "Toggle compact movable HUD" },
     }
     local i
@@ -38,21 +47,22 @@ end
 
 local function Refresh()
     if not Dashboard._refs.summary then return end
-    local bot = AFN.Store.GetSelectedBot() or "None"
+    local bot, src = AFN.Transport.ResolveTargetBot()
     local br = AFN.Store.server.brain or {}
     local obs = AFN.Store.observed or {}
+    local srcTag = (src == "target") and " (live target)" or ""
     local lines = {
-        "Active Companion: " .. AFN.Theme.HEX.GOLD .. AFN.Compat.EscapeSingleLine(bot, 32) .. AFN.Theme.HEX.RESET ..
+        "Active Companion: " .. AFN.Theme.HEX.GOLD .. AFN.Compat.EscapeSingleLine(bot or "None", 32) .. AFN.Theme.HEX.RESET .. srcTag ..
             "  |  Autonomy: " .. AFN.Theme.HEX.CYAN .. tostring(br.autonomy or "unknown") .. AFN.Theme.HEX.RESET ..
             "  |  Mood: " .. tostring(br.mood or "neutral") ..
-            "  |  Confidence: " .. tostring(br.conf or "n/a") .. "%",
+            "  |  Conf: " .. tostring(br.conf or "n/a") .. "%",
         "Activity: " .. tostring(br.activity or "idle") .. "  |  Intention: " .. tostring(br.intention or "none"),
-        "Reason: " .. tostring(br.reason or "none"),
         "Observed Zone: " .. tostring(obs.zone or "unknown") ..
             (obs.subZone and obs.subZone ~= "" and (" (" .. obs.subZone .. ")") or "") ..
-            "  |  Group Size: " .. tostring(obs.groupSize or 1) ..
+            "  |  Group: " .. tostring(obs.groupSize or 1) ..
             "  |  Combat: " .. (obs.inCombat and "YES" or "NO"),
-        "Data Freshness: " .. tostring(AFN.Store.server.connectionState) .. " (last server sync: " .. tostring(AFN.Store.server.lastSyncText) .. ")",
+        "Data Freshness: " .. tostring(AFN.Store.server.connectionState) .. " (last sync: " .. tostring(AFN.Store.server.lastSyncText) .. ")",
+        AFN.Theme.HEX.OK .. "Next Tip: " .. AFN.Store.GetProactiveTip() .. AFN.Theme.HEX.RESET,
     }
     Dashboard._refs.summary:SetText(table.concat(lines, "\n"))
 

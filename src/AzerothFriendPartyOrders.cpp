@@ -696,6 +696,8 @@ CancelOrderResult CancelOwnerOrders(Player* issuer, std::string const& targetSpe
                     results.push_back("craft cancelled");
             }
             AzerothFriendNavHops::ClearBot(botGuid);
+            AzerothFriendBotController::CancelPendingNpcInteraction(botGuid);
+            AzerothFriendAiControl::ClearNpcHold(bot, "cancel");
 #if HAVE_TORTOISEBOTS
             TortoiseBots::Brain::CancelCompanionTravel(*bot);
             if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))

@@ -1,8 +1,10 @@
 -- AzerothFriendNext: RuntimeInit.lua (V6 3.4 Single Registration & Clean Lifecycle)
 -- Exactly one AFN.RegisterModule("RuntimeInit", ...) with idempotent Enable/Disable/Dispose.
 
+local _lastAutoSync = {}
+
 local function ScheduleUiRefresh()
-    AFN.Scheduler.After(0.25, function()
+    AFN.Scheduler.After(0.10, function()
         if AFN.WindowManager and AFN.WindowManager.frame and AFN.WindowManager.frame:IsShown() then
             AFN.Navigation.RefreshActive()
         end
@@ -10,6 +12,30 @@ local function ScheduleUiRefresh()
             AFN.HUD.Refresh()
         end
     end, "ui_refresh")
+end
+
+local function OnTargetChangedReactive()
+    AFN.Store.RefreshObserved()
+    local target = (AFN.Transport and AFN.Transport.GetTargetedBotName) and AFN.Transport.GetTargetedBotName() or nil
+    if target then
+        AFN.Store.SetSelectedBot(target)
+        if AFN.Dossier then
+            AFN.Dossier.TouchRecent(target)
+        end
+        -- Proactive throttled brain sync (at most once per 30s, owned bots only).
+        local rec = AFN.Store.server.bots[target]
+        local now = AFN.Compat.Now()
+        if rec and rec.owned and now > 0 and (now - (_lastAutoSync[target] or 0)) >= 30 then
+            _lastAutoSync[target] = now
+            AFN.Transport.RequestBrain(target)
+        end
+    end
+    if AFN.WindowManager and AFN.WindowManager.UpdateHeader then
+        AFN.WindowManager.UpdateHeader()
+    end
+    if AFN.HUD and AFN.HUD.Refresh then
+        AFN.HUD.Refresh()
+    end
 end
 
 local function HandleSlash(msg)
@@ -107,9 +133,7 @@ local function AttachListeners()
         end
     end, "RuntimeInit")
 
-    AFN.Events.On("WOW_PLAYER_TARGET_CHANGED", function()
-        AFN.Store.RefreshObserved()
-    end, "RuntimeInit")
+    AFN.Events.On("WOW_PLAYER_TARGET_CHANGED", OnTargetChangedReactive, "RuntimeInit")
 
     AFN.Events.On("WOW_PLAYER_DEAD", function()
         AFN.Store.RefreshObserved()

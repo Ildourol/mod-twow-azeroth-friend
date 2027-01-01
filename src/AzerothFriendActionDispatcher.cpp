@@ -3234,6 +3234,18 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
         return ok;
     }
 
+    if (actionType == "roam_explore" || actionType == "wander")
+    {
+        ai->ChangeStrategy("+rpg,+rpg explore,+travel,+free,-follow,-guard,-stay,-passive", BotState::BOT_STATE_NON_COMBAT);
+        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_COMBAT);
+        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_REACTION);
+        ai->SetMovementStrategy("free");
+        std::string roamNote;
+        AzerothFriendBotController::RoamNearby(bot, 24.0f, true, roamNote);
+        outMessage = "Now roaming and exploring autonomously (rpg + explore + travel + free).";
+        return true;
+    }
+
     if (actionType == "roam_nearby")
     {
         float radius = 12.0f;

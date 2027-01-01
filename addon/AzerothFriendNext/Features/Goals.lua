@@ -36,7 +36,7 @@ local function Build(panel)
     btnMs:SetPoint("LEFT", btnAdd, "RIGHT", 6, 0)
 
     local btnSuggest = AFN.Widgets.CreateButton(panel, "Suggest", 66, 22, function()
-        local bot = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+        local bot = AFN.Transport.ResolveTargetBot()
         if bot then
             AFN.Transport.SendDotCommand(".af suggest " .. bot .. " both", "suggest", bot, false)
         else

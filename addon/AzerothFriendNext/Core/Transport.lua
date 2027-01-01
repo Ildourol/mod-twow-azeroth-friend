@@ -307,8 +307,47 @@ function Transport.RequestRoster(allowSayFallback)
     return true
 end
 
+function Transport.GetTargetedBotName()
+    if type(UnitExists) ~= "function" or not UnitExists("target") then
+        return nil
+    end
+    if type(UnitIsUnit) == "function" and UnitIsUnit("player", "target") then
+        return nil
+    end
+    if type(UnitIsPlayer) == "function" and not UnitIsPlayer("target") then
+        return nil
+    end
+    if type(UnitIsFriend) == "function" and not UnitIsFriend("player", "target") then
+        return nil
+    end
+    if type(UnitName) ~= "function" then
+        return nil
+    end
+    local name = UnitName("target")
+    return Transport.SanitizeBotName(name, false)
+end
+
+-- Resolves target bot: explicit argument > live friendly player target > selected bot.
+function Transport.ResolveTargetBot(explicitName)
+    if explicitName and AFN.Compat.Trim(tostring(explicitName)) ~= "" then
+        local safe = Transport.SanitizeBotName(explicitName, false)
+        if safe then
+            return safe, "explicit"
+        end
+    end
+    local targeted = Transport.GetTargetedBotName()
+    if targeted then
+        return targeted, "target"
+    end
+    local selected = Transport.SanitizeBotName(AFN.Store.GetSelectedBot(), false)
+    if selected then
+        return selected, "selected"
+    end
+    return nil, "none"
+end
+
 function Transport.RequestBrain(botName)
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    local bot = Transport.ResolveTargetBot(botName)
     if not bot then
         AFN.Store.AddNotification("warn", "brain", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
@@ -317,7 +356,7 @@ function Transport.RequestBrain(botName)
 end
 
 function Transport.RequestRelationships(botName)
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    local bot = Transport.ResolveTargetBot(botName)
     if not bot then
         return false, "no_bot"
     end
@@ -325,7 +364,7 @@ function Transport.RequestRelationships(botName)
 end
 
 function Transport.RequestDiary(botName, filter)
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    local bot = Transport.ResolveTargetBot(botName)
     if not bot then
         return false, "no_bot"
     end
@@ -337,7 +376,7 @@ function Transport.RequestDiary(botName, filter)
 end
 
 function Transport.SetAutonomyLevel(botName, level)
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    local bot = Transport.ResolveTargetBot(botName)
     if not bot then
         AFN.Store.AddNotification("warn", "brain", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
@@ -350,13 +389,15 @@ function Transport.QuickAction(action, botName)
     if action == "regroup" then
         return Transport.SendDotCommand(".af order @all follow", "regroup", "@all", true)
     end
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    local bot = Transport.ResolveTargetBot(botName)
     if not bot then
         AFN.Store.AddNotification("warn", "command", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
     end
     if action == "stop" then
         return Transport.SendDotCommand(".af cancel " .. bot .. " all", "emergency_stop", bot, true, { priority = "emergency" })
+    elseif action == "claim" or action == "release" then
+        return Transport.SendDotCommand(".af " .. action .. " " .. bot, action, bot, true)
     elseif action == "follow" or action == "stay" or action == "attack" or action == "status" then
         return Transport.SendDotCommand(".af bot " .. bot .. " " .. action, "quick_" .. action, bot, action ~= "status")
     end
@@ -397,17 +438,20 @@ function Transport.OnSystemMessage(msg)
             AFN.Store.server.lastSyncAt = AFN.Compat.Now()
             AFN.Store.server.lastSyncText = AFN.Compat.TimestampStr()
             AFN.Store.SetConnection("connected")
+            if botName and botName ~= "" and botGuid and tonumber(botGuid) and tonumber(botGuid) > 0 then
+                AFN.Store.UpsertBot(botName, { guid = tonumber(botGuid) })
+            end
             if AFN.Diagnostics then
                 AFN.Diagnostics.MarkResponseReceived()
             end
             if tag == "FRIEND_AIMMO" then
                 AFN.Protocol.ApplyAimmoPayload(botName, body)
             elseif tag == "FRIEND_ERROR" then
-                AFN.Store.AddNotification("error", "server", AFN.Compat.EscapeSingleLine(body, 200))
+                AFN.Store.AddNotification("error", "server", AFN.Compat.EscapeSingleLine(body, 220))
                 AFN.Store.RecordAction("server_error", botName or "", body, "error", "server")
             elseif tag == "FRIEND_THOUGHT" then
                 AFN.Store.AddDialogue(botName or "Companion", "thought", body, "event", botName)
-            elseif tag == "FRIEND_GEAR" or tag == "FRIEND_BAGS" or tag == "FRIEND_CRAFT" or tag == "FRIEND_CHOICES" then
+            elseif tag == "FRIEND_GEAR" or tag == "FRIEND_BAGS" or tag == "FRIEND_CRAFT" or tag == "FRIEND_CHOICES" or tag == "FRIEND_PLANNER_DIAG" then
                 -- V6 3.3: Strictly key inspections by companion identity (never overwrite Bot B with Bot A).
                 AFN.Store.server.inspectionsByBot = AFN.Store.server.inspectionsByBot or {}
                 local botKey = Transport.InspectionKey(botGuid, botName)
@@ -417,8 +461,8 @@ function Transport.OnSystemMessage(msg)
                 AFN.Store.server.inspectionsByBot[botKey][tag] = {
                     bot = botName or "",
                     guid = botGuid,
-                    rawBody = string.sub(tostring(body or ""), 1, 600),
-                    body = AFN.Compat.EscapeSingleLine(body, 600),
+                    rawBody = string.sub(tostring(body or ""), 1, 4096),
+                    body = AFN.Compat.EscapeSingleLine(body, 1200),
                     ts = AFN.Compat.TimestampStr(),
                     receivedAt = AFN.Compat.Now(),
                 }

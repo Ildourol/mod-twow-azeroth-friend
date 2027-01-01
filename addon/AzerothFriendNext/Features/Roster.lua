@@ -43,35 +43,35 @@ local function Build(panel)
     btnSync:SetPoint("LEFT", btnSelect, "RIGHT", 6, 0)
 
     local btnClaim = AFN.Widgets.CreateButton(panel, "Claim", 58, 22, function()
-        local bot = AFN.Transport.SanitizeBotName(eb:GetText()) or AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+        local bot = AFN.Transport.ResolveTargetBot(eb:GetText())
         if bot then
-            AFN.Transport.SendDotCommand(".af claim " .. bot, "claim", bot, true)
+            AFN.Transport.QuickAction("claim", bot)
         else
             AFN.Store.AddNotification("warn", "roster", AFN.L("ERR_NO_BOT_SELECTED"))
         end
-    end, "Claim companion (.af claim <bot>)")
+    end, "Claim targeted or typed companion (.af claim <bot>)")
     btnClaim:SetPoint("LEFT", btnSync, "RIGHT", 6, 0)
 
     local btnRelease = AFN.Widgets.CreateButton(panel, "Release", 64, 22, function()
-        local bot = AFN.Transport.SanitizeBotName(eb:GetText()) or AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+        local bot = AFN.Transport.ResolveTargetBot(eb:GetText())
         if bot then
             AFN.Widgets.Confirm("Release Companion", "Release '" .. bot .. "'?", function()
-                AFN.Transport.SendDotCommand(".af release " .. bot, "release", bot, true)
+                AFN.Transport.QuickAction("release", bot)
             end)
         else
             AFN.Store.AddNotification("warn", "roster", AFN.L("ERR_NO_BOT_SELECTED"))
         end
-    end, "Release companion (.af release <bot>)")
+    end, "Release targeted or typed companion (.af release <bot>)")
     btnRelease:SetPoint("LEFT", btnClaim, "RIGHT", 6, 0)
 
     local btnFav = AFN.Widgets.CreateButton(panel, "Fav", 46, 22, function()
-        local bot = AFN.Store.GetSelectedBot()
+        local bot = AFN.Transport.ResolveTargetBot()
         if bot and AFN.Dossier then
             local on = AFN.Dossier.ToggleFavorite(bot)
             AFN.Print(bot .. (on and " added to favorites." or " removed from favorites."))
             AFN.Navigation.RefreshActive()
         end
-    end, "Toggle local favorite for selected companion")
+    end, "Toggle local favorite for targeted/selected companion")
     btnFav:SetPoint("LEFT", btnRelease, "RIGHT", 6, 0)
 
     local btnCmp = AFN.Widgets.CreateButton(panel, "Compare", 68, 22, function()

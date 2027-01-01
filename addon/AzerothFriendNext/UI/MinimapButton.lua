@@ -9,7 +9,7 @@ local MM = {
     RADIUS = 80,
     _dragging = false,
     _dragged = false,
-    ICON_TEX = "Interface\\Icons\\INV_Misc_GroupLooking",
+    ICON_TEX = "Interface\\Icons\\INV_Misc_Book_09",
 }
 
 AFN.MinimapButton = MM
@@ -111,6 +111,7 @@ function MM.Create()
             GameTooltip:SetText("Azeroth Friend Next", 1.0, 0.82, 0.45)
             GameTooltip:AddLine("Left-click: Toggle main window", 0.92, 0.90, 0.83)
             GameTooltip:AddLine("Right-click: Toggle compact HUD", 0.92, 0.90, 0.83)
+            GameTooltip:AddLine("Tip: Target a bot to aim all buttons", 1.0, 0.82, 0.45)
             GameTooltip:AddLine("Drag: Reposition on minimap ring", 0.73, 0.76, 0.80)
             GameTooltip:Show()
         end

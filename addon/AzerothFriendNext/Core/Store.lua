@@ -31,6 +31,13 @@ local Store = {
         diary = {},
         logs = {},
         gates = {},
+        inspectionsByBot = {},
+        modes = {},
+        mind = {},
+        world = {},
+        provenance = {},
+        rollup = {},
+        ewma = {},
     },
     observed = {
         zone = "",
@@ -95,6 +102,25 @@ end
 
 function Store.GetSelectedBot()
     return Store.notes.selectedBot
+end
+
+function Store.GetProactiveTip()
+    local target = (AFN.Transport and AFN.Transport.GetTargetedBotName) and AFN.Transport.GetTargetedBotName() or nil
+    local bot = target or Store.GetSelectedBot()
+    if not bot or bot == "" then
+        return "Target a companion in-game and click Claim, or click List Bots."
+    end
+    local rec = Store.server.bots[bot]
+    if target and (not rec or not rec.owned) then
+        return "Targeted '" .. bot .. "' is unclaimed here. Click Claim to recruit."
+    end
+    if Store.observed.inCombat then
+        return "In combat: use Survey: tactical or Stop AI if needed."
+    end
+    if Store.server.connectionState ~= "connected" then
+        return "Click Refresh or Sync Brain to pull live telemetry for " .. bot .. "."
+    end
+    return "Ready with " .. bot .. ". Try Dry-Run PB in Combat or adjust Autonomy in Brain."
 end
 
 function Store.SetSelectedBot(botName)

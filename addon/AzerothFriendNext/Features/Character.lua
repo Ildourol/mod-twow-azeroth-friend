@@ -16,7 +16,7 @@ local function Build(panel)
     for i = 1, table.getn(actions) do
         local a = actions[i]
         local b = AFN.Widgets.CreateButton(panel, a.label, 120, 24, function()
-            local bot = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+            local bot = AFN.Transport.ResolveTargetBot()
             if bot then
                 AFN.Transport.SendDotCommand(".af " .. a.cmd .. " " .. bot, a.cmd, bot, false)
             else
@@ -48,7 +48,7 @@ local function Refresh()
     local botRec = AFN.Store.server.bots[selected]
     local botKey = AFN.Transport.InspectionKey(botRec and botRec.guid or nil, selected)
     local allIns = AFN.Store.server.inspectionsByBot or {}
-    local ins = allIns[botKey] or {}
+    local ins = allIns[botKey] or allIns[AFN.Transport.InspectionKey(nil, selected)] or {}
     local lines = {
         "Selected Companion: " .. (selected ~= "" and selected or "None") .. " (key=" .. botKey .. ")",
         "Inspections are isolated per companion so Bot A data never appears under Bot B.",

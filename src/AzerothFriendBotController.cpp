@@ -4054,10 +4054,18 @@ namespace AzerothFriendBotController
         }
 
         std::string leaseReason;
-        if (!AzerothFriendAiControl::AcquireClaim(bot, &leaseReason) && sAzerothFriendConfig->debug)
+        if (!AzerothFriendAiControl::AcquireClaim(bot, &leaseReason))
         {
-            AF_LOG_DEBUG("[AzerothFriend] Claim lease not acquired for {} ({}).",
-                         bot->GetName() ? bot->GetName() : "", leaseReason);
+            {
+                std::lock_guard<std::mutex> lock(s_claimMutex);
+                s_claimedBots.erase(lowGuid);
+            }
+            if (sAzerothFriendConfig->debug)
+            {
+                AF_LOG_DEBUG("[AzerothFriend] Claim lease not acquired for {} ({}).",
+                             bot->GetName() ? bot->GetName() : "", leaseReason);
+            }
+            return false;
         }
 
         if (sAzerothFriendConfig->debug)
@@ -4099,6 +4107,8 @@ namespace AzerothFriendBotController
 
     void PurgeClaimForGuid(ObjectGuid guid)
     {
+        if (guid.IsEmpty() || !guid.IsPlayer())
+            return;
         uint32 const lowGuid = guid.GetCounter();
         {
             std::lock_guard<std::mutex> lock(s_claimMutex);
@@ -5965,13 +5975,16 @@ namespace AzerothFriendBotController
             if (AzerothFriendRoute::WalkableNear(bot, aimX, aimY, pt) &&
                 AzerothFriendMovement::MoveTo(ai, pt.x, pt.y, pt.z, true))
             {
+                DisableFollowForFreeRoam(ai);
                 outMessage = "roam_nearby: moving to nearby point.";
                 return true;
             }
+
         }
 
         if (AzerothFriendPlayerbotActions::DoAction(bot, "move random"))
         {
+            DisableFollowForFreeRoam(ai);
             outMessage = "roam_nearby: roaming via move random.";
             return true;
         }

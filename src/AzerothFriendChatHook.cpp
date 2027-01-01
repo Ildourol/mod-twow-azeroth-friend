@@ -2334,9 +2334,124 @@ namespace
         for (auto const& summary : ownedSummaries)
             ownedNamesLower.push_back(ToLowerCopy(summary.name));
 
+        auto TryParseNaturalIntentFallback = [](std::string const& rawMsg,
+                                                std::vector<std::string> const& ownedLower,
+                                                ParsedNaturalCommand& out) -> bool
+        {
+            std::string lower = ToLowerCopy(rawMsg);
+            // Strip leading/trailing whitespace & punctuation
+            while (!lower.empty() && (lower.front() == ' ' || lower.front() == '\t'))
+                lower.erase(lower.begin());
+            while (!lower.empty() && (lower.back() == ' ' || lower.back() == '\t' || lower.back() == '.' || lower.back() == '!' || lower.back() == '?'))
+                lower.pop_back();
+            if (lower.empty())
+                return false;
+
+            // Optional leading bot name selector: "<botname>[,] <phrase>"
+            for (auto const& nm : ownedLower)
+            {
+                if (!nm.empty() && lower.rfind(nm, 0) == 0 && lower.size() > nm.size())
+                {
+                    char nextCh = lower[nm.size()];
+                    if (nextCh == ' ' || nextCh == ',' || nextCh == ':' || nextCh == '-')
+                    {
+                        out.targetCompanionLower = nm;
+                        size_t pos = nm.size();
+                        while (pos < lower.size() && (lower[pos] == ' ' || lower[pos] == ',' || lower[pos] == ':' || lower[pos] == '-'))
+                            ++pos;
+                        lower = lower.substr(pos);
+                        break;
+                    }
+                }
+            }
+
+            // Skip negated phrases so we never trigger an unintended action.
+            if (lower.find("don't ") != std::string::npos || lower.find("dont ") != std::string::npos ||
+                lower.find("do not ") != std::string::npos || lower.find("stop roaming") != std::string::npos ||
+                lower.find("stop exploring") != std::string::npos)
+                return false;
+
+            auto has = [&lower](char const* needle) -> bool {
+                return lower.find(needle) != std::string::npos;
+            };
+
+            if (has("roam") || has("explore") || has("wander") || has("patrol") ||
+                has("stroll") || has("walk around") || has("look around") ||
+                has("hang out") || has("do your own thing") || has("be free"))
+            {
+                out.action = "roam_explore";
+                out.arg.clear();
+                return true;
+            }
+            if (has("go fish") || has("fishing") || has("catch fish"))
+            {
+                out.action = "pb_cmd";
+                out.arg = "nc +fish,+free,-follow,-stay,-guard";
+                return true;
+            }
+            if (has("gather") || has("mining") || has("herbalism") || has("forage") || has("go mine") || has("go herb"))
+            {
+                out.action = "pb_cmd";
+                out.arg = "nc +gather,+free,-follow,-stay,-guard";
+                return true;
+            }
+            if (has("do quest") || has("go quest") || has("questing") || has("accept quest"))
+            {
+                out.action = "rpg_do_quest";
+                out.arg.clear();
+                return true;
+            }
+            if (has("go grind") || has("start grind") || has("go hunt") || has("start hunt") || has("kill mobs"))
+            {
+                out.action = "grind";
+                out.arg.clear();
+                return true;
+            }
+            if (has("sit down") || has("take a break") || has("rest up") || has("eat and drink"))
+            {
+                out.action = "pb_cmd";
+                out.arg = "nc +food,+sit";
+                return true;
+            }
+            if (has("loot everything") || has("pick up loot") || has("loot around"))
+            {
+                out.action = "pb_cmd";
+                out.arg = "add all loot";
+                return true;
+            }
+            if (has("follow me") || has("come with me") || has("stick close"))
+            {
+                out.action = "follow";
+                out.arg.clear();
+                return true;
+            }
+            if (has("stay here") || has("wait here") || has("hold here") || has("guard here"))
+            {
+                out.action = "stay";
+                out.arg.clear();
+                return true;
+            }
+            if (has("stop moving") || has("stop everything") || lower == "halt")
+            {
+                out.action = "stop";
+                out.arg.clear();
+                return true;
+            }
+            if (has("mount up") || has("get on mount"))
+            {
+                out.action = "pb_cmd";
+                out.arg = "d mount";
+                return true;
+            }
+            return false;
+        };
+
         ParsedNaturalCommand parsed;
         if (!TryParseOwnerNaturalChatCommand(msg, ownedNamesLower, parsed))
-            return false;
+        {
+            if (!TryParseNaturalIntentFallback(msg, ownedNamesLower, parsed))
+                return false;
+        }
 
         if (parsed.action == "attack_by_name")
         {
@@ -2718,8 +2833,8 @@ namespace
         auto isThinkFirstTask = [](std::string const& act) -> bool
         {
             return act == "grind" || act == "grind_nearby" || act == "hunt_start" ||
-                   act == "roam_nearby" || act == "wander" || act == "quest_do" ||
-                   act == "goto_service" || act == "goto_zone" || act == "goto_mailbox";
+                   act == "quest_do" || act == "goto_service" || act == "goto_zone" ||
+                   act == "goto_mailbox";
         };
         auto isDirectOnlyControl = [](std::string const& act) -> bool
         {
@@ -2850,7 +2965,7 @@ namespace
             if (IsDuplicateChat(botGuid, msg, fromIsBot ? 2000u : 250u))
                 continue;
 
-            if (AzerothFriendBotController::IsBotClaimed(bot))
+            if (fromIsBot && AzerothFriendBotController::IsBotClaimed(bot))
                 continue;
 
             bool const isCommand = !fromIsBot && HasCommandIntent(msgLower, ToLowerCopy(bot->GetName()));

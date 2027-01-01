@@ -3014,14 +3014,18 @@ namespace
 
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
         EnsureNativeCompanion(player, bot);
-        sAFDispatcher->InterruptBotPlan(botGuid, "Owner claimed bot", false);
+        if (sAFDispatcher)
+            sAFDispatcher->InterruptBotPlan(botGuid, "Owner claimed bot", false);
         if (!AzerothFriendBotController::ClaimBot(bot))
         {
             handler->SendSysMessage("Azeroth Friend could not claim the companion.");
             return true;
         }
-        CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=0, autonomy_enabled=0, "
-            "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid);
+        if (!CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=0, autonomy_enabled=0, "
+            "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid))
+        {
+            handler->SendSysMessage("Azeroth Friend [Warning]: Claim applied in memory, but DB update failed.");
+        }
         if (sAFLiveState)
         {
             AzerothFriend::BotControlRecord control;
@@ -3071,8 +3075,11 @@ namespace
         uint32 const botGuid = bot->GetObjectGuid().GetCounter();
         EnsureNativeCompanion(player, bot);
         AzerothFriendBotController::ReleaseBot(bot);
-        CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=1, autonomy_enabled=0, "
-            "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid);
+        if (!CharacterDatabase.DirectPExecute("UPDATE azeroth_friend_bots SET bridge_enabled=1, autonomy_enabled=0, "
+            "control_revision=control_revision+1 WHERE bot_guid=%u", botGuid))
+        {
+            handler->SendSysMessage("Azeroth Friend [Warning]: Release applied in memory, but DB update failed.");
+        }
         if (sAFLiveState)
         {
             AzerothFriend::BotControlRecord control;
@@ -3086,7 +3093,7 @@ namespace
             sAFLiveState->RequestFullRefresh(botGuid);
             sAFLiveState->RefreshBotControlAsync();
         }
-        handler->PSendSysMessage("Azeroth Friend [Released]: %s (autonomous control resumed).", bot->GetName());
+        handler->PSendSysMessage("Azeroth Friend [Released]: %s (bridge enabled, autonomy paused).", bot->GetName());
         return true;
     }
 
@@ -4859,10 +4866,15 @@ namespace
 
 static bool HandleAiMmo(ChatHandler* handler, char* args)
 {
-    WorldSession* session = handler ? handler->GetSession() : nullptr;
-    Player* player = session ? session->GetPlayer() : nullptr;
-    if (!session || !player)
-        return false;
+    WorldSession* session = nullptr;
+    Player* player = nullptr;
+    if (!ValidateNetworkedInWorldPlayer(handler, "azerothfriend aimmo", session, player))
+        return handler != nullptr;
+    if (!IsModuleEnabled())
+    {
+        handler->SendSysMessage("Azeroth Friend is disabled (AzerothFriend.Enable = 0).");
+        return true;
+    }
     bool const isDeveloper = session->GetSecurity() >= SEC_DEVELOPER;
 
     auto const nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(

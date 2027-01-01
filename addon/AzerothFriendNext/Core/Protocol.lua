@@ -8,7 +8,7 @@
 
 local Protocol = {
     MAX_PARTS = 512,
-    MAX_SERIAL_BUFFERS = 8,
+    MAX_SERIAL_BUFFERS = 16,
     MAX_HEX_LEN = 4096,
     REASSEMBLY_TTL_SEC = 30,
     _reassembly = {},
@@ -212,8 +212,8 @@ end
 function Protocol.ApplyAimmoPayload(botName, body)
     local lines = AFN.Compat.SplitLines(body)
     local srv = AFN.Store.server
-    local sawAmb, sawRel, sawLearn, sawDiary, sawLog, sawGate = false, false, false, false, false, false
-    local newAmb, newRel, newLearn, newDiary, newLog, newGate = {}, {}, {}, {}, {}, {}
+    local sawAmb, sawRel, sawLearn, sawDiary, sawLog, sawGate, sawReceipt = false, false, false, false, false, false, false
+    local newAmb, newRel, newLearn, newDiary, newLog, newGate, newReceipts = {}, {}, {}, {}, {}, {}, {}
     local i
 
     for i = 1, table.getn(lines) do
@@ -262,6 +262,18 @@ function Protocol.ApplyAimmoPayload(botName, body)
                 srv.options = f
             elseif tag == "FLAGS" then
                 srv.flags = f
+            elseif tag == "MODE" then
+                srv.modes = f
+            elseif tag == "MIND" then
+                srv.mind = f
+            elseif tag == "WORLD" then
+                srv.world = f
+            elseif tag == "PROVENANCE" then
+                srv.provenance = f
+            elseif tag == "ROLLUP" then
+                srv.rollup = f
+            elseif tag == "EWMA" then
+                srv.ewma = f
             elseif tag == "DIARY" then
                 sawDiary = true
                 table.insert(newDiary, f)
@@ -272,10 +284,8 @@ function Protocol.ApplyAimmoPayload(botName, body)
                 sawGate = true
                 table.insert(newGate, f)
             elseif tag == "RECEIPT" then
-                table.insert(srv.receipts, f)
-                while table.getn(srv.receipts) > 40 do
-                    table.remove(srv.receipts, 1)
-                end
+                sawReceipt = true
+                table.insert(newReceipts, f)
             end
         end
     end
@@ -286,6 +296,7 @@ function Protocol.ApplyAimmoPayload(botName, body)
     if sawDiary then srv.diary = newDiary end
     if sawLog then srv.logs = newLog end
     if sawGate then srv.gates = newGate end
+    if sawReceipt then srv.receipts = newReceipts end
 
     srv.lastSyncAt = AFN.Compat.Now()
     srv.lastSyncText = AFN.Compat.TimestampStr()
@@ -330,6 +341,7 @@ function Protocol.HandleAddonMessage(prefix, message)
                 if AFN.Diagnostics then
                     AFN.Diagnostics.droppedMessages = AFN.Diagnostics.droppedMessages + 1
                 end
+                AFN.Store.AddNotification("warn", "roster", "Incomplete roster snapshot discarded.")
                 Protocol._listBuffer = nil
                 Protocol._listSeen = nil
                 return true
@@ -385,6 +397,23 @@ function Protocol.HandleAddonMessage(prefix, message)
         local msg = parts[2] or ""
         AFN.Store.AddNotification("info", "server", msg)
         AFN.Store.RecordAction("server_msg", "", msg, "received", "server")
+        return true
+    elseif recType == "B" or recType == "P" or recType == "Z" then
+        AFN.Store.MarkDirty("aimmo")
+        return true
+    elseif recType == "G" then
+        local name = parts[2] or ""
+        if name ~= "" and AFN.Store.server.bots[name] then
+            AFN.Store.server.bots[name].online = false
+            AFN.Store.server.bots[name].state = "offline"
+            AFN.Store.MarkDirty("roster")
+        end
+        return true
+    elseif recType == "W" then
+        local msg = table.concat(parts, " ", 2)
+        if msg ~= "" then
+            AFN.Store.RecordAction("watch", "", msg, "observed", "server")
+        end
         return true
     end
     return false

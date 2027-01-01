@@ -46,7 +46,7 @@ local function Build(panel)
     for i = 1, table.getn(surveyBtns) do
         local mode = surveyBtns[i]
         local sb = AFN.Widgets.CreateButton(panel, "Survey: " .. mode, 106, 22, function()
-            local bot = AFN.Store.GetSelectedBot()
+            local bot = AFN.Transport.ResolveTargetBot()
             if bot then
                 AFN.Transport.SendDotCommand(".af survey " .. bot .. " " .. mode, "survey_" .. mode, bot, false)
             else
@@ -59,7 +59,7 @@ local function Build(panel)
     -- Playbook dry-run & confirmed execute buttons
     local btnDry = AFN.Widgets.CreateButton(panel, "Dry-Run PB", 94, 22, function()
         EnsureDefaultPlaybook()
-        local bot = AFN.Store.GetSelectedBot()
+        local bot = AFN.Transport.ResolveTargetBot()
         local ok, err, res = AFN.Playbook.Execute(Combat._playbookName, bot, true)
         Combat._lastPlaybookResults = res or {}
         if not ok then
@@ -73,7 +73,7 @@ local function Build(panel)
 
     local btnRun = AFN.Widgets.CreateButton(panel, "Run PB", 78, 22, function()
         EnsureDefaultPlaybook()
-        local bot = AFN.Store.GetSelectedBot()
+        local bot = AFN.Transport.ResolveTargetBot()
         AFN.Widgets.Confirm("Execute Playbook", "Run playbook '" .. Combat._playbookName .. "' for " .. tostring(bot or "none") .. "?", function()
             local ok, err, res = AFN.Playbook.Execute(Combat._playbookName, bot, false, { confirmed = true })
             Combat._lastPlaybookResults = res or {}
@@ -103,7 +103,7 @@ local function Refresh()
         "",
         AFN.Theme.HEX.CYAN .. "Playbook Preview: " .. Combat._playbookName .. " (dry-run sends 0 traffic)" .. AFN.Theme.HEX.RESET,
     }
-    local bot = AFN.Store.GetSelectedBot()
+    local bot = AFN.Transport.ResolveTargetBot()
     local preview, pErr = AFN.Playbook.Preview(Combat._playbookName, bot)
     local i
     if preview then

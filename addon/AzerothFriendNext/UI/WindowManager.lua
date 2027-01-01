@@ -52,8 +52,10 @@ function WM.UpdateHeader()
     local hex = AFN.Theme.StatusColorHex(conn)
     WM.statusText:SetText("Status: " .. hex .. conn .. AFN.Theme.HEX.RESET ..
         " | Sync: " .. tostring(AFN.Store.server.lastSyncText or "never"))
-    local bot = AFN.Store.GetSelectedBot() or "None"
-    WM.selectedText:SetText("Companion: " .. AFN.Theme.HEX.GOLD .. AFN.Compat.EscapeSingleLine(bot, 28) .. AFN.Theme.HEX.RESET)
+    local bot, src = AFN.Transport.ResolveTargetBot()
+    local label = bot or "None"
+    local suffix = (src == "target") and " (target)" or ((src == "selected") and " (sel)" or "")
+    WM.selectedText:SetText("Companion: " .. AFN.Theme.HEX.GOLD .. AFN.Compat.EscapeSingleLine(label, 24) .. AFN.Theme.HEX.RESET .. AFN.Theme.HEX.MUTED .. suffix .. AFN.Theme.HEX.RESET)
 end
 
 function WM.EnsureMainWindow()
@@ -120,7 +122,7 @@ function WM.EnsureMainWindow()
 
     local btnRefresh = AFN.Widgets.CreateButton(hdr, "Refresh", 70, 22, function()
         AFN.Transport.RequestRoster(true)
-        if AFN.Store.GetSelectedBot() then
+        if AFN.Transport.ResolveTargetBot() then
             AFN.Transport.RequestBrain()
         end
     end, "Send read-only roster and brain sync requests")

@@ -455,7 +455,7 @@ LifeArc DeriveLifeArc(const DriveVector& drives, uint32_t level, uint32_t twinkB
     if (drives.pvp > best)
     {
         best = drives.pvp;
-        arc = (level <= 49U && twinkBracket != 0U) ? LifeArc::PvpTwink : LifeArc::PvpTwink;
+        arc = (level <= 49U && twinkBracket != 0U) ? LifeArc::PvpTwink : LifeArc::Leveling;
     }
     if (drives.pveGroup > best)
     {
@@ -1099,7 +1099,8 @@ void BudgetLedger::SetBackoffConfig(uint64_t baseBackoffMs, uint64_t maxBackoffM
 
 bool BudgetLedger::IsBreakerHttpStatus(int httpStatus) noexcept
 {
-    return httpStatus == 401 ||
+    return httpStatus == 0 ||
+           httpStatus == 401 ||
            httpStatus == 402 ||
            httpStatus == 403 ||
            httpStatus == 404 ||
