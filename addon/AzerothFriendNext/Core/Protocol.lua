@@ -14,6 +14,7 @@ local Protocol = {
     _reassembly = {},
     _reassemblyOrder = {},
     _listBuffer = nil,
+    _listSeen = nil,
     _listExpectedCount = nil,
 }
 
@@ -313,6 +314,7 @@ function Protocol.HandleAddonMessage(prefix, message)
     elseif recType == "LB" then
         -- List begin: start buffering rows to validate against LZ count.
         Protocol._listBuffer = {}
+        Protocol._listSeen = {}
         Protocol._listExpectedCount = nil
         return true
     elseif recType == "LZ" then
@@ -325,6 +327,7 @@ function Protocol.HandleAddonMessage(prefix, message)
                     AFN.Diagnostics.droppedMessages = AFN.Diagnostics.droppedMessages + 1
                 end
                 Protocol._listBuffer = nil
+                Protocol._listSeen = nil
                 return true
             end
             local seen = {}
@@ -340,6 +343,7 @@ function Protocol.HandleAddonMessage(prefix, message)
                 end
             end
             Protocol._listBuffer = nil
+            Protocol._listSeen = nil
             Protocol._listExpectedCount = nil
             AFN.Store.MarkDirty("roster")
         end
@@ -363,7 +367,13 @@ function Protocol.HandleAddonMessage(prefix, message)
                 owned = true,
             })
             if Protocol._listBuffer then
-                table.insert(Protocol._listBuffer, name)
+                if not Protocol._listSeen then
+                    Protocol._listSeen = {}
+                end
+                if not Protocol._listSeen[name] then
+                    Protocol._listSeen[name] = true
+                    table.insert(Protocol._listBuffer, name)
+                end
             end
         end
         return true
@@ -380,4 +390,5 @@ function Protocol.ResetBuffers()
     Protocol._reassembly = {}
     Protocol._reassemblyOrder = {}
     Protocol._listBuffer = nil
+    Protocol._listSeen = nil
 end

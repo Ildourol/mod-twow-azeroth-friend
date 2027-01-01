@@ -402,6 +402,7 @@ function Transport.OnSystemMessage(msg)
                 AFN.Store.server.inspectionsByBot[botKey][tag] = {
                     bot = botName or "",
                     guid = botGuid,
+                    rawBody = string.sub(tostring(body or ""), 1, 600),
                     body = AFN.Compat.EscapeSingleLine(body, 600),
                     ts = AFN.Compat.TimestampStr(),
                     receivedAt = AFN.Compat.Now(),
