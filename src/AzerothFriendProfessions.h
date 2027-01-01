@@ -78,6 +78,7 @@ namespace AzerothFriendProfessions
                             std::string& outMessage);
 
     // Owner-authorized junk-sale preview and explicit execution with fresh item revalidation.
+    uint64 FindCompanionJunkToSell(Player* bot);
     bool PreviewSellJunk(Player* issuer, Player* bot, std::string& outMessage);
     bool StartSellJunk(Player* issuer, Player* bot, std::string const& token, std::string& outMessage);
 

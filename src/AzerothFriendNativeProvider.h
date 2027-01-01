@@ -9,9 +9,14 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+#include "brain/DriveEngine.h"
+#endif
 
 class Player;
 
@@ -65,6 +70,14 @@ namespace AzerothFriend
         bool viable = true;
         bool questTarget = false;
         uint32 questId = 0;
+    };
+
+    struct NativeCompanionHostile
+    {
+        uint32 guid = 0;
+        uint32 entry = 0;
+        uint32 spellId = 0;
+        uint64 castDeadlineMs = 0;
     };
 
     struct NativeNearbyObject
@@ -176,6 +189,21 @@ namespace AzerothFriend
         std::string brainOwnerReason;
         std::string brainLastDecision;
         bool brainNoMove = false;
+        bool useCompanionActivities = false;
+        bool canUseLocalCompanionPlanner = false;
+        bool companionUsesMana = false;
+        bool companionSameMapAsOwner = false;
+        bool companionFreeRoam = false;
+        bool companionTravelSearchPending = false;
+        bool nativeTravelBusy = false;
+        bool companionAtRepairStop = false;
+        bool companionAtVendorStop = false;
+        float companionActivityScore = 0.0f;
+        std::string companionActivityHint;
+        std::string tortoiseDriveHint;
+        std::vector<std::string> companionActivities;
+        std::vector<uint32> companionQuestIds;
+        std::vector<NativeCompanionHostile> companionHostiles;
     };
 
     struct NativePlannedStep
@@ -195,6 +223,9 @@ namespace AzerothFriend
         bool hasPendingOwnerCommand = false;
         uint64 ownerCommandSeq = 0;
         bool ok = false;
+        bool companionDecision = false;
+        bool localCompanionDecision = false;
+        bool providerFallbackEligible = false;
         std::string posture;
         std::string thought;
         std::string tokenUsage;
@@ -240,6 +271,7 @@ namespace AzerothFriend
 
         std::string DescribeCompanion(Player* bot, Player* owner);
         bool HasCommittedPlan(uint32 botGuid, time_t now) const;
+        bool IsCurrentCompanionPlan(uint32 botGuid, std::string const& planId, std::string const& paramsJson) const;
         std::string GetLatestPromptTraceTelemetry(uint32 botGuid) const;
         std::vector<std::string> FormatPromptTraceLines(uint32 botGuid) const;
         void NotifyChatHeard(uint32 botGuid, std::string const& channel, std::string const& speaker,
@@ -270,6 +302,14 @@ namespace AzerothFriend
             time_t nextAllowedPlanAt = 0;
             uint32 consecutiveFailures = 0;
             std::string activePlanId;
+            std::string activeCompanionActivity;
+            std::string activeCompanionParams;
+            uint64 activeCompanionModeGeneration = 0;
+            uint64 activeCompanionAmbitionId = 0;
+            uint64 travelCancelledForOwnerCommand = 0;
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+            TortoiseBots::Brain::CompanionProgress companionProgress;
+#endif
             std::string lastSkipReason;
             std::vector<std::string> recentThoughts;
             std::vector<std::string> recentOutcomes;
@@ -285,6 +325,8 @@ namespace AzerothFriend
         void EvaluateProactiveLeader(uint32 diffMs);
         void ScheduleNextPlans(uint32 diffMs);
         void DrainResponses();
+        void UpdateCompanionReceipts(uint32 diffMs);
+        void ClearCompanionActivity(uint32 botGuid, BotNativeState& state, std::string const& reason);
         void ObserveBotOutcomes(uint32 botGuid, BotNativeState& state);
         void CancelAndHandoffBot(uint32 botGuid, Player* bot, BotNativeState& state, std::string const& reason);
         void HandoffAllTrackedBots(std::string const& reason);
@@ -300,6 +342,7 @@ namespace AzerothFriend
         std::atomic<bool> _stopping{false};
         std::atomic<uint64> _generation{0};
         uint32 _scheduleTimerMs = 0;
+        uint32 _companionReceiptTimerMs = 0;
         uint32 _postureFallbackTimerMs = 0;
         uint32 _proactiveLeaderTimerMs = 0;
         uint32 _nextScheduleCursorGuid = 0;

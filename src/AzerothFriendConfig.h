@@ -152,6 +152,8 @@ struct AzerothFriendConfig
     uint32 nativeModeMaxResponseBytes = 65536;
     uint32 nativeModePlanIntervalSeconds = 30;
     uint32 nativeModeMaxPlanSteps = 3;
+    uint32 companionRepairMaxCopper = 0;
+    bool companionSellJunkEnabled = false;
 
     struct ThinkingBracketProfile
     {

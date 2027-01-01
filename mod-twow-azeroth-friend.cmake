@@ -44,6 +44,14 @@ elseif(TORTOISE_MODULE_CMAKE_PHASE STREQUAL "POST_TARGETS")
     if(_af_module_sources)
       set(_af_compile_definitions "HAVE_TORTOISEBOTS=${_af_have_tortoisebots}")
       set(_af_module_include_dirs)
+      if(_af_have_tortoisebots
+         AND EXISTS "${_af_tortoisebots_root}/brain/CompanionActivity.h"
+         AND EXISTS "${_af_tortoisebots_root}/brain/DriveEngine.h"
+         AND EXISTS "${_af_tortoisebots_root}/brain/BrainTypes.h")
+        list(APPEND _af_compile_definitions AZEROTH_FRIEND_HAS_COMPANION_BRAIN=1)
+      else()
+        list(APPEND _af_compile_definitions AZEROTH_FRIEND_HAS_COMPANION_BRAIN=0)
+      endif()
       if(_af_have_tortoisebots)
         list(APPEND _af_module_include_dirs
           "${_af_tortoisebots_root}"

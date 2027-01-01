@@ -179,54 +179,31 @@ void AzerothFriendConfig::Load()
     grindMaxLeashRadius = std::min(150.0f, std::max(20.0f, GetConfigFloat("AzerothFriend.Grind.MaxLeashRadiusYards", 90.0f)));
 
     nativeModeEnable = GetConfigBool("AzerothFriend.NativeMode.Enable", true);
+    companionRepairMaxCopper = GetConfigUInt32("AzerothFriend.AiMmo.RepairMaxCopper", 0);
+    companionSellJunkEnabled = GetConfigBool("AzerothFriend.AiMmo.SellJunk.Enable", false);
 
     std::string friendProvider = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Provider", ""));
     std::transform(friendProvider.begin(), friendProvider.end(), friendProvider.begin(), ::tolower);
     std::string const friendUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AzerothFriend.LLM.BaseUrl", "")));
-    std::string const botUrl = NormalizeProviderEndpoint(TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiEndpoint", "")));
     std::string const friendKey = TrimConfigValue(GetConfigString("AzerothFriend.LLM.ApiKey", ""));
-    bool const explicitFriendKey = !IsPlaceholderApiKey(friendKey);
-
     std::string const kDefaultOpenAiUrl = "https://api.openai.com/v1/chat/completions";
-    bool const isDefaultShippedOpenAiUrl = friendUrl.empty() || friendUrl == kDefaultOpenAiUrl;
-
-    nativeModeProviderUrl = friendUrl;
-    if (friendProvider == "ollama" && isDefaultShippedOpenAiUrl)
+    nativeModeProviderUrl = friendUrl.empty() ? kDefaultOpenAiUrl : friendUrl;
+    if (nativeModeProviderUrl == kDefaultOpenAiUrl && friendProvider == "ollama")
         nativeModeProviderUrl = "http://localhost:11434/v1/chat/completions";
-    else if (friendProvider == "openrouter" && isDefaultShippedOpenAiUrl)
+    else if (nativeModeProviderUrl == kDefaultOpenAiUrl && friendProvider == "openrouter")
         nativeModeProviderUrl = "https://openrouter.ai/api/v1/chat/completions";
-    else if (nativeModeProviderUrl.empty() ||
-             (!explicitFriendKey && (friendProvider.empty() || friendProvider == "openai") &&
-              isDefaultShippedOpenAiUrl && !botUrl.empty()))
-        nativeModeProviderUrl = !botUrl.empty() ? botUrl : kDefaultOpenAiUrl;
 
-    std::string const friendModel = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Model", ""));
-    std::string const voicesModel = TrimConfigValue(GetConfigString("AzerothVoices.Model", ""));
-    bool const isDefaultShippedModel = friendModel.empty() || friendModel == "gpt-4o-mini";
-    if (!friendModel.empty() && (!isDefaultShippedModel || explicitFriendKey || voicesModel.empty()))
-        nativeModeModel = friendModel;
-    else if (!voicesModel.empty())
-        nativeModeModel = voicesModel;
-    else
+    nativeModeModel = TrimConfigValue(GetConfigString("AzerothFriend.LLM.Model", ""));
+    if (nativeModeModel.empty())
         nativeModeModel = "gpt-4o-mini";
+    nativeModeApiKey = IsPlaceholderApiKey(friendKey) ? std::string{} : friendKey;
 
-    std::string const botKey = TrimConfigValue(GetConfigString("AiPlayerbot.LLMApiKey", ""));
-    nativeModeApiKey.clear();
-    if (explicitFriendKey)
-        nativeModeApiKey = friendKey;
-    else if (nativeModeProviderUrl == botUrl && !IsPlaceholderApiKey(botKey))
-        nativeModeApiKey = botKey;
-    else if (nativeModeProviderUrl == kDefaultOpenAiUrl ||
-             nativeModeProviderUrl == "https://api.openai.com/v1/responses")
-        nativeModeApiKey = "env:OPENAI_API_KEY";
-
-    nativeModeCaCertFile = TrimConfigValue(GetConfigString("AzerothVoices.CACertFile", ""));
-    nativeModeAllowInsecureLocalHttp = GetConfigBool("AzerothVoices.AllowLocalHttp", true);
-    nativeModeAllowedHttpHosts = TrimConfigValue(GetConfigString("AzerothVoices.AllowedHttpHosts", ""));
-    nativeModeConnectTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(1, GetConfigUInt32("AzerothVoices.ConnectTimeoutSeconds", 10)));
+    nativeModeCaCertFile = TrimConfigValue(GetConfigString("AzerothFriend.NativeMode.CACertFile", ""));
+    nativeModeAllowInsecureLocalHttp = GetConfigBool("AzerothFriend.NativeMode.AllowLocalHttp", true);
+    nativeModeAllowedHttpHosts = TrimConfigValue(GetConfigString("AzerothFriend.NativeMode.AllowedHttpHosts", ""));
+    nativeModeConnectTimeoutSeconds = std::min<uint32>(60, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.NativeMode.ConnectTimeoutSeconds", 10)));
     nativeModeRequestTimeoutSeconds = std::min<uint32>(120, std::max<uint32>(2,
-        GetConfigUInt32("AzerothFriend.NativeMode.RequestTimeoutSeconds",
-            GetConfigUInt32("AiPlayerbot.LLMGenerationTimeout", 60))));
+        GetConfigUInt32("AzerothFriend.NativeMode.RequestTimeoutSeconds", 20)));
     nativeModeMaxResponseBytes = std::min<uint32>(262144, std::max<uint32>(4096, GetConfigUInt32("AzerothFriend.NativeMode.MaxResponseBytes", 65536)));
     nativeModePlanIntervalSeconds = std::min<uint32>(300, std::max<uint32>(5, GetConfigUInt32("AzerothFriend.NativeMode.PlanIntervalSeconds", 30)));
     nativeModeMaxPlanSteps = std::min<uint32>(5, std::max<uint32>(1, GetConfigUInt32("AzerothFriend.NativeMode.MaxPlanSteps", 3)));

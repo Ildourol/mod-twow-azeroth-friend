@@ -9,6 +9,7 @@
 #include "AzerothFriendEnvironment.h"
 #include "AzerothFriendHunt.h"
 #include "AzerothFriendLiveState.h"
+#include "AzerothFriendNativeProvider.h"
 #include "AzerothFriendPlanClaim.h"
 #include "AzerothFriendPlanSteps.h"
 #include "AzerothFriendPlayerbot.h"
@@ -38,6 +39,11 @@
 #if HAVE_TORTOISEBOTS
 #include "Group/Group.h"
 #include "nlohmann/json.hpp"
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+#include "AzerothFriendAiMmoBridge.h"
+#include "AzerothFriendLivingBrain.h"
+#include "brain/CompanionActivity.h"
+#endif
 #include "ai/playerbot/ChatHelper.h"
 #include "ai/playerbot/PlayerbotAIConfig.h"
 #include "ai/playerbot/PlayerbotDbStore.h"
@@ -48,8 +54,8 @@
 #include "ai/playerbot/strategy/shaman/ShamanTotemGroupPolicy.h"
 #endif
 #include <algorithm>
-
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <limits>
@@ -642,6 +648,73 @@ namespace
     constexpr size_t kMaxBotLifecycleEvents = 128;
     constexpr size_t kMaxEventDetailChars = 250;
 
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+    TortoiseBots::Brain::CompanionActivity const* FindBoundCompanionActivity(
+        Player const& bot, Player const& owner, std::string const& paramsJson,
+        TortoiseBots::Brain::CompanionCommandArguments& arguments, std::string& canonicalParams)
+    {
+        auto params = nlohmann::json::parse(paramsJson, nullptr, false);
+        if (!params.is_object() || !params.contains("activity") ||
+            !params["activity"].is_string() || !bot.GetMap())
+            return nullptr;
+
+        auto matchesUnsigned = [&params](char const* key, uint32 expected)
+        {
+            auto const it = params.find(key);
+            return it != params.end() && it->is_number_unsigned() && it->get<uint64>() == expected;
+        };
+        if (!matchesUnsigned("_plan_owner_guid", owner.GetGUIDLow()) ||
+            !matchesUnsigned("_plan_map_id", bot.GetMapId()) ||
+            !matchesUnsigned("_plan_instance_id", bot.GetMap()->GetInstanceId()))
+            return nullptr;
+
+        using namespace TortoiseBots::Brain;
+        auto const* activity = FindCompanionActivity(params["activity"].get<std::string>());
+        if (!activity)
+            return nullptr;
+        auto readPositive = [&params](char const* key, uint64 limit) -> uint64
+        {
+            auto const it = params.find(key);
+            if (it == params.end() || !it->is_number_unsigned())
+                return 0;
+            uint64 const value = it->get<uint64>();
+            return value <= limit ? value : 0;
+        };
+        if (activity->requirement == CompanionRequirement::QuestId)
+        {
+            uint64 const id = readPositive("quest_id", std::numeric_limits<int32>::max());
+            if (params.size() != 5 || !id)
+                return nullptr;
+            arguments.questId = static_cast<uint32>(id);
+        }
+        else if (activity->requirement == CompanionRequirement::EngagedHostile ||
+                 activity->requirement == CompanionRequirement::InterruptibleHostile)
+        {
+            bool const interrupt = activity->requirement == CompanionRequirement::InterruptibleHostile;
+            uint64 const guid = readPositive("target_guid", ObjectGuid::GetMaxCounter(HIGHGUID_UNIT));
+            uint64 const entry = readPositive("_target_entry", 0x00FFFFFFu);
+            if (params.size() != (interrupt ? 8u : 6u) || !guid || !entry)
+                return nullptr;
+            arguments.targetGuid = ObjectGuid(HIGHGUID_UNIT, static_cast<uint32>(entry), static_cast<uint32>(guid)).GetRawValue();
+            if (interrupt)
+            {
+                arguments.cast.spellId = static_cast<uint32>(readPositive("_cast_spell_id", std::numeric_limits<uint32>::max()));
+                arguments.cast.deadlineMs = readPositive("_cast_deadline_ms", std::numeric_limits<uint64>::max());
+                if (!arguments.cast.spellId || !arguments.cast.deadlineMs)
+                    return nullptr;
+            }
+        }
+        else if (params.size() != 4)
+            return nullptr;
+
+        params.erase("_plan_owner_guid");
+        params.erase("_plan_map_id");
+        params.erase("_plan_instance_id");
+        canonicalParams = params.dump();
+        return activity;
+    }
+#endif
+
     bool ValidateQueuedStepContext(uint32 botGuid, std::string const& actionType,
                                    std::string const& authority, uint32 originSourceGuid,
                                    uint32 controlRevision, Player*& outBot, Player*& outIssuer,
@@ -682,7 +755,7 @@ namespace
         }
 
         if (outControl.masterGuid == 0 ||
-            (authority == "owner_command" && outControl.masterGuid != originSourceGuid))
+            ((authority == "owner_command" || actionType == "brain_activity") && outControl.masterGuid != originSourceGuid))
         {
             outOutcomeCode = "rejected_owner_mismatch";
             outReason = "Rejected: owner mismatch against live BotControlRecord.";
@@ -703,6 +776,18 @@ namespace
             outReason = "Rejected: bot autonomy is disabled.";
             return false;
         }
+
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+        if (actionType == "brain_activity" && (!sAzerothFriendConfig->nativeModeEnable ||
+            !AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false) ||
+            AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().GetAutonomyLevel(botGuid) ==
+                AzerothFriend::LivingBrain::AutonomyLevel::Manual))
+        {
+            outOutcomeCode = "rejected_autonomy_disabled";
+            outReason = "Companion activity planning is disabled.";
+            return false;
+        }
+#endif
 
         outBot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid));
         outIssuer = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, outControl.masterGuid));
@@ -973,10 +1058,14 @@ void AzerothFriendActionDispatcher::TickActiveActions()
         AzerothFriend::BotControlRecord liveControl;
         std::string denyReason;
         std::string outcomeCode;
-        if (!ValidateQueuedStepContext(botGuid, active.actionType, active.authority,
-                                       active.originSourceGuid, active.controlRevision,
-                                       bot, issuer, liveControl, denyReason, outcomeCode))
+        bool const currentPlan = active.actionType != "brain_activity" ||
+            sAFNativeProvider->IsCurrentCompanionPlan(botGuid, active.planId, active.companionParams);
+        if (!currentPlan || !ValidateQueuedStepContext(botGuid, active.actionType, active.authority,
+                                                      active.originSourceGuid, active.controlRevision,
+                                                      bot, issuer, liveControl, denyReason, outcomeCode))
         {
+            if (!currentPlan)
+                denyReason = "Companion activity was superseded.";
             if (Player* staleBot = sObjectAccessor.FindPlayer(ObjectGuid(HIGHGUID_PLAYER, botGuid)))
             {
                 CancelAzerothFriendPlanStep(staleBot, active);
@@ -996,7 +1085,9 @@ void AzerothFriendActionDispatcher::TickActiveActions()
             continue;
         }
 
-        if (bot->GetMapId() != active.mapId)
+        if (bot->GetMapId() != active.mapId ||
+            (active.actionType == "brain_activity" &&
+             (!bot->GetMap() || bot->GetMap()->GetInstanceId() != active.instanceId)))
         {
             std::string const detail = "Bot changed map while step in progress.";
             CancelAzerothFriendPlanStep(bot, active);
@@ -1084,8 +1175,9 @@ void AzerothFriendActionDispatcher::TickActiveActions()
                 AzerothFriendAiControl::Release(bot, "Step failed.");
             std::string const msg = stepMessage.empty() ? (active.actionType + " failed.") : stepMessage;
             std::string const failCode = active.outcomeCode.empty() ? "step_failed" : active.outcomeCode;
-            sAFTacticalFeedback->RecordActionFailureHold(
-                botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
+            if (active.actionType != "brain_activity")
+                sAFTacticalFeedback->RecordActionFailureHold(
+                    botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
             WriteTokenGuardedOutcome(active.actionId, active.claimToken, false, active.actionType, failCode, msg);
             RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
                                  active.totalSteps, active.actionType, active.authority,
@@ -1136,8 +1228,9 @@ void AzerothFriendActionDispatcher::TickActiveActions()
             CancelAzerothFriendPlanStep(bot, active);
             if (active.leased)
                 AzerothFriendAiControl::Release(bot, "Step timed out.");
-            sAFTacticalFeedback->RecordActionFailureHold(
-                botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
+            if (active.actionType != "brain_activity")
+                sAFTacticalFeedback->RecordActionFailureHold(
+                    botGuid, active.actionType, ExtractTargetGuidFromParams(active.paramsJson), msg);
             WriteTokenGuardedOutcome(active.actionId, active.claimToken, false, active.actionType, "timeout", msg);
             RecordLifecycleEvent(botGuid, active.actionId, active.planId, active.stepIndex,
                                  active.totalSteps, active.actionType, active.authority,
@@ -1407,7 +1500,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
     }
 
     uint32 const targetGuid = ExtractTargetGuidFromParams(paramsJson);
-    if (sAFTacticalFeedback->IsActionOnHold(botGuid, actionType, targetGuid))
+    if (actionType != "brain_activity" && sAFTacticalFeedback->IsActionOnHold(botGuid, actionType, targetGuid))
     {
         if (actionType == "attack" && targetGuid != 0 &&
             (liveControl.standingDirectiveKind == "grind" ||
@@ -1433,7 +1526,42 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         return;
     }
 
-    if (queuedSpec->mode == AzerothFriendActionRegistry::AFQueuedMode::Immediate)
+    AFStepKind companionStepKind = AFStepKind::Immediate;
+    std::string companionParams;
+    bool companionTransaction = false;
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+    if (actionType == "brain_activity")
+    {
+        using namespace TortoiseBots::Brain;
+        CompanionCommandArguments arguments;
+        if (auto const* activity = FindBoundCompanionActivity(*bot, *issuer, paramsJson, arguments, companionParams))
+        {
+            if (arguments.cast.deadlineMs && arguments.cast.deadlineMs <= static_cast<uint64>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()))
+            {
+                std::string const detail = "The selected cast ended before dispatch.";
+                WriteTokenGuardedStatus(actionId, pending.claimToken, "interrupted", actionType, "interrupted_cast_window", detail);
+                RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
+                                     authority, controlRevision, "plan_interrupted", "interrupted_cast_window", detail);
+                return;
+            }
+            companionTransaction = activity->requirement == CompanionRequirement::RepairBudget ||
+                                   activity->requirement == CompanionRequirement::JunkSale;
+            switch (GetCompanionRecoveryResource(*bot, activity->id))
+            {
+                case CompanionRecoveryResource::Health: companionStepKind = AFStepKind::CompanionHealthRecovery; break;
+                case CompanionRecoveryResource::Mana: companionStepKind = AFStepKind::CompanionManaRecovery; break;
+                case CompanionRecoveryResource::None: break;
+            }
+            if (activity->requirement == CompanionRequirement::OwnerParty)
+                companionStepKind = AFStepKind::CompanionPartyJoin;
+        }
+    }
+#endif
+    bool const observeCompanion = companionStepKind != AFStepKind::Immediate;
+    bool const observeRecovery = companionStepKind == AFStepKind::CompanionHealthRecovery ||
+                                companionStepKind == AFStepKind::CompanionManaRecovery;
+    if (queuedSpec->mode == AzerothFriendActionRegistry::AFQueuedMode::Immediate && !observeCompanion)
     {
         if (actionType == "trade_set_item" || actionType == "trade_clear_item" ||
             actionType == "trade_set_gold" || actionType == "trade_accept" ||
@@ -1681,7 +1809,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         }
 
         std::string execMessage;
-        bool ok = ExecuteManualAction(bot, actionType, paramsJson, execMessage);
+        bool ok = ExecuteManualAction(bot, actionType, paramsJson, execMessage, planId);
         if (ok)
         {
             if (actionType == "mount" && !bot->IsMounted())
@@ -1705,7 +1833,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                 execMessage = actionType + " did not stop bot movement.";
             }
         }
-        bool const observed = actionType == "mount" || actionType == "dismount" ||
+        bool const observed = companionTransaction || actionType == "mount" || actionType == "dismount" ||
             actionType == "trade_cancel" || actionType == "stay" || actionType == "stop" ||
             actionType == "nearby_quests" || actionType == "accept_quest" || actionType == "accept_all_quests" ||
             actionType == "turn_in_quest" || actionType == "engage";
@@ -1732,14 +1860,15 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         else
         {
             std::string const holdReason = execMessage.empty() ? code : execMessage;
-            sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, holdReason);
+            if (actionType != "brain_activity")
+                sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, holdReason);
             AzerothFriendShared::RecordDiagnostic("warn", "action_dispatch", botGuid,
                                                   AzerothFriendCompat::FormatMessage("{}: {}", actionType, execMessage));
         }
         return;
     }
 
-    if (queuedSpec->mode == AzerothFriendActionRegistry::AFQueuedMode::Deferred)
+    if (queuedSpec->mode == AzerothFriendActionRegistry::AFQueuedMode::Deferred || observeCompanion)
     {
         time_t const now = sWorld.GetGameTime();
         uint32 const maxTimeout = std::max<uint32>(1, sAzerothFriendConfig->actionStepTimeoutSeconds);
@@ -1752,8 +1881,19 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
         active.actionType = actionType;
         active.paramsJson = paramsJson;
         bool const attack = actionType == "attack" || actionType == "attack_my_target";
-        active.kind = attack ? AFStepKind::AttackEngagement :
+        active.kind = observeCompanion ? companionStepKind : attack ? AFStepKind::AttackEngagement :
             (actionType == "wait" ? AFStepKind::Wait : AFStepKind::Move);
+        if (observeCompanion)
+        {
+            active.companionParams = std::move(companionParams);
+            active.instanceId = bot->GetMap()->GetInstanceId();
+        }
+        if (observeRecovery)
+        {
+            bool const observeMana = companionStepKind == AFStepKind::CompanionManaRecovery;
+            active.recoveryStart = observeMana ? bot->GetPower(POWER_MANA) : bot->GetHealth();
+            active.recoveryMaximum = observeMana ? bot->GetMaxPower(POWER_MANA) : bot->GetMaxHealth();
+        }
         active.startTime = now;
         active.deadline = (active.kind == AFStepKind::Wait) ? now : (now + static_cast<time_t>(maxTimeout));
         active.lastProgressCheck = now;
@@ -1771,9 +1911,14 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
             active.leased = AzerothFriendAiControl::Acquire(bot, maxTimeout + 2);
 
         std::string startMessage;
-        bool const started = attack
-            ? ExecuteManualAction(bot, actionType, paramsJson, startMessage)
-            : StartAzerothFriendPlanStep(bot, active, startMessage);
+        bool started = false;
+        if (observeRecovery && (active.recoveryStart >= active.recoveryMaximum ||
+            (companionStepKind == AFStepKind::CompanionManaRecovery && bot->GetPowerType() != POWER_MANA)))
+            startMessage = "The resource selected for recovery is already full or unavailable.";
+        else if (attack || observeCompanion)
+            started = ExecuteManualAction(bot, actionType, paramsJson, startMessage, planId);
+        else
+            started = StartAzerothFriendPlanStep(bot, active, startMessage);
         if (attack && started)
         {
 #if HAVE_TORTOISEBOTS
@@ -1795,7 +1940,8 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
                 AzerothFriendAiControl::Release(bot, "Step failed to start.");
             std::string const detail = startMessage.empty() ? (actionType + " failed to start.") : startMessage;
             std::string const startCode = active.outcomeCode.empty() ? "start_failed" : active.outcomeCode;
-            sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, detail);
+            if (!observeCompanion)
+                sAFTacticalFeedback->RecordActionFailureHold(botGuid, actionType, targetGuid, detail);
             WriteTokenGuardedOutcome(actionId, pending.claimToken, false, actionType, startCode, detail);
             RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
                                  authority, controlRevision, "plan_step_failed", startCode, detail);
@@ -1809,7 +1955,7 @@ void AzerothFriendActionDispatcher::HandleActionClaimed(SqlQueryHolder* rawHolde
             active.deadline = maxDeadline;
 
         RecordLifecycleEvent(botGuid, actionId, planId, stepIndex, totalSteps, actionType,
-                             authority, controlRevision, "plan_step_started", "started",
+                             authority, controlRevision, "plan_step_started", observeCompanion ? "companion_observation_started" : "started",
                              startMessage.empty() ? (actionType + " started.") : startMessage);
         _activeActions[botGuid] = std::move(active);
         return;
@@ -1939,8 +2085,12 @@ bool AzerothFriendActionDispatcher::CancelOwnerPlan(Player* issuer, Player* bot,
 }
 
 bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string const& actionType,
-                                                        std::string const& paramsJson, std::string& outMessage)
+                                                        std::string const& paramsJson, std::string& outMessage,
+                                                        std::string const& nativePlanId)
 {
+#if !AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+    (void)nativePlanId;
+#endif
 #if !HAVE_TORTOISEBOTS
     (void)bot;
     (void)actionType;
@@ -1978,6 +2128,79 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
     {
         outMessage = "Unknown action type.";
         return false;
+    }
+
+    if (actionType == "brain_activity")
+    {
+#if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
+        uint32 const botGuid = bot->GetGUIDLow();
+        AzerothFriend::BotControlRecord control;
+        if (!sAzerothFriendConfig->enable || !sAzerothFriendConfig->autonomyEnable ||
+            !AzerothFriend::AiMmo::AiMmoBridgeRuntime::Instance().Flags().Get("enable", false) ||
+            !sAFLiveState || !sAFLiveState->GetBotControl(botGuid, control) ||
+            !control.enabled || !control.autonomyEnabled || !ai->GetLiveMaster() ||
+            control.masterGuid != ai->GetLiveMaster()->GetGUIDLow() ||
+            AzerothFriendBotController::IsBotClaimed(bot) || !bot->IsAlive() ||
+            bot->IsTaxiFlying() || bot->IsBeingTeleported())
+        {
+            outMessage = "Companion activity requires active AzerothFriend control.";
+            return false;
+        }
+        using namespace TortoiseBots::Brain;
+        CompanionCommandArguments arguments;
+        std::string canonicalParams;
+        auto const* activity = FindBoundCompanionActivity(*bot, *ai->GetLiveMaster(), paramsJson, arguments, canonicalParams);
+        if (!activity || !sAFNativeProvider->IsCurrentCompanionPlan(botGuid, nativePlanId, canonicalParams))
+        {
+            outMessage = "Companion activity is invalid, superseded or its owner or location has changed.";
+            return false;
+        }
+        auto const autonomy = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance().GetAutonomyLevel(botGuid);
+        bool const inCombat = bot->IsInCombat() || ai->GetLiveMaster()->IsInCombat();
+        if (static_cast<uint8>(autonomy) < activity->minimumAutonomy ||
+            (activity->requiresFreeRoam && !sAzerothFriendConfig->autonomyFreeRoam) ||
+            (inCombat ? !activity->allowedInCombat : activity->requiresCombat) ||
+            (activity->mayMove && sAFTacticalFeedback->GetBrainStatusSnapshot(botGuid).noMove))
+        {
+            outMessage = "Companion activity is unavailable in the bot's current state.";
+            return false;
+        }
+        if (activity->requirement == CompanionRequirement::RepairBudget)
+        {
+            arguments.repairCapCopper = sAzerothFriendConfig->companionRepairMaxCopper;
+            if (!arguments.repairCapCopper)
+            {
+                outMessage = "Companion repair spending is disabled.";
+                return false;
+            }
+        }
+        else if (activity->requirement == CompanionRequirement::JunkSale)
+        {
+            if (!sAzerothFriendConfig->companionSellJunkEnabled)
+            {
+                outMessage = "Companion junk sales are disabled.";
+                return false;
+            }
+            arguments.junkItemGuid = AzerothFriendProfessions::FindCompanionJunkToSell(bot);
+            if (!arguments.junkItemGuid)
+            {
+                outMessage = "No eligible poor-quality stack is available to sell.";
+                return false;
+            }
+        }
+
+        bool const accepted = ExecuteCompanionActivity(*ai, activity->id, arguments);
+        char const* result = accepted ? "TortoiseBots accepted the activity." : "TortoiseBots could not start the activity.";
+        if (accepted && activity->requirement == CompanionRequirement::RepairBudget)
+            result = "Observed improved equipped durability and a payment within the repair cap.";
+        else if (accepted && activity->requirement == CompanionRequirement::JunkSale)
+            result = "Observed the selected junk stack leave the companion's inventory.";
+        outMessage = AzerothFriendCompat::FormatMessage("{}: {}", std::string(activity->id), result);
+        return accepted;
+#else
+        outMessage = "TortoiseBots companion activity support is unavailable.";
+        return false;
+#endif
     }
 
     if (actionType == "wait")

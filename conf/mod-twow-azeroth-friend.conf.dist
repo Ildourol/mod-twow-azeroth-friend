@@ -1302,6 +1302,14 @@ AzerothFriend.NativeMode.MaxResponseBytes = 65536
 #
 AzerothFriend.NativeMode.RequestTimeoutSeconds = 20
 
+# Native planner transport settings. Configure the provider URL, model, and
+# optional credential in AzerothFriend.LLM. These transport keys also govern
+# the TortoiseBots companion activity planner when AI MMO is enabled.
+AzerothFriend.NativeMode.CACertFile = ""
+AzerothFriend.NativeMode.AllowLocalHttp = 1
+AzerothFriend.NativeMode.AllowedHttpHosts = ""
+AzerothFriend.NativeMode.ConnectTimeoutSeconds = 10
+
 #
 #   AzerothFriend.PlanLint.Enable (Python bridge)
 #       Enable static plan linting warnings in the optional Python bridge planner.
@@ -1320,6 +1328,13 @@ AzerothFriend.PlanLint.Enable = 0
 #       Default: 1 (enabled)
 #
 AzerothFriend.AiMmo.Enable = 1
+
+# Maximum copper from a companion's own purse for one equipped-gear repair.
+# Zero disables the companion repair command and its repair trip.
+AzerothFriend.AiMmo.RepairMaxCopper = 0
+
+# Allow the companion to sell one eligible poor-quality stack at a vendor.
+AzerothFriend.AiMmo.SellJunk.Enable = 0
 
 #
 #   AzerothFriend.AiMmo.DriveArbitration

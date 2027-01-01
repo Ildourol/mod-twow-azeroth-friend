@@ -759,6 +759,26 @@ bool LivingBrainRuntime::CompleteAmbition(uint64_t botGuid, uint64_t ambitionId,
     return false;
 }
 
+bool LivingBrainRuntime::CancelAmbition(uint64_t botGuid, uint64_t ambitionId, std::string_view reason,
+                                        uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto const it = m_ambitions.find(botGuid);
+    if (it == m_ambitions.end())
+        return false;
+    for (auto& ambition : it->second)
+    {
+        if (ambition.id == ambitionId && ambition.status == AmbitionStatus::Active)
+        {
+            ambition.status = AmbitionStatus::Cancelled;
+            ambition.resumeNote = SanitizeField(reason, 160);
+            ambition.updatedMs = nowMs;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool LivingBrainRuntime::FailAmbition(uint64_t botGuid, uint64_t ambitionId, std::string_view reason, uint64_t nowMs)
 {
     std::lock_guard<std::mutex> lock(m_mutex);

@@ -16,6 +16,7 @@
 #include "Objects/Player.h"
 #include "World.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -554,6 +555,38 @@ AFQueuedStepResult ObserveAzerothFriendPlanStepImpl(Player* bot, BotActiveAction
         EraseStepMeta(bot, step);
         outMessage = "Target bot has no PlayerbotAI.";
         return AFQueuedStepResult::Failed;
+    }
+
+    if (step.kind == AFStepKind::CompanionPartyJoin)
+    {
+        Player const* owner = ai->GetLiveMaster();
+        if (!owner || !owner->IsInWorld() || owner->GetGUIDLow() != step.originSourceGuid || owner->GetMap() != bot->GetMap())
+        {
+            outMessage = "The issuing owner is unavailable for the party join.";
+            return AFQueuedStepResult::Failed;
+        }
+        if (!bot->IsInSameGroupWith(owner))
+            return AFQueuedStepResult::Pending;
+        outMessage = "Observed the bot in its owner's party.";
+        return AFQueuedStepResult::Succeeded;
+    }
+
+    if (step.kind == AFStepKind::CompanionHealthRecovery || step.kind == AFStepKind::CompanionManaRecovery)
+    {
+        bool const observeMana = step.kind == AFStepKind::CompanionManaRecovery;
+        uint32 const current = observeMana ? bot->GetPower(POWER_MANA) : bot->GetHealth();
+        uint32 const maximum = observeMana ? bot->GetMaxPower(POWER_MANA) : bot->GetMaxHealth();
+        if (maximum != step.recoveryMaximum || (observeMana && bot->GetPowerType() != POWER_MANA))
+        {
+            outMessage = "The bot's resource changed during recovery.";
+            return AFQueuedStepResult::Failed;
+        }
+        uint32 const gain = (maximum / 20) + (maximum % 20 != 0);
+        uint32 const target = step.recoveryStart + std::min(gain, maximum - step.recoveryStart);
+        if (current < target)
+            return AFQueuedStepResult::Pending;
+        outMessage = observeMana ? "Observed mana recovery after dispatch." : "Observed health recovery after dispatch.";
+        return AFQueuedStepResult::Succeeded;
     }
 
     if (step.kind == AFStepKind::AttackEngagement)

@@ -423,6 +423,7 @@ namespace AzerothFriendActionRegistry
                 { "tell_attackers",      "meta", "",                         "Report current attackers targeting the bot.", "tell attackers", false },
                 { "tell_target",         "meta", "",                         "Report details of the bot's current target.", "tell target", false },
                 { "stats",               "meta", "",                         "Report bot character and resource stats.", "stats", false },
+                { "brain_activity",      "autonomy", "activity",             "Run one registered TortoiseBots companion activity.", "", false },
                 { "wait",                "meta", "seconds",                  "Pause the plan for N seconds.", "delay", false },
             };
 
@@ -456,6 +457,9 @@ namespace AzerothFriendActionRegistry
     std::vector<QueuedActionSpec> const& QueuedCatalog()
     {
         static std::vector<QueuedActionSpec> const specs = {
+            { "brain_activity",   AFQueuedMode::Immediate, true, false,
+              "{\"activity\":\"registered companion activity ID\",\"quest_id?\":\"uint32 for quest_pursue\",\"target_guid?\":\"observed hostile for engage_hostile or interrupt_hostile\"}",
+              "dispatched | ok | start_failed | step_failed | timeout | interrupted_*" },
             { "wait",             AFQueuedMode::Deferred,  true,  true,
               "{\"seconds\":\"uint32[0..300]\"}",
               "ok | start_failed | timeout | interrupted_*" },

@@ -371,6 +371,7 @@ public:
     bool SuspendActiveAmbitions(uint64_t botGuid, std::string_view resumeNote, uint64_t nowMs);
     bool ResumeSuspendedAmbition(uint64_t botGuid, uint64_t nowMs);
     bool CompleteAmbition(uint64_t botGuid, uint64_t ambitionId, uint64_t nowMs);
+    bool CancelAmbition(uint64_t botGuid, uint64_t ambitionId, std::string_view reason, uint64_t nowMs);
     bool FailAmbition(uint64_t botGuid, uint64_t ambitionId, std::string_view reason, uint64_t nowMs);
     std::vector<CompanionAmbition> GetAmbitions(uint64_t botGuid, bool activeOrSuspendedOnly = false) const;
 

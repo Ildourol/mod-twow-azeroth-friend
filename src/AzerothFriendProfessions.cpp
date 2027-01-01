@@ -1538,6 +1538,26 @@ bool StartRepairErrand(Player* issuer, Player* bot, uint32 budgetCopper, bool ha
 #endif
 }
 
+uint64 FindCompanionJunkToSell(Player* bot)
+{
+#if HAVE_TORTOISEBOTS
+    if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInCombat() || bot->GetTradeData())
+        return 0;
+
+    JunkScanSummary const scan = ScanBagJunk(bot);
+    for (ObjectGuid guid : scan.itemGuids)
+    {
+        Item* item = bot->GetItemByGuid(guid);
+        if (item && !item->IsSoulBound() && !item->IsInTrade() && !item->IsBag() &&
+            ClassifyJunkItem(bot, item) == JunkCheckResult::Eligible)
+            return guid.GetRawValue();
+    }
+#else
+    (void)bot;
+#endif
+    return 0;
+}
+
 bool PreviewSellJunk(Player* issuer, Player* bot, std::string& outMessage)
 {
 #if !HAVE_TORTOISEBOTS

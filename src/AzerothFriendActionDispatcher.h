@@ -22,7 +22,10 @@ enum class AFStepKind : uint8
     Approach = 2,
     TargetDead = 3,
     Wait = 4,
-    AttackEngagement = 5
+    AttackEngagement = 5,
+    CompanionHealthRecovery,
+    CompanionManaRecovery,
+    CompanionPartyJoin
 };
 
 struct BotActiveAction
@@ -57,6 +60,10 @@ struct BotActiveAction
     uint32 originSourceGuid = 0;
     uint64 generation = 0;
     uint32 mapId = 0;
+    uint32 instanceId = 0;
+    uint32 recoveryStart = 0;
+    uint32 recoveryMaximum = 0;
+    std::string companionParams;
     time_t expiresAt = 0;
     bool leased = false;
     std::string outcomeCode;
@@ -122,7 +129,7 @@ public:
     bool CancelOwnerPlan(Player* issuer, Player* bot, std::string const& reason, std::string& outDetail);
 
     bool ExecuteManualAction(Player* bot, std::string const& actionType, std::string const& paramsJson,
-                             std::string& outMessage);
+                             std::string& outMessage, std::string const& nativePlanId = {});
 
     std::string ExportCatalog(Player* bot);
 
