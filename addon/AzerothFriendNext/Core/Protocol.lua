@@ -10,9 +10,11 @@ local Protocol = {
     MAX_PARTS = 512,
     MAX_SERIAL_BUFFERS = 8,
     MAX_HEX_LEN = 4096,
+    REASSEMBLY_TTL_SEC = 30,
     _reassembly = {},
     _reassemblyOrder = {},
     _listBuffer = nil,
+    _listExpectedCount = nil,
 }
 
 local CLASS_ID_MAP = {
@@ -62,7 +64,27 @@ local function HexToBytes(hex)
     return table.concat(out)
 end
 
+local function PruneStaleReassembly()
+    local now = AFN.Compat.Now()
+    if now <= 0 then
+        return
+    end
+    local i
+    for i = table.getn(Protocol._reassemblyOrder), 1, -1 do
+        local ser = Protocol._reassemblyOrder[i]
+        local buf = Protocol._reassembly[ser]
+        if buf and buf.createdAt > 0 and (now - buf.createdAt) > Protocol.REASSEMBLY_TTL_SEC then
+            Protocol._reassembly[ser] = nil
+            table.remove(Protocol._reassemblyOrder, i)
+            if AFN.Diagnostics then
+                AFN.Diagnostics.droppedMessages = AFN.Diagnostics.droppedMessages + 1
+            end
+        end
+    end
+end
+
 local function EvictOldBuffers()
+    PruneStaleReassembly()
     while table.getn(Protocol._reassemblyOrder) > Protocol.MAX_SERIAL_BUFFERS do
         local oldSerial = table.remove(Protocol._reassemblyOrder, 1)
         Protocol._reassembly[oldSerial] = nil
@@ -286,14 +308,25 @@ function Protocol.HandleAddonMessage(prefix, message)
         end
         return true
     elseif recType == "LB" then
-        -- List begin: start buffering rows to prune stale entries on LZ.
+        -- List begin: start buffering rows to validate against LZ count.
         Protocol._listBuffer = {}
+        Protocol._listExpectedCount = nil
         return true
     elseif recType == "LZ" then
         if Protocol._listBuffer then
+            local expectedCount = tonumber(parts[2])
+            local gotCount = table.getn(Protocol._listBuffer)
+            -- Reject truncated/mismatched snapshots (do NOT falsely offline bots).
+            if expectedCount and expectedCount ~= gotCount then
+                if AFN.Diagnostics then
+                    AFN.Diagnostics.droppedMessages = AFN.Diagnostics.droppedMessages + 1
+                end
+                Protocol._listBuffer = nil
+                return true
+            end
             local seen = {}
             local i
-            for i = 1, table.getn(Protocol._listBuffer) do
+            for i = 1, gotCount do
                 seen[Protocol._listBuffer[i]] = true
             end
             local name, rec
@@ -304,6 +337,7 @@ function Protocol.HandleAddonMessage(prefix, message)
                 end
             end
             Protocol._listBuffer = nil
+            Protocol._listExpectedCount = nil
             AFN.Store.MarkDirty("roster")
         end
         return true

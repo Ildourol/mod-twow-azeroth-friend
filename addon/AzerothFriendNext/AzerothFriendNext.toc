@@ -2,7 +2,7 @@
 ## Title: Azeroth Friend Next
 ## Notes: Clean-sheet companion relationship, party commander, Living Brain inspector, and adventure planner for Turtle WoW 1.18.1 (Lua 5.0).
 ## Author: Azeroth Friend Contributors
-## Version: 1.1.0
+## Version: 1.2.0
 ## SavedVariables: AzerothFriendNextDB
 ## SavedVariablesPerCharacter: AzerothFriendNextCharDB
 ## OptionalDeps: pfUI, pfQuest, pfQuest-turtle, TortoiseBotsManager

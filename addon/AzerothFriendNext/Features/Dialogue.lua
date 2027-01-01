@@ -26,11 +26,17 @@ local function SubmitText(raw)
     if Dialogue._channel == "LOCAL" then
         AFN.Store.AddDialogue("You", "local", msg, "draft", bot)
     elseif Dialogue._channel == "PARTY" then
-        AFN.Store.AddDialogue("You", "party", msg, "speech", bot)
-        AFN.Compat.SendChat(msg, "PARTY")
+        -- V6 3.7: Validate group availability; NEVER silently fall back to SAY.
+        if not AFN.Store.observed.inGroup then
+            AFN.Store.AddNotification("warn", "dialogue", "Not in a party. Saved message as LOCAL draft instead.")
+            AFN.Store.AddDialogue("You", "local", msg, "draft", bot)
+        else
+            local ok, err = AFN.Compat.SendChat(msg, "PARTY")
+            AFN.Store.AddDialogue("You", "party", msg, ok and "speech" or ("failed:" .. tostring(err)), bot)
+        end
     else
-        AFN.Store.AddDialogue("You", "say", msg, "speech", bot)
-        AFN.Compat.SendChat(msg, "SAY")
+        local ok, err = AFN.Compat.SendChat(msg, "SAY")
+        AFN.Store.AddDialogue("You", "say", msg, ok and "speech" or ("failed:" .. tostring(err)), bot)
     end
     Refresh()
 end

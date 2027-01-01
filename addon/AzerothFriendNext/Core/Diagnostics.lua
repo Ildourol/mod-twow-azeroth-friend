@@ -106,3 +106,32 @@ end
 function Diagnostics.ClearErrors()
     Diagnostics.errors = {}
 end
+
+-- Safe, non-mutating local self-test (zero chat/server traffic).
+function Diagnostics.RunSelfTest()
+    local failed = 0
+    local checks = 0
+    local function Check(cond)
+        checks = checks + 1
+        if not cond then
+            failed = failed + 1
+        end
+    end
+    Check(type(AFN.Compat) == "table")
+    Check(type(AFN.Store) == "table")
+    Check(type(AFN.Protocol) == "table")
+    Check(type(AFN.Transport) == "table")
+    Check(type(AFN.Persistence) == "table")
+    Check(AFN.Transport.SanitizeBotName("Friendbot") == "Friendbot")
+    Check(AFN.Transport.SanitizeBotName("Bad Name") == nil)
+    Check(AFN.Transport.SanitizeBotName("@all", true) == "@all")
+    Check(AFN.Transport.SanitizeBotName("@all", false) == nil)
+    local st1 = AFN.Transport.ParseOrderResultStage("accepted move ok")
+    local st2 = AFN.Transport.ParseOrderResultStage("failed move blocked")
+    Check(st1 == "confirmed")
+    Check(st2 == "failed")
+    local okPb = AFN.Playbook.ValidateStep(".af debug clear")
+    Check(okPb == false)
+    local summary = tostring(checks - failed) .. "/" .. tostring(checks) .. " local checks OK"
+    return failed == 0, summary
+end

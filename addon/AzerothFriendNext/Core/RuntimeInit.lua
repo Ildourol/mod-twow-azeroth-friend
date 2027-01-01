@@ -1,5 +1,5 @@
--- AzerothFriendNext: RuntimeInit.lua
--- Final lifecycle wiring, event coalescing, and /afn slash commands.
+-- AzerothFriendNext: RuntimeInit.lua (V6 3.4 Single Registration & Clean Lifecycle)
+-- Exactly one AFN.RegisterModule("RuntimeInit", ...) with idempotent Enable/Disable/Dispose.
 
 local function ScheduleUiRefresh()
     AFN.Scheduler.After(0.25, function()
@@ -23,6 +23,9 @@ local function HandleSlash(msg)
         AFN.WindowManager.ResetPosition()
     elseif cmd == "diag" then
         AFN.ShowMainWindow("diagnostics")
+    elseif cmd == "selftest" then
+        local ok, summary = AFN.Diagnostics.RunSelfTest()
+        AFN.Print((ok and "Self-Test PASS: " or "Self-Test ISSUES: ") .. tostring(summary))
     elseif cmd == "brain" or cmd == "roster" or cmd == "dialogue" or cmd == "goals" or
            cmd == "combat" or cmd == "adventure" or cmd == "map" or cmd == "character" or
            cmd == "operations" or cmd == "settings" or cmd == "help" or cmd == "dashboard" then
@@ -38,20 +41,14 @@ local function HandleSlash(msg)
         end
         AFN.Print("Sent read-only sync requests.")
     else
-        AFN.Print("Usage: /afn [hud|brain|roster|dialogue|goals|combat|adventure|map|character|operations|settings|help|diag|sync|reset]")
+        AFN.Print("Usage: /afn [hud|brain|roster|dialogue|goals|combat|adventure|map|character|operations|settings|help|diag|selftest|sync|reset]")
     end
 end
 
-local function BootstrapEvents()
+local function AttachListeners()
+    -- Detach first so repeated Enable() calls never duplicate handlers.
+    AFN.Events.OffOwner("RuntimeInit")
 
-AFN.RegisterModule("RuntimeInit", {
-    Disable = function()
-        AFN.Events.OffOwner("RuntimeInit")
-    end,
-    Dispose = function()
-        AFN.Events.OffOwner("RuntimeInit")
-    end,
-})
     AFN.Events.RegisterWoWEvent("VARIABLES_LOADED")
     AFN.Events.RegisterWoWEvent("PLAYER_LOGIN")
     AFN.Events.RegisterWoWEvent("PLAYER_LOGOUT")
@@ -85,7 +82,6 @@ AFN.RegisterModule("RuntimeInit", {
         AFN.STATE.inWorld = true
         AFN.Store.RefreshObserved()
         AFN.Store.ClearPendingIntents()
-        -- Never replay mutations on reconnect; send read-only handshake only.
         AFN.Transport.Handshake()
     end, "RuntimeInit")
 
@@ -119,9 +115,10 @@ AFN.RegisterModule("RuntimeInit", {
     AFN.Events.On("STORE_CHANGED", ScheduleUiRefresh, "RuntimeInit")
 end
 
-BootstrapEvents()
+AttachListeners()
 
 AFN.RegisterModule("RuntimeInit", {
+    Enable = AttachListeners,
     Disable = function()
         AFN.Events.OffOwner("RuntimeInit")
     end,

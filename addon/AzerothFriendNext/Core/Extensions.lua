@@ -32,6 +32,8 @@ function Extensions.Register(id, apiVersion, spec)
         if ok then
             Extensions._registered[key].enabled = true
         else
+            -- V6 3.7: Roll back registration on enable failure so clean retry is possible.
+            Extensions._registered[key] = nil
             return false, "enable_failed:" .. tostring(err)
         end
     else

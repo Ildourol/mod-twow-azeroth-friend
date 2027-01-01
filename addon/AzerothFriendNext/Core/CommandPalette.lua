@@ -67,12 +67,14 @@ end
 function CommandPalette.ResolveCommand(template, botName)
     local bot = AFN.Compat.Trim(tostring(botName or AFN.Store.GetSelectedBot() or ""))
     if string.find(template, "<bot>", 1, true) then
-        if bot == "" then
-            return nil, AFN.L("ERR_NO_BOT_SELECTED")
-        end
-        if string.find(bot, "[%s%c]") then
+        local safe = (AFN.Transport and AFN.Transport.SanitizeBotName) and AFN.Transport.SanitizeBotName(bot, false) or nil
+        if not safe then
+            if bot == "" then
+                return nil, AFN.L("ERR_NO_BOT_SELECTED")
+            end
             return nil, "invalid_bot_name"
         end
+        bot = safe
     end
     local safeBot = string.gsub(bot, "%%", "%%%%")
     local resolved = string.gsub(template, "<bot>", safeBot)

@@ -16,7 +16,7 @@ local function Build(panel)
     for i = 1, table.getn(actions) do
         local a = actions[i]
         local b = AFN.Widgets.CreateButton(panel, a.label, 120, 24, function()
-            local bot = AFN.Store.GetSelectedBot()
+            local bot = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
             if bot then
                 AFN.Transport.SendDotCommand(".af " .. a.cmd .. " " .. bot, a.cmd, bot, false)
             else
@@ -44,16 +44,25 @@ end
 
 local function Refresh()
     if not Character._refs.body then return end
+    local selected = AFN.Store.GetSelectedBot() or ""
+    local botRec = AFN.Store.server.bots[selected]
+    local botKey = AFN.Transport.InspectionKey(botRec and botRec.guid or nil, selected)
+    local allIns = AFN.Store.server.inspectionsByBot or {}
+    local ins = allIns[botKey] or {}
     local lines = {
-        "Note: Server inspection responses arrive via [AF1] FRIEND_GEAR / FRIEND_BAGS / FRIEND_CRAFT / FRIEND_CHOICES.",
+        "Selected Companion: " .. (selected ~= "" and selected or "None") .. " (key=" .. botKey .. ")",
+        "Inspections are isolated per companion so Bot A data never appears under Bot B.",
         "Automatic purchases / destructive item actions remain disabled without explicit confirmation.",
     }
-    local ins = AFN.Store.server.inspections or {}
-    local tagKey
-    for _, tagKey in ipairs({ "FRIEND_GEAR", "FRIEND_BAGS", "FRIEND_CRAFT", "FRIEND_CHOICES" }) do
+    local tags = { "FRIEND_GEAR", "FRIEND_BAGS", "FRIEND_CRAFT", "FRIEND_CHOICES" }
+    local ti
+    for ti = 1, table.getn(tags) do
+        local tagKey = tags[ti]
         local rec = ins[tagKey]
         if rec then
-            table.insert(lines, "[" .. rec.ts .. "] " .. tagKey .. " (" .. tostring(rec.bot) .. "): " .. tostring(rec.body))
+            table.insert(lines, "[" .. rec.ts .. "] " .. tagKey .. ": " .. tostring(rec.body))
+        else
+            table.insert(lines, "[-] " .. tagKey .. ": (not yet fetched for this companion)")
         end
     end
     table.insert(lines, "")

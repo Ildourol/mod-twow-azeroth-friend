@@ -142,17 +142,36 @@ function Persistence.Load()
     AzerothFriendNextDB = MergeDefaults(AzerothFriendNextDB, DefaultAccountDB())
     AzerothFriendNextCharDB = MergeDefaults(AzerothFriendNextCharDB, DefaultCharDB())
 
-    -- Version-step migration loop (preserves all V4 user settings!).
+    -- V6 3.5: Independent account & character schema checks; NEVER downgrade future versions
+    -- and NEVER advance version if a migration fails.
     local accVer = tonumber(AzerothFriendNextDB.schemaVersion) or 1
-    while accVer < Persistence.SCHEMA_VERSION do
-        local fn = Persistence.MIGRATIONS[accVer]
-        if type(fn) == "function" then
-            AFN.SafeCall(fn, AzerothFriendNextDB, AzerothFriendNextCharDB)
+    if accVer < Persistence.SCHEMA_VERSION then
+        local stagedAcc = AFN.Compat.DeepCopy(AzerothFriendNextDB)
+        local okAll = true
+        while accVer < Persistence.SCHEMA_VERSION do
+            local fn = Persistence.MIGRATIONS[accVer]
+            if type(fn) == "function" then
+                local ok = AFN.SafeCall(fn, stagedAcc, AzerothFriendNextCharDB)
+                if not ok then
+                    okAll = false
+                    AFN.Store.AddNotification("error", "persistence", "Account migration v" .. tostring(accVer) .. " failed; keeping previous schema.")
+                    break
+                end
+            end
+            accVer = accVer + 1
         end
-        accVer = accVer + 1
+        if okAll then
+            stagedAcc.schemaVersion = Persistence.SCHEMA_VERSION
+            AzerothFriendNextDB = stagedAcc
+        end
+    elseif accVer > Persistence.SCHEMA_VERSION then
+        AFN.Store.AddNotification("warn", "persistence", "Newer SavedVariables schema detected (v" .. tostring(accVer) .. "); skipping downgrade.")
     end
-    AzerothFriendNextDB.schemaVersion = Persistence.SCHEMA_VERSION
-    AzerothFriendNextCharDB.schemaVersion = Persistence.SCHEMA_VERSION
+
+    local charVer = tonumber(AzerothFriendNextCharDB.schemaVersion) or 1
+    if charVer < Persistence.SCHEMA_VERSION then
+        AzerothFriendNextCharDB.schemaVersion = Persistence.SCHEMA_VERSION
+    end
 
     ValidateRanges(AzerothFriendNextDB)
 
@@ -223,7 +242,9 @@ function Persistence.ImportSettingsText(raw)
     if table.getn(parts) < 2 or parts[1] ~= "AFN_PROFILE_V1" then
         return false, "invalid_header"
     end
+    -- V6 3.5: Stage import onto a deep copy so malformed input rolls back atomically.
     local db = Persistence.GetAccount()
+    local staged = AFN.Compat.DeepCopy(db)
     local applied = 0
     local i
     for i = 2, table.getn(parts) do
@@ -236,41 +257,42 @@ function Persistence.ImportSettingsText(raw)
             local k = string.sub(entry, 1, eq - 1)
             local v = string.sub(entry, eq + 1)
             if k == "scale" then
-                db.ui.scale = AFN.Compat.Clamp(tonumber(v) or 1.0, 0.7, 1.5)
+                staged.ui.scale = AFN.Compat.Clamp(tonumber(v) or 1.0, 0.7, 1.5)
                 applied = applied + 1
             elseif k == "alpha" then
-                db.ui.alpha = AFN.Compat.Clamp(tonumber(v) or 0.95, 0.5, 1.0)
+                staged.ui.alpha = AFN.Compat.Clamp(tonumber(v) or 0.95, 0.5, 1.0)
                 applied = applied + 1
             elseif k == "locked" then
-                db.ui.locked = (v == "1")
+                staged.ui.locked = (v == "1")
                 applied = applied + 1
             elseif k == "compactMode" then
-                db.ui.compactMode = (v == "1")
+                staged.ui.compactMode = (v == "1")
                 applied = applied + 1
             elseif k == "highContrast" then
-                db.ui.highContrast = (v == "1")
+                staged.ui.highContrast = (v == "1")
                 applied = applied + 1
             elseif k == "reducedMotion" then
-                db.ui.reducedMotion = (v == "1")
+                staged.ui.reducedMotion = (v == "1")
                 applied = applied + 1
             elseif k == "simpleMode" then
-                db.prefs.simpleMode = (v == "1")
+                staged.prefs.simpleMode = (v == "1")
                 applied = applied + 1
             elseif k == "quietMode" then
-                db.prefs.quietMode = (v == "1")
+                staged.prefs.quietMode = (v == "1")
                 applied = applied + 1
             elseif k == "dialogueRetention" then
-                db.prefs.dialogueRetention = AFN.Compat.Clamp(tonumber(v) or 120, 20, 300)
+                staged.prefs.dialogueRetention = AFN.Compat.Clamp(tonumber(v) or 120, 20, 300)
                 applied = applied + 1
             elseif k == "autoRefreshSec" then
-                db.prefs.autoRefreshSec = AFN.Compat.Clamp(tonumber(v) or 0, 0, 60)
+                staged.prefs.autoRefreshSec = AFN.Compat.Clamp(tonumber(v) or 0, 0, 60)
                 applied = applied + 1
             else
                 return false, "unknown_key:" .. AFN.Compat.EscapeSingleLine(k, 24)
             end
         end
     end
-    ValidateRanges(db)
+    ValidateRanges(staged)
+    AzerothFriendNextDB = staged
     AFN.Store.MarkDirty("settings")
     return true, "imported:" .. tostring(applied)
 end

@@ -1,27 +1,43 @@
--- AzerothFriendNext: Transport.lua
--- Thin broker layer for verified existing server commands (.af & AFUI).
--- Enforces throttling, input escaping, and explicit sent/unconfirmed tracking.
--- Never replays mutations automatically on reconnect.
+-- AzerothFriendNext: Transport.lua (V6 Reliability Hardening)
+-- Structured command lifecycle, priority FIFO queue (emergency preempts normal),
+-- command expiry/cancellation, per-bot inspection isolation, and accurate
+-- FRIEND_ORDER_RESULT stage parsing (accepted/arrived vs declined/failed/interrupted).
+-- Never replays cancelled, expired, or failed mutations automatically.
 
 local Transport = {
     MIN_SEND_INTERVAL_SEC = 0.25,
     MAX_SEND_QUEUE = 12,
     MAX_AFUI_BYTES = 200,
+    DEFAULT_TTL_SEC = 30,
     _lastSendAt = 0,
     _nextIntentId = 1,
     _queue = {},
+    _history = {},
+    _maxHistory = 100,
     _initialized = false,
 }
 
 AFN.Transport = Transport
 
-function Transport.SanitizeBotName(raw)
+local function PushHistory(rec)
+    table.insert(Transport._history, rec)
+    while table.getn(Transport._history) > Transport._maxHistory do
+        table.remove(Transport._history, 1)
+    end
+end
+
+function Transport.SanitizeBotName(raw, allowSelector)
     local name = AFN.Compat.Trim(tostring(raw or ""))
     if name == "" or string.len(name) > 32 then
         return nil
     end
-    -- Reject whitespace, control chars, pipes, or injection characters.
-    if string.find(name, "[%s%c|;\"']") then
+    if allowSelector and (name == "@all" or name == "@tank" or name == "@heal" or name == "@dps" or name == "@melee" or name == "@ranged") then
+        return name
+    end
+    if AFN.Compat.StartsWith(name, "@") then
+        return nil
+    end
+    if string.find(name, "[%s%c|;\"'%%]") then
         return nil
     end
     return name
@@ -29,67 +45,224 @@ end
 
 local function CanSendNow()
     local now = AFN.Compat.Now()
-    if now > 0 and Transport._lastSendAt > 0 and (now - Transport._lastSendAt) < Transport.MIN_SEND_INTERVAL_SEC then
-        return false
+    -- Handle clock reset safely (if now < _lastSendAt, allow send and reset baseline).
+    if now > 0 and Transport._lastSendAt > 0 and now >= Transport._lastSendAt then
+        return (now - Transport._lastSendAt) >= Transport.MIN_SEND_INTERVAL_SEC
     end
     return true
 end
 
-local function DrainQueue()
-    if table.getn(Transport._queue) == 0 then
-        return
+local function PruneExpired()
+    local now = AFN.Compat.Now()
+    if now <= 0 then
+        return 0
     end
-    if not CanSendNow() then
-        AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
-        return
+    local pruned = 0
+    local i
+    for i = table.getn(Transport._queue), 1, -1 do
+        local item = Transport._queue[i]
+        if item.expiresAt and item.expiresAt > 0 and now >= item.expiresAt then
+            item.status = "expired"
+            PushHistory(item)
+            AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "expired", "local_intent")
+            table.remove(Transport._queue, i)
+            pruned = pruned + 1
+        end
     end
-    local nextItem = table.remove(Transport._queue, 1)
-    if nextItem then
-        Transport.SendDotCommand(nextItem.cmd, nextItem.kind, nextItem.botName, nextItem.isMutation)
+    return pruned
+end
+
+local function TransmitNow(item)
+    local ok, err = AFN.Compat.SendChat(item.cmd, "SAY")
+    local now = AFN.Compat.Now()
+    if not ok then
+        item.status = "failed"
+        item.error = tostring(err or "send_failed")
+        PushHistory(item)
+        AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "failed:" .. item.error, "local_intent")
+        return false, item.error
     end
-    if table.getn(Transport._queue) > 0 then
-        AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
+    Transport._lastSendAt = now
+    item.status = "transmitted"
+    item.sentAt = now
+    PushHistory(item)
+    if AFN.Diagnostics then
+        AFN.Diagnostics.MarkRequestSent()
+    end
+    AFN.Store.AddPendingIntent(item.id, item.cmd, item.botName)
+    AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "sent_unconfirmed", "local_intent")
+    if AFN.SessionRecorder then
+        AFN.SessionRecorder.Record(item.isMutation and "mutation_sent" or "query_sent", item.cmd)
+    end
+    return true, item.id
+end
+
+local function ScheduleDrain()
+    if AFN.Scheduler and table.getn(Transport._queue) > 0 then
+        AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, Transport.DrainQueue, "transport_drain")
     end
 end
 
-function Transport.SendDotCommand(rawCmd, kind, botName, isMutation)
+function Transport.DrainQueue()
+    PruneExpired()
+    if table.getn(Transport._queue) == 0 then
+        return 0
+    end
+    if not CanSendNow() then
+        ScheduleDrain()
+        return 0
+    end
+    -- Queue is kept sorted by priority (emergency first, then FIFO).
+    local item = table.remove(Transport._queue, 1)
+    if item then
+        TransmitNow(item)
+    end
+    if table.getn(Transport._queue) > 0 then
+        ScheduleDrain()
+    end
+    return 1
+end
+
+function Transport.CancelQueuedForTarget(botName, reason)
+    local target = tostring(botName or "")
+    local isAll = (target == "@all" or target == "")
+    local cancelled = 0
+    local i
+    for i = table.getn(Transport._queue), 1, -1 do
+        local item = Transport._queue[i]
+        if item.isMutation and item.priority ~= "emergency" and (isAll or item.botName == target) then
+            item.status = "cancelled"
+            item.error = tostring(reason or "preempted_by_stop")
+            PushHistory(item)
+            AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "cancelled", "local_intent")
+            table.remove(Transport._queue, i)
+            cancelled = cancelled + 1
+        end
+    end
+    return cancelled
+end
+
+function Transport.CancelIntent(intentId)
+    local i
+    for i = table.getn(Transport._queue), 1, -1 do
+        local item = Transport._queue[i]
+        if item.id == intentId then
+            item.status = "cancelled"
+            item.error = "user_cancelled"
+            PushHistory(item)
+            AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "cancelled", "local_intent")
+            table.remove(Transport._queue, i)
+            return true
+        end
+    end
+    return false
+end
+
+function Transport.SendDotCommand(rawCmd, kind, botName, isMutation, opts)
+    opts = opts or {}
     local cmd = AFN.Compat.Trim(tostring(rawCmd or ""))
     if cmd == "" or not AFN.Compat.StartsWith(cmd, ".af ") then
         return false, "invalid_command"
     end
-    if string.len(cmd) > 250 then
-        return false, "command_too_long"
-    end
-    if not CanSendNow() then
-        if table.getn(Transport._queue) < Transport.MAX_SEND_QUEUE then
-            table.insert(Transport._queue, { cmd = cmd, kind = kind, botName = botName, isMutation = isMutation })
-            if AFN.Scheduler then
-                AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
-            end
-            return true, "queued"
-        end
-        AFN.Store.AddNotification("warn", "transport", "Request queue full; wait briefly before resending.")
-        return false, "queue_full"
+    if string.len(cmd) > 250 or string.find(cmd, "[\r\n%z]") then
+        return false, "invalid_command_length_or_chars"
     end
 
-    local ok, err = AFN.Compat.SendChat(cmd, "SAY")
-    if not ok then
-        AFN.Store.RecordAction(kind or "command", botName or "", cmd, "send_failed:" .. tostring(err), "local_intent")
-        return false, err
-    end
-
-    Transport._lastSendAt = AFN.Compat.Now()
+    PruneExpired()
+    local now = AFN.Compat.Now()
+    local priority = (opts.priority == "emergency") and "emergency" or "normal"
+    local ttl = tonumber(opts.ttlSec) or Transport.DEFAULT_TTL_SEC
     local id = "req-" .. tostring(Transport._nextIntentId)
     Transport._nextIntentId = Transport._nextIntentId + 1
-    if AFN.Diagnostics then
-        AFN.Diagnostics.MarkRequestSent()
+
+    local item = {
+        id = id,
+        cmd = cmd,
+        kind = tostring(kind or "command"),
+        botName = tostring(botName or ""),
+        isMutation = (isMutation == true),
+        priority = priority,
+        createdAt = now,
+        expiresAt = (now > 0 and ttl > 0) and (now + ttl) or 0,
+        status = "requested",
+        error = nil,
+    }
+
+    -- Emergency stop preempts unsent conflicting mutations for the same bot/@all.
+    if priority == "emergency" then
+        Transport.CancelQueuedForTarget(item.botName, "preempted_by_emergency_stop")
     end
-    AFN.Store.AddPendingIntent(id, cmd, botName)
-    AFN.Store.RecordAction(kind or "command", botName or "", cmd, "sent_unconfirmed", "local_intent")
-    if AFN.SessionRecorder then
-        AFN.SessionRecorder.Record(isMutation and "mutation_sent" or "query_sent", cmd)
+
+    if CanSendNow() and table.getn(Transport._queue) == 0 then
+        return TransmitNow(item)
     end
+
+    -- Bounded queue with reserved slot for emergency commands.
+    if table.getn(Transport._queue) >= Transport.MAX_SEND_QUEUE then
+        if priority == "emergency" then
+            -- Evict the lowest-priority (last non-emergency) queued item.
+            local evicted = false
+            local i
+            for i = table.getn(Transport._queue), 1, -1 do
+                if Transport._queue[i].priority ~= "emergency" then
+                    local drop = table.remove(Transport._queue, i)
+                    drop.status = "cancelled"
+                    drop.error = "evicted_for_emergency"
+                    PushHistory(drop)
+                    evicted = true
+                    break
+                end
+            end
+            if not evicted then
+                item.status = "rejected"
+                item.error = "queue_full"
+                PushHistory(item)
+                return false, "queue_full"
+            end
+        else
+            item.status = "rejected"
+            item.error = "queue_full"
+            PushHistory(item)
+            AFN.Store.AddNotification("warn", "transport", "Request queue full; wait briefly before resending.")
+            return false, "queue_full"
+        end
+    end
+
+    item.status = "queued"
+    if priority == "emergency" then
+        -- Insert after existing emergency items, ahead of all normal items.
+        local insertPos = 1
+        while insertPos <= table.getn(Transport._queue) and Transport._queue[insertPos].priority == "emergency" do
+            insertPos = insertPos + 1
+        end
+        table.insert(Transport._queue, insertPos, item)
+    else
+        table.insert(Transport._queue, item)
+    end
+    AFN.Store.RecordAction(item.kind, item.botName, item.cmd, "queued", "local_intent")
+    ScheduleDrain()
     return true, id
+end
+
+function Transport.GetQueueSnapshot()
+    PruneExpired()
+    local now = AFN.Compat.Now()
+    local oldestAge = 0
+    if table.getn(Transport._queue) > 0 and now > 0 then
+        local i
+        for i = 1, table.getn(Transport._queue) do
+            local age = now - (Transport._queue[i].createdAt or now)
+            if age > oldestAge then
+                oldestAge = age
+            end
+        end
+    end
+    return {
+        depth = table.getn(Transport._queue),
+        maxDepth = Transport.MAX_SEND_QUEUE,
+        oldestAgeSec = oldestAge,
+        items = AFN.Compat.ShallowCopy(Transport._queue),
+    }
 end
 
 function Transport.SendAfui(subcommand)
@@ -165,20 +338,44 @@ function Transport.SetAutonomyLevel(botName, level)
 end
 
 function Transport.QuickAction(action, botName)
-    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
     if action == "regroup" then
         return Transport.SendDotCommand(".af order @all follow", "regroup", "@all", true)
     end
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
     if not bot then
         AFN.Store.AddNotification("warn", "command", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
     end
     if action == "stop" then
-        return Transport.SendDotCommand(".af cancel " .. bot .. " all", "emergency_stop", bot, true)
+        return Transport.SendDotCommand(".af cancel " .. bot .. " all", "emergency_stop", bot, true, { priority = "emergency" })
     elseif action == "follow" or action == "stay" or action == "attack" or action == "status" then
         return Transport.SendDotCommand(".af bot " .. bot .. " " .. action, "quick_" .. action, bot, action ~= "status")
     end
     return false, "unsupported_quick_action"
+end
+
+-- Parses leading outcome stage from FRIEND_ORDER_RESULT: "<stage> <action> <detail>"
+function Transport.ParseOrderResultStage(body)
+    local _, _, stage = string.find(AFN.Compat.Trim(tostring(body or "")), "^([A-Za-z_]+)")
+    local s = string.lower(tostring(stage or ""))
+    if s == "accepted" or s == "arrived" then
+        return "confirmed", "info"
+    elseif s == "declined" or s == "failed" or s == "interrupted" then
+        return s, "warn"
+    end
+    return "observed", "info"
+end
+
+-- Isolated per-companion identity key for character inspections.
+function Transport.InspectionKey(botGuid, botName)
+    if botGuid and tonumber(botGuid) and tonumber(botGuid) > 0 then
+        return "guid:" .. tostring(botGuid)
+    end
+    local name = AFN.Compat.Trim(tostring(botName or ""))
+    if name ~= "" then
+        return "name:" .. string.lower(name)
+    end
+    return "unknown"
 end
 
 function Transport.OnSystemMessage(msg)
@@ -196,16 +393,24 @@ function Transport.OnSystemMessage(msg)
             elseif tag == "FRIEND_THOUGHT" then
                 AFN.Store.AddDialogue(botName or "Companion", "thought", body, "event", botName)
             elseif tag == "FRIEND_GEAR" or tag == "FRIEND_BAGS" or tag == "FRIEND_CRAFT" or tag == "FRIEND_CHOICES" then
-                AFN.Store.server.inspections = AFN.Store.server.inspections or {}
-                AFN.Store.server.inspections[tag] = {
+                -- V6 3.3: Strictly key inspections by companion identity (never overwrite Bot B with Bot A).
+                AFN.Store.server.inspectionsByBot = AFN.Store.server.inspectionsByBot or {}
+                local botKey = Transport.InspectionKey(botGuid, botName)
+                if not AFN.Store.server.inspectionsByBot[botKey] then
+                    AFN.Store.server.inspectionsByBot[botKey] = {}
+                end
+                AFN.Store.server.inspectionsByBot[botKey][tag] = {
                     bot = botName or "",
+                    guid = botGuid,
                     body = AFN.Compat.EscapeSingleLine(body, 600),
                     ts = AFN.Compat.TimestampStr(),
+                    receivedAt = AFN.Compat.Now(),
                 }
                 AFN.Store.MarkDirty("character")
             elseif tag == "FRIEND_ORDER_RESULT" then
-                AFN.Store.RecordAction("order_result", botName or "", body, "confirmed", "server")
-                AFN.Store.AddNotification("info", "order", AFN.Compat.EscapeSingleLine(body, 180))
+                local status, sev = Transport.ParseOrderResultStage(body)
+                AFN.Store.RecordAction("order_result", botName or "", body, status, "server")
+                AFN.Store.AddNotification(sev, "order", AFN.Compat.EscapeSingleLine(body, 180))
             else
                 AFN.Events.Emit("TELEMETRY_" .. tostring(tag), botGuid, botName, body)
             end

@@ -24,6 +24,12 @@ local function Build(panel)
     b3:SetPoint("LEFT", b2, "RIGHT", 6, 0)
     local b4 = AFN.Widgets.CreateButton(panel, "Scan Addons", 96, 22, function() AFN.Integrations.Scan(); AFN.Navigation.RefreshActive() end)
     b4:SetPoint("LEFT", b3, "RIGHT", 6, 0)
+    local b5 = AFN.Widgets.CreateButton(panel, "Self-Test", 84, 22, function()
+        local ok, msg = AFN.Diagnostics.RunSelfTest()
+        AFN.Print((ok and "Self-Test PASS: " or "Self-Test ISSUES: ") .. tostring(msg))
+        AFN.Navigation.RefreshActive()
+    end)
+    b5:SetPoint("LEFT", b4, "RIGHT", 6, 0)
 
     DiagView._refs.body = AFN.Widgets.CreateTextArea(panel, 668, 356, 8, -72, 21)
 end
@@ -31,6 +37,11 @@ end
 local function Refresh()
     if not DiagView._refs.body then return end
     local summary = AFN.Compat.SplitLines(AFN.Diagnostics.ExportRedactedSummary())
+    local q = AFN.Transport.GetQueueSnapshot()
+    table.insert(summary, "Command Queue: " .. tostring(q.depth) .. "/" .. tostring(q.maxDepth) ..
+        " | Oldest Age: " .. tostring(AFN.Compat.Round(q.oldestAgeSec or 0)) .. "s")
+    local exts = AFN.Extensions and AFN.Extensions.List() or {}
+    table.insert(summary, "Registered Extensions: " .. tostring(table.getn(exts)))
     table.insert(summary, "")
     table.insert(summary, AFN.Theme.HEX.CYAN .. "Optional Integrations Detected" .. AFN.Theme.HEX.RESET)
     local ints = AFN.Integrations.GetStatus()
