@@ -1,0 +1,23 @@
+<Bindings>
+  <Binding name="AFN_TOGGLE_MAIN" header="AZEROTHFRIENDNEXT">
+    if AFN and AFN.ToggleMainWindow then AFN.ToggleMainWindow() end
+  </Binding>
+  <Binding name="AFN_TOGGLE_HUD">
+    if AFN and AFN.HUD and AFN.HUD.Toggle then AFN.HUD.Toggle() end
+  </Binding>
+  <Binding name="AFN_QUICK_FOLLOW">
+    if AFN and AFN.Transport then AFN.Transport.QuickAction("follow") end
+  </Binding>
+  <Binding name="AFN_QUICK_STAY">
+    if AFN and AFN.Transport then AFN.Transport.QuickAction("stay") end
+  </Binding>
+  <Binding name="AFN_QUICK_REGROUP">
+    if AFN and AFN.Transport then AFN.Transport.QuickAction("regroup") end
+  </Binding>
+  <Binding name="AFN_EMERGENCY_STOP">
+    if AFN and AFN.Transport then AFN.Transport.QuickAction("stop") end
+  </Binding>
+  <Binding name="AFN_REFRESH_BRAIN">
+    if AFN and AFN.Transport then AFN.Transport.RequestBrain() end
+  </Binding>
+</Bindings>

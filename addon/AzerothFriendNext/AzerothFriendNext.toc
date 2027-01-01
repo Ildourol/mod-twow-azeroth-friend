@@ -1,0 +1,54 @@
+## Interface: 11200
+## Title: Azeroth Friend Next
+## Notes: Clean-sheet companion relationship, party commander, Living Brain inspector, and adventure planner for Turtle WoW 1.18.1 (Lua 5.0).
+## Author: Azeroth Friend Contributors
+## Version: 1.0.0
+## SavedVariables: AzerothFriendNextDB
+## SavedVariablesPerCharacter: AzerothFriendNextCharDB
+## OptionalDeps: pfUI, pfQuest, pfQuest-turtle, TortoiseBotsManager
+
+# Core Foundation
+Core\Bootstrap.lua
+Core\Compat.lua
+Core\Localization.lua
+Locale\enUS.lua
+Core\Diagnostics.lua
+Core\Events.lua
+Core\Scheduler.lua
+Core\Permissions.lua
+Core\Store.lua
+Core\Persistence.lua
+Core\Capabilities.lua
+Core\Protocol.lua
+Core\Transport.lua
+Core\Integrations.lua
+Core\Profiles.lua
+Core\SessionRecorder.lua
+Core\Recipes.lua
+Core\CommandPalette.lua
+
+# UI Design System & Surfaces
+UI\Theme.lua
+UI\Widgets.lua
+UI\Navigation.lua
+UI\WindowManager.lua
+UI\MinimapButton.lua
+UI\HUD.lua
+
+# Integrated Feature Modules (A-W)
+Features\Dashboard.lua
+Features\Roster.lua
+Features\Dialogue.lua
+Features\Personality.lua
+Features\Goals.lua
+Features\Combat.lua
+Features\Adventure.lua
+Features\MapOverlay.lua
+Features\Character.lua
+Features\Operations.lua
+Features\Settings.lua
+Features\Help.lua
+Features\DiagnosticsView.lua
+
+# Runtime Lifecycle Entry
+Core\RuntimeInit.lua
