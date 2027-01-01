@@ -5,7 +5,7 @@
 AzerothFriendNext = {
     NAME = "AzerothFriendNext",
     TITLE = "Azeroth Friend Next",
-    VERSION = "1.2.0",
+    VERSION = "1.3.0",
     SCHEMA_VERSION = 2,
     INTERFACE = 11200,
     MODULES = {},

@@ -181,9 +181,12 @@ function Protocol.UnwrapAfBot(full)
     return false, nil, nil, nil, nil
 end
 
--- Parses "TAG|key1=val1|key2=val2|..."
+-- Parses "TAG|key1=val1|key2=val2|..." (safely ignores bare prose lines like "Upgrades:")
 function Protocol.ParsePipeLine(line)
     if type(line) ~= "string" or line == "" then
+        return nil, {}
+    end
+    if not string.find(line, "|", 1, true) then
         return nil, {}
     end
     local parts = AFN.Compat.Split(line, "|")

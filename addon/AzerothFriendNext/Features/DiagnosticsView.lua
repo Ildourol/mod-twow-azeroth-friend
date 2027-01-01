@@ -40,6 +40,7 @@ local function Refresh()
     local q = AFN.Transport.GetQueueSnapshot()
     table.insert(summary, "Command Queue: " .. tostring(q.depth) .. "/" .. tostring(q.maxDepth) ..
         " | Oldest Age: " .. tostring(AFN.Compat.Round(q.oldestAgeSec or 0)) .. "s")
+    table.insert(summary, "Server Contract: AzerothFriend V8 (cancel all + gather/craft/AttackPack, autonomy BRAIN| ACK, clean FRIEND_GEAR)")
     local exts = AFN.Extensions and AFN.Extensions.List() or {}
     table.insert(summary, "Registered Extensions: " .. tostring(table.getn(exts)))
     table.insert(summary, "")

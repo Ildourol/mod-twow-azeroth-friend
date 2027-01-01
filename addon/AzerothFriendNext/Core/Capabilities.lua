@@ -70,7 +70,7 @@ local function SeedDefaults()
 
     -- Living Brain & AI-MMO bridge
     Capabilities.Register("brain.inspect",       { class = "EXISTING_SERVER", command = ".af aimmo brain <bot>", permission = "SEC_PLAYER", kind = "read", desc = "Fetch BRAIN/PERS/NEEDS/AMB/REL/LEARN telemetry." })
-    Capabilities.Register("brain.autonomy_lvl",  { class = "EXISTING_SERVER", command = ".af aimmo autonomy <bot> <0..4>", permission = "SEC_PLAYER", kind = "mutation", desc = "Set adaptive autonomy level 0..4 (SysMsg reply only)." })
+    Capabilities.Register("brain.autonomy_lvl",  { class = "EXISTING_SERVER", command = ".af aimmo autonomy <bot> <0..4>", permission = "SEC_PLAYER", kind = "mutation", desc = "Set adaptive autonomy level 0..4 (emits refreshed BRAIN| telemetry in V8)." })
     Capabilities.Register("brain.relationships", { class = "EXISTING_SERVER", command = ".af aimmo relationship <bot>", permission = "SEC_PLAYER", kind = "read", desc = "Fetch up to 12 peer-isolated REL| entries." })
     Capabilities.Register("aimmo.bot",           { class = "EXISTING_SERVER", command = ".af aimmo bot <bot>", permission = "SEC_PLAYER", kind = "read", desc = "Fetch companion AI-MMO state & drives." })
     Capabilities.Register("aimmo.diary",         { class = "EXISTING_SERVER", command = ".af aimmo diary <bot> [filter]", permission = "SEC_PLAYER", kind = "read", desc = "Fetch companion diary entries." })
