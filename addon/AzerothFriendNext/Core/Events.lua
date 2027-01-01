@@ -108,9 +108,11 @@ function Events.RegisterWoWEvent(wowEvent)
         return false
     end
     if not Events._wowEvents[wowEvent] then
-        local ok = pcall(function() f:RegisterEvent(wowEvent) end)
+        local ok, err = pcall(function() f:RegisterEvent(wowEvent) end)
         if ok then
             Events._wowEvents[wowEvent] = true
+        elseif AFN.Diagnostics and AFN.Diagnostics.RecordError then
+            AFN.Diagnostics.RecordError("event_register", tostring(wowEvent) .. ": " .. tostring(err))
         end
         return ok
     end

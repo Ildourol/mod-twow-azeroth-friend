@@ -38,7 +38,7 @@ local function Build(panel)
     btnSelect:SetPoint("LEFT", eb, "RIGHT", 6, 0)
 
     local btnSync = AFN.Widgets.CreateButton(panel, "List Bots", 72, 22, function()
-        AFN.Transport.RequestRoster()
+        AFN.Transport.RequestRoster(true)
     end, "Send AFUI LIST / .af bots")
     btnSync:SetPoint("LEFT", btnSelect, "RIGHT", 6, 0)
 

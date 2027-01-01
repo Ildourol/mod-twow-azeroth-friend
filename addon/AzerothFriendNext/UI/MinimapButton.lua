@@ -1,11 +1,15 @@
 -- AzerothFriendNext: MinimapButton.lua
--- Draggable minimap launcher saving minimapAngle to AzerothFriendNextDB.
--- Left-click: toggle main window, Right-click: HUD, Drag: move around minimap.
+-- Classic Blizzard-native circular minimap button matching AzerothEvents/TwowVoice.
+-- Uses MiniMap-TrackingBorder + standard Vanilla icon texture.
+-- Left-click: toggle main window | Right-click: toggle HUD | Drag: reposition.
 
 local MM = {
     button = nil,
+    icon = nil,
     RADIUS = 80,
     _dragging = false,
+    _dragged = false,
+    ICON_TEX = "Interface\\Icons\\INV_Misc_GroupLooking",
 }
 
 AFN.MinimapButton = MM
@@ -30,11 +34,16 @@ local function UpdateAngleFromCursor()
     if not mx or not my then
         return
     end
-    local scale = Minimap:GetEffectiveScale() or 1
+    local scale = (Minimap.GetEffectiveScale and Minimap:GetEffectiveScale()) or (UIParent and UIParent:GetScale()) or 1
     local cx, cy = GetCursorPosition()
     cx = cx / scale
     cy = cy / scale
-    local angle = math.deg(math.atan2(cy - my, cx - mx))
+    local dx = cx - mx
+    local dy = cy - my
+    if dx == 0 and dy == 0 then
+        return
+    end
+    local angle = math.deg(math.atan2(dy, dx))
     if angle < 0 then
         angle = angle + 360
     end
@@ -48,19 +57,30 @@ function MM.Create()
         return MM.button
     end
     local b = CreateFrame("Button", "AzerothFriendNextMinimapBtn", Minimap)
-    b:SetWidth(28)
-    b:SetHeight(28)
+    b:SetWidth(31)
+    b:SetHeight(31)
     b:SetFrameStrata("MEDIUM")
-    AFN.Theme.ApplyBackdrop(b, { 0.08, 0.14, 0.22, 0.95 }, AFN.Theme.COLORS.accent)
+    b:SetFrameLevel(8)
+    b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
 
-    local lbl = b:CreateFontString(nil, "OVERLAY", AFN.Theme.FONT_SMALL)
-    lbl:SetPoint("CENTER", b, "CENTER", 0, 0)
-    lbl:SetText(AFN.Theme.HEX.CYAN .. "AF" .. AFN.Theme.HEX.RESET)
+    local icon = b:CreateTexture(nil, "BACKGROUND")
+    icon:SetWidth(20)
+    icon:SetHeight(20)
+    icon:SetPoint("CENTER", b, "CENTER", 0, 1)
+    icon:SetTexture(MM.ICON_TEX)
+    MM.icon = icon
+
+    local border = b:CreateTexture(nil, "OVERLAY")
+    border:SetWidth(53)
+    border:SetHeight(53)
+    border:SetPoint("TOPLEFT", b, "TOPLEFT", -1, 1)
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
 
     b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     b:RegisterForDrag("LeftButton")
     b:SetScript("OnDragStart", function()
         MM._dragging = true
+        MM._dragged = true
         b:SetScript("OnUpdate", function()
             if MM._dragging then
                 UpdateAngleFromCursor()
@@ -73,6 +93,10 @@ function MM.Create()
         UpdateAngleFromCursor()
     end)
     b:SetScript("OnClick", function()
+        if MM._dragged then
+            MM._dragged = false
+            return
+        end
         if arg1 == "RightButton" then
             if AFN.HUD and AFN.HUD.Toggle then
                 AFN.HUD.Toggle()
@@ -84,10 +108,10 @@ function MM.Create()
     b:SetScript("OnEnter", function()
         if GameTooltip then
             GameTooltip:SetOwner(this, "ANCHOR_LEFT")
-            GameTooltip:SetText("Azeroth Friend Next", 0.35, 0.76, 1.0)
-            GameTooltip:AddLine("Left-click: Toggle main window", 0.9, 0.9, 0.9)
-            GameTooltip:AddLine("Right-click: Toggle compact HUD", 0.9, 0.9, 0.9)
-            GameTooltip:AddLine("Drag: Reposition on minimap ring", 0.75, 0.75, 0.75)
+            GameTooltip:SetText("Azeroth Friend Next", 1.0, 0.82, 0.45)
+            GameTooltip:AddLine("Left-click: Toggle main window", 0.92, 0.90, 0.83)
+            GameTooltip:AddLine("Right-click: Toggle compact HUD", 0.92, 0.90, 0.83)
+            GameTooltip:AddLine("Drag: Reposition on minimap ring", 0.73, 0.76, 0.80)
             GameTooltip:Show()
         end
     end)

@@ -1,5 +1,6 @@
 -- AzerothFriendNext: WindowManager.lua
--- Main movable/resizable window shell with Escape handling, lock/reset, and scale.
+-- Blizzard-native DialogBox window shell matching AzerothEvents/AzerothVoices.
+-- Movable, clamped to screen, Escape-closable, classic UIPanelCloseButton.
 
 local WM = {
     frame = nil,
@@ -8,8 +9,8 @@ local WM = {
     content = nil,
     statusText = nil,
     selectedText = nil,
-    DEFAULT_W = 840,
-    DEFAULT_H = 540,
+    DEFAULT_W = 860,
+    DEFAULT_H = 556,
 }
 
 AFN.WindowManager = WM
@@ -20,8 +21,8 @@ function WM.ApplyAppearance()
     end
     local db = AFN.Persistence.GetAccount()
     WM.frame:SetScale(AFN.Compat.Clamp(db.ui.scale or 1.0, 0.7, 1.5))
-    WM.frame:SetAlpha(AFN.Compat.Clamp(db.ui.alpha or 0.95, 0.5, 1.0))
-    AFN.Theme.ApplyBackdrop(WM.frame, AFN.Theme.COLORS.bg, nil)
+    WM.frame:SetAlpha(AFN.Compat.Clamp(db.ui.alpha or 0.96, 0.5, 1.0))
+    AFN.Theme.ApplyDialogBackdrop(WM.frame)
     if db.ui.locked then
         WM.frame:SetMovable(false)
     else
@@ -38,7 +39,7 @@ function WM.ResetPosition()
     local db = AFN.Persistence.GetAccount()
     db.ui.windowPos = nil
     db.ui.scale = 1.0
-    db.ui.alpha = 0.95
+    db.ui.alpha = 0.96
     WM.ApplyAppearance()
     AFN.Print("Window position and scale reset.")
 end
@@ -63,9 +64,12 @@ function WM.EnsureMainWindow()
     f:SetWidth(WM.DEFAULT_W)
     f:SetHeight(WM.DEFAULT_H)
     f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-    f:SetFrameStrata("HIGH")
+    f:SetFrameStrata("DIALOG")
     f:SetMovable(true)
     f:EnableMouse(true)
+    if f.SetClampedToScreen then
+        f:SetClampedToScreen(true)
+    end
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function()
         if not AFN.Persistence.GetAccount().ui.locked then
@@ -85,43 +89,44 @@ function WM.EnsureMainWindow()
         end
     end)
     f:Hide()
-    AFN.Theme.ApplyBackdrop(f, AFN.Theme.COLORS.bg, AFN.Theme.COLORS.border)
+    AFN.Theme.ApplyDialogBackdrop(f)
 
-    -- Register for Escape key close without stealing normal game keys.
     if type(UISpecialFrames) == "table" then
         table.insert(UISpecialFrames, "AzerothFriendNextMainFrame")
     end
 
-    -- Top Header Bar
+    -- Classic Blizzard close button matching AzerothEvents
+    local btnClose = CreateFrame("Button", "AzerothFriendNextCloseBtn", f, "UIPanelCloseButton")
+    btnClose:SetPoint("TOPRIGHT", f, "TOPRIGHT", -5, -5)
+    btnClose:SetScript("OnClick", function()
+        WM.frame:Hide()
+    end)
+
+    -- Top Header Bar (inside DialogBox insets)
     local hdr = CreateFrame("Frame", nil, f)
-    hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -6)
-    hdr:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
+    hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -14)
+    hdr:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -14)
     hdr:SetHeight(42)
     AFN.Theme.ApplyBackdrop(hdr, AFN.Theme.COLORS.panel, AFN.Theme.COLORS.border)
     WM.header = hdr
 
     AFN.Widgets.CreateLabel(hdr, AFN.Theme.FONT_TITLE,
-        AFN.Theme.HEX.CYAN .. "Azeroth Friend Next" .. AFN.Theme.HEX.RESET ..
+        AFN.Theme.HEX.GOLD .. "Azeroth Friend Next" .. AFN.Theme.HEX.RESET ..
         AFN.Theme.HEX.MUTED .. "  v" .. AFN.VERSION .. AFN.Theme.HEX.RESET,
-        "TOPLEFT", hdr, "TOPLEFT", 10, -8)
+        "TOPLEFT", hdr, "TOPLEFT", 10, -7)
 
     WM.statusText = AFN.Widgets.CreateLabel(hdr, AFN.Theme.FONT_SMALL, "Status: disconnected", "BOTTOMLEFT", hdr, "BOTTOMLEFT", 10, 5)
-    WM.selectedText = AFN.Widgets.CreateLabel(hdr, AFN.Theme.FONT_SMALL, "Companion: None", "BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -165, 5)
+    WM.selectedText = AFN.Widgets.CreateLabel(hdr, AFN.Theme.FONT_SMALL, "Companion: None", "BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -156, 5)
 
-    local btnClose = AFN.Widgets.CreateButton(hdr, "X", 26, 22, function()
-        WM.frame:Hide()
-    end, "Close window (Esc)")
-    btnClose:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -8, -10)
-
-    local btnRefresh = AFN.Widgets.CreateButton(hdr, "Refresh", 62, 22, function()
-        AFN.Transport.RequestRoster()
+    local btnRefresh = AFN.Widgets.CreateButton(hdr, "Refresh", 70, 22, function()
+        AFN.Transport.RequestRoster(true)
         if AFN.Store.GetSelectedBot() then
             AFN.Transport.RequestBrain()
         end
     end, "Send read-only roster and brain sync requests")
-    btnRefresh:SetPoint("RIGHT", btnClose, "LEFT", -6, 0)
+    btnRefresh:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
 
-    local btnStop = AFN.Widgets.CreateButton(hdr, "Stop", 50, 22, function()
+    local btnStop = AFN.Widgets.CreateButton(hdr, "Stop", 56, 22, function()
         AFN.Transport.QuickAction("stop")
     end, "Emergency stop authorized AI actions for selected companion")
     btnStop:SetPoint("RIGHT", btnRefresh, "LEFT", -6, 0)
@@ -129,16 +134,16 @@ function WM.EnsureMainWindow()
     -- Left Sidebar
     local sb = CreateFrame("Frame", nil, f)
     sb:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -6)
-    sb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 6, 6)
-    sb:SetWidth(132)
-    AFN.Theme.ApplyBackdrop(sb, AFN.Theme.COLORS.panel, AFN.Theme.COLORS.border)
+    sb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 14)
+    sb:SetWidth(134)
+    AFN.Theme.ApplyBackdrop(sb, AFN.Theme.COLORS.panel, AFN.Theme.COLORS.borderMuted)
     WM.sidebar = sb
 
     -- Main Content Area
     local content = CreateFrame("Frame", nil, f)
     content:SetPoint("TOPLEFT", sb, "TOPRIGHT", 6, 0)
-    content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 6)
-    AFN.Theme.ApplyBackdrop(content, AFN.Theme.COLORS.panel, AFN.Theme.COLORS.border)
+    content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
+    AFN.Theme.ApplyBackdrop(content, AFN.Theme.COLORS.panel, AFN.Theme.COLORS.borderMuted)
     WM.content = content
 
     WM.frame = f

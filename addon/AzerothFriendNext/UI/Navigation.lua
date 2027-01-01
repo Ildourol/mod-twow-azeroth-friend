@@ -68,7 +68,7 @@ function Nav.SelectTab(key)
         panel:Show()
     end
     if Nav._buttons[key] then
-        Nav._buttons[key]:SetLabel(AFN.Theme.HEX.CYAN .. "> " .. tab.label .. AFN.Theme.HEX.RESET)
+        Nav._buttons[key]:SetLabel(AFN.Theme.HEX.GOLD .. "> " .. tab.label .. AFN.Theme.HEX.RESET)
     end
     Nav.RefreshActive()
 end

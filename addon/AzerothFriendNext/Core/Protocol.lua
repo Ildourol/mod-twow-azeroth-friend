@@ -221,8 +221,10 @@ function Protocol.ApplyAimmoPayload(botName, body)
         if line ~= "" then
             local tag, f = Protocol.ParsePipeLine(line)
             if tag == "BRAIN" then
+                local rawBot = AFN.Compat.Trim(tostring(f.bot or ""))
+                local displayBot = (rawBot ~= "" and not string.find(rawBot, "^%d+$")) and rawBot or (botName or rawBot)
                 srv.brain = {
-                    bot = f.bot or botName or "",
+                    bot = displayBot,
                     autonomy = f.autonomy or "unknown",
                     mood = f.mood or "neutral",
                     conf = f.conf or "0",
@@ -305,8 +307,10 @@ function Protocol.HandleAddonMessage(prefix, message)
     local parts = AFN.Compat.Split(message, "\t")
     local recType = parts[1] or ""
     if recType == "H" then
-        local active = (parts[2] == "1")
+        local active = (parts[2] == "1") and (string.lower(tostring(parts[3] or "")) ~= "inactive")
         AFN.Store.SetConnection(active and "connected" or "degraded")
+        AFN.Store.server.lastSyncAt = AFN.Compat.Now()
+        AFN.Store.server.lastSyncText = AFN.Compat.TimestampStr()
         if AFN.Diagnostics then
             AFN.Diagnostics.MarkResponseReceived()
         end

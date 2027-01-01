@@ -7,11 +7,10 @@ local Settings = { _refs = {} }
 local function Build(panel)
     AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_TITLE, AFN.Theme.HEX.GOLD .. "Settings, Profiles & Recipes" .. AFN.Theme.HEX.RESET, "TOPLEFT", panel, "TOPLEFT", 8, -8)
 
-    local db = AFN.Persistence.GetAccount()
     local btns = {
-        { label = "Lock/Unlock", fn = function() db.ui.locked = not db.ui.locked; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
-        { label = "High Contrast", fn = function() db.ui.highContrast = not db.ui.highContrast; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
-        { label = "Quiet Mode", fn = function() db.prefs.quietMode = not db.prefs.quietMode; AFN.Navigation.RefreshActive() end },
+        { label = "Lock/Unlock", fn = function() local d = AFN.Persistence.GetAccount(); d.ui.locked = not d.ui.locked; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
+        { label = "High Contrast", fn = function() local d = AFN.Persistence.GetAccount(); d.ui.highContrast = not d.ui.highContrast; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
+        { label = "Quiet Mode", fn = function() local d = AFN.Persistence.GetAccount(); d.prefs.quietMode = not d.prefs.quietMode; AFN.Navigation.RefreshActive() end },
         { label = "Reset Window", fn = function() AFN.WindowManager.ResetPosition() end },
         { label = "Export Profile", fn = function()
             local txt = AFN.Persistence.ExportSettingsText()

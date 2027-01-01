@@ -188,7 +188,7 @@ namespace AzerothFriendCompat
     }
 }
 
-#define AF_LOG_INFO(...)  sLog.outBasic("%s", AzerothFriendCompat::FormatMessage(__VA_ARGS__).c_str())
+#define AF_LOG_INFO(...)  sLog.outString("%s", AzerothFriendCompat::FormatMessage(__VA_ARGS__).c_str())
 #define AF_LOG_WARN(...)  AzerothFriendCompat::EmitWarnLog(AzerothFriendCompat::FormatMessage(__VA_ARGS__))
 #define AF_LOG_ERROR(...) AzerothFriendCompat::EmitErrorLog(AzerothFriendCompat::FormatMessage(__VA_ARGS__))
 #define AF_LOG_DEBUG(...) AzerothFriendCompat::EmitDebugLog(AzerothFriendCompat::FormatMessage(__VA_ARGS__))

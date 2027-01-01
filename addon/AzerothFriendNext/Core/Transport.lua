@@ -270,13 +270,17 @@ function Transport.SendAfui(subcommand)
     if payload == "" or string.len(payload) > Transport.MAX_AFUI_BYTES then
         return false, "invalid_payload"
     end
-    local channel = "GUILD"
-    if type(IsInGuild) == "function" and not IsInGuild() then
-        if AFN.Store.observed.inRaid then
-            channel = "RAID"
-        elseif AFN.Store.observed.inGroup then
-            channel = "PARTY"
-        end
+    -- Never send to GUILD when not in a guild (causes "You are not in a guild." chat spam).
+    local channel = nil
+    if AFN.Store.observed.inRaid then
+        channel = "RAID"
+    elseif AFN.Store.observed.inGroup then
+        channel = "PARTY"
+    elseif type(IsInGuild) == "function" and IsInGuild() then
+        channel = "GUILD"
+    end
+    if not channel then
+        return false, "no_addon_channel"
     end
     local ok, err = AFN.Compat.SendAddon("AFUI", payload, channel)
     if ok and AFN.Diagnostics then
@@ -286,14 +290,19 @@ function Transport.SendAfui(subcommand)
 end
 
 function Transport.Handshake()
-    Transport.SendAfui("HELLO")
-    Transport.SendAfui("LIST")
+    local ok = Transport.SendAfui("HELLO")
+    if ok then
+        Transport.SendAfui("LIST")
+    end
 end
 
-function Transport.RequestRoster()
+function Transport.RequestRoster(allowSayFallback)
     local ok = Transport.SendAfui("LIST")
     if not ok then
-        return Transport.SendDotCommand(".af bots", "roster", "", false)
+        if allowSayFallback then
+            return Transport.SendDotCommand(".af bots", "roster", "", false)
+        end
+        return false, "no_addon_channel"
     end
     return true
 end
@@ -385,6 +394,12 @@ function Transport.OnSystemMessage(msg)
     if AFN.Compat.StartsWith(msg, "[AF1] ") then
         local complete, tag, botGuid, botName, body = AFN.Protocol.FeedAf1Line(msg)
         if complete then
+            AFN.Store.server.lastSyncAt = AFN.Compat.Now()
+            AFN.Store.server.lastSyncText = AFN.Compat.TimestampStr()
+            AFN.Store.SetConnection("connected")
+            if AFN.Diagnostics then
+                AFN.Diagnostics.MarkResponseReceived()
+            end
             if tag == "FRIEND_AIMMO" then
                 AFN.Protocol.ApplyAimmoPayload(botName, body)
             elseif tag == "FRIEND_ERROR" then
@@ -423,7 +438,31 @@ function Transport.OnAddonMessage(prefix, msg, channel, sender)
     AFN.Protocol.HandleAddonMessage(prefix, msg, channel, sender)
 end
 
+local _origChatFrameOnEvent = nil
+
+local function InstallChatFilter()
+    if _origChatFrameOnEvent or type(ChatFrame_OnEvent) ~= "function" then
+        return
+    end
+    _origChatFrameOnEvent = ChatFrame_OnEvent
+    ChatFrame_OnEvent = function(ev)
+        if ev == "CHAT_MSG_SYSTEM" and type(arg1) == "string" and AFN.Compat.StartsWith(arg1, "[AF1] ") then
+            return
+        end
+        return _origChatFrameOnEvent(ev)
+    end
+end
+
+local function RemoveChatFilter()
+    if _origChatFrameOnEvent then
+        ChatFrame_OnEvent = _origChatFrameOnEvent
+        _origChatFrameOnEvent = nil
+    end
+end
+
 function Transport.Enable()
+    AFN.Events.OffOwner(Transport)
+    InstallChatFilter()
     AFN.Events.RegisterWoWEvent("CHAT_MSG_SYSTEM")
     AFN.Events.RegisterWoWEvent("CHAT_MSG_ADDON")
     AFN.Events.On("WOW_CHAT_MSG_SYSTEM", function(msg)
@@ -436,6 +475,7 @@ function Transport.Enable()
 end
 
 function Transport.Disable()
+    RemoveChatFilter()
     AFN.Events.OffOwner(Transport)
     AFN.Protocol.ResetBuffers()
     Transport._queue = {}

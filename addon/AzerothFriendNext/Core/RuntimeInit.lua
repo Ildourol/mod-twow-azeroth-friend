@@ -53,6 +53,8 @@ local function AttachListeners()
     AFN.Events.RegisterWoWEvent("PLAYER_LOGIN")
     AFN.Events.RegisterWoWEvent("PLAYER_LOGOUT")
     AFN.Events.RegisterWoWEvent("PLAYER_ENTERING_WORLD")
+    AFN.Events.RegisterWoWEvent("CHAT_MSG_SYSTEM")
+    AFN.Events.RegisterWoWEvent("CHAT_MSG_ADDON")
     AFN.Events.RegisterWoWEvent("ZONE_CHANGED_NEW_AREA")
     AFN.Events.RegisterWoWEvent("PARTY_MEMBERS_CHANGED")
     AFN.Events.RegisterWoWEvent("PLAYER_TARGET_CHANGED")
@@ -80,6 +82,9 @@ local function AttachListeners()
 
     AFN.Events.On("WOW_PLAYER_ENTERING_WORLD", function()
         AFN.STATE.inWorld = true
+        if not AFN.STATE.enabled then
+            AFN.EnableAll()
+        end
         AFN.Store.RefreshObserved()
         AFN.Store.ClearPendingIntents()
         AFN.Transport.Handshake()
