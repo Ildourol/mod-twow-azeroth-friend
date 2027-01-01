@@ -687,7 +687,6 @@ bool BroadcastGearTelemetry(Player* bot, Player* targetPlayer, std::string& deny
     std::vector<std::string> const upgrades = CollectBagUpgradeSummary(bot);
     if (!upgrades.empty())
     {
-        payload << "\nUpgrades:";
         for (std::string const& upgrade : upgrades)
             payload << "\nUPGRADE|summary=" << upgrade;
     }

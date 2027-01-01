@@ -680,8 +680,22 @@ CancelOrderResult CancelOwnerOrders(Player* issuer, std::string const& targetSpe
             }
         }
 
-        if (scope == CancelScope::All && (outcome.planCancelled || outcome.queueCancelled > 0))
+        if (scope == CancelScope::All)
+        {
+            if (AzerothFriendProfessions::HasActiveGather(botGuid))
+            {
+                std::string gatherMsg;
+                if (AzerothFriendProfessions::CancelGather(issuer, bot, gatherMsg))
+                    results.push_back("gather cancelled");
+            }
+            if (AzerothFriendProfessions::HasActiveCraft(botGuid))
+            {
+                std::string craftMsg;
+                if (AzerothFriendProfessions::CancelCraft(issuer, bot, craftMsg))
+                    results.push_back("craft cancelled");
+            }
             AzerothFriendNavHops::ClearBot(botGuid);
+        }
 
         outcome.cancelledAnything = !results.empty();
         if (outcome.cancelledAnything)

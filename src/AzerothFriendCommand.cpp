@@ -5304,6 +5304,17 @@ static bool HandleAiMmo(ChatHandler* handler, char* args)
         auto& livingBrain = AzerothFriend::LivingBrain::LivingBrainRuntime::Instance();
         livingBrain.SetAutonomyLevel(targetGuid, level, nowMs);
         char const* levelName = AzerothFriend::LivingBrain::AutonomyLevelToString(level);
+        // Emit refreshed BRAIN| telemetry so UI panels update without a separate poll.
+        auto const brainLines = livingBrain.BuildBrainInspectorLines(targetGuid, nowMs);
+        std::ostringstream brainOss;
+        for (size_t bi = 0; bi < brainLines.size(); ++bi)
+        {
+            if (bi > 0)
+                brainOss << '\n';
+            brainOss << brainLines[bi];
+        }
+        if (targetBot)
+            AzerothFriendShared::SendTelemetry(targetBot, "FRIEND_AIMMO", brainOss.str(), player);
         handler->PSendSysMessage("[AI-MMO] Autonomy level for %s set to %u (%s).",
                                  botName.c_str(), static_cast<unsigned>(level), levelName);
         return true;

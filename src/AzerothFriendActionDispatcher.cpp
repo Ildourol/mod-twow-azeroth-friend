@@ -2048,7 +2048,7 @@ bool AzerothFriendActionDispatcher::CancelOwnerPlan(Player* issuer, Player* bot,
         hadPendingClaim = true;
     }
 
-    bool const hadActiveAction = _activeActions.find(botGuid) != _activeActions.end();
+    bool const hadActiveAction = HasActivePlanStep(botGuid);
 
     if (hadActiveAction)
         InterruptBotPlan(botGuid, detail, true);
