@@ -248,15 +248,27 @@ function Store.RefreshObserved()
     Store.observed.groupSize = g.size
     Store.observed.updatedAt = AFN.Compat.Now()
     if type(UnitExists) == "function" and UnitExists("target") then
-        Store.observed.targetName = UnitName("target")
-        local _, ct = UnitClass("target")
-        Store.observed.targetClass = ct
-        local hp = UnitHealth("target") or 0
-        local maxHp = UnitHealthMax("target") or 0
-        Store.observed.targetHpPct = (maxHp > 0) and AFN.Compat.Round((hp / maxHp) * 100) or nil
-        local mp = UnitMana("target") or 0
-        local maxMp = UnitManaMax("target") or 0
-        Store.observed.targetManaPct = (maxMp > 0) and AFN.Compat.Round((mp / maxMp) * 100) or nil
+        Store.observed.targetName = (type(UnitName) == "function") and UnitName("target") or nil
+        if type(UnitClass) == "function" then
+            local _, ct = UnitClass("target")
+            Store.observed.targetClass = ct
+        else
+            Store.observed.targetClass = nil
+        end
+        if type(UnitHealth) == "function" and type(UnitHealthMax) == "function" then
+            local hp = UnitHealth("target") or 0
+            local maxHp = UnitHealthMax("target") or 0
+            Store.observed.targetHpPct = (maxHp > 0) and AFN.Compat.Round((hp / maxHp) * 100) or nil
+        else
+            Store.observed.targetHpPct = nil
+        end
+        if type(UnitMana) == "function" and type(UnitManaMax) == "function" then
+            local mp = UnitMana("target") or 0
+            local maxMp = UnitManaMax("target") or 0
+            Store.observed.targetManaPct = (maxMp > 0) and AFN.Compat.Round((mp / maxMp) * 100) or nil
+        else
+            Store.observed.targetManaPct = nil
+        end
     else
         Store.observed.targetName = nil
         Store.observed.targetClass = nil

@@ -12,7 +12,32 @@ local Protocol = {
     MAX_HEX_LEN = 4096,
     _reassembly = {},
     _reassemblyOrder = {},
+    _listBuffer = nil,
 }
+
+local CLASS_ID_MAP = {
+    ["1"] = "WARRIOR",
+    ["2"] = "PALADIN",
+    ["3"] = "HUNTER",
+    ["4"] = "ROGUE",
+    ["5"] = "PRIEST",
+    ["7"] = "SHAMAN",
+    ["8"] = "MAGE",
+    ["9"] = "WARLOCK",
+    ["11"] = "DRUID",
+}
+
+local function NormalizeClassToken(raw)
+    local s = AFN.Compat.Trim(tostring(raw or ""))
+    if CLASS_ID_MAP[s] then
+        return CLASS_ID_MAP[s]
+    end
+    local up = string.upper(s)
+    if up ~= "" then
+        return up
+    end
+    return "UNKNOWN"
+end
 
 AFN.Protocol = Protocol
 
@@ -260,20 +285,49 @@ function Protocol.HandleAddonMessage(prefix, message)
             AFN.Diagnostics.MarkResponseReceived()
         end
         return true
+    elseif recType == "LB" then
+        -- List begin: start buffering rows to prune stale entries on LZ.
+        Protocol._listBuffer = {}
+        return true
+    elseif recType == "LZ" then
+        if Protocol._listBuffer then
+            local seen = {}
+            local i
+            for i = 1, table.getn(Protocol._listBuffer) do
+                seen[Protocol._listBuffer[i]] = true
+            end
+            local name, rec
+            for name, rec in pairs(AFN.Store.server.bots) do
+                if not seen[name] and rec.owned then
+                    rec.online = false
+                    rec.state = "offline"
+                end
+            end
+            Protocol._listBuffer = nil
+            AFN.Store.MarkDirty("roster")
+        end
+        return true
     elseif recType == "L" then
-        -- L\t<guid>\t<name>\t<lvl>\t<class>\t<zone>\t<tier>\t<state>\t<doing>
+        -- L\t<guid>\t<name>\t<lvl>\t<classId>\t<zone>\t<tier>\t<state>\t<doing>
         local name = parts[3] or ""
         if name ~= "" then
+            local stateStr = string.lower(tostring(parts[8] or ""))
+            local isOnline = (stateStr == "idle" or stateStr == "fighting" or stateStr == "dead" or
+                              stateStr == "online" or stateStr == "1" or stateStr == "active")
             AFN.Store.UpsertBot(name, {
                 guid = tonumber(parts[2]),
                 level = tonumber(parts[4]),
-                class = parts[5] or "UNKNOWN",
+                class = NormalizeClassToken(parts[5]),
                 zone = parts[6] or "",
                 tier = parts[7] or "",
-                online = (parts[8] == "online" or parts[8] == "1" or parts[8] == "active"),
+                state = stateStr ~= "" and stateStr or "unknown",
+                online = isOnline,
                 activity = parts[9] or "idle",
                 owned = true,
             })
+            if Protocol._listBuffer then
+                table.insert(Protocol._listBuffer, name)
+            end
         end
         return true
     elseif recType == "M" then
@@ -288,4 +342,5 @@ end
 function Protocol.ResetBuffers()
     Protocol._reassembly = {}
     Protocol._reassemblyOrder = {}
+    Protocol._listBuffer = nil
 end

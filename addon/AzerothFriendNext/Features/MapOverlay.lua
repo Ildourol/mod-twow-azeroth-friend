@@ -25,20 +25,22 @@ local function Build(panel)
             ts = AFN.Compat.DateStr(),
         })
         eb:SetText("")
-        Refresh()
+        AFN.Navigation.RefreshActive()
     end)
     btnPin:SetPoint("LEFT", eb, "RIGHT", 6, 0)
 
     local btnClear = AFN.Widgets.CreateButton(panel, "Clear Pins", 84, 22, function()
-        AFN.Persistence.GetChar().mapPins = {}
-        Refresh()
+        AFN.Widgets.Confirm("Clear Pins", "Delete all saved manual map pins?", function()
+            AFN.Persistence.GetChar().mapPins = {}
+            AFN.Navigation.RefreshActive()
+        end)
     end)
     btnClear:SetPoint("LEFT", btnPin, "RIGHT", 6, 0)
 
     MapOverlay._refs.list = AFN.Widgets.CreateTextArea(panel, 668, 356, 8, -72, 21)
 end
 
-function Refresh()
+local function Refresh()
     if not MapOverlay._refs.list then return end
     local pins = AFN.Persistence.GetChar().mapPins or {}
     local lines = { "Saved Manual Pins (Client-Authored):" }

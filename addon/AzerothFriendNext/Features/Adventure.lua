@@ -7,11 +7,32 @@ local function Build(panel)
     AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_TITLE, AFN.Theme.HEX.GOLD .. "Adventure & Quest Director" .. AFN.Theme.HEX.RESET, "TOPLEFT", panel, "TOPLEFT", 8, -8)
 
     local btns = {
-        { label = "Nearby Quests", fn = function() local b = AFN.Store.GetSelectedBot(); if b then AFN.Transport.SendDotCommand(".af quests " .. b .. " nearby", "quests_nearby", b, false) end end },
-        { label = "Accept All",    fn = function() local b = AFN.Store.GetSelectedBot(); if b then AFN.Transport.SendDotCommand(".af quests " .. b .. " accept_all", "quests_accept", b, true) end end },
-        { label = "Hunt Status",   fn = function() local b = AFN.Store.GetSelectedBot(); if b then AFN.Transport.SendDotCommand(".af hunt " .. b .. " status", "hunt_status", b, false) end end },
-        { label = "Hunt Cancel",   fn = function() local b = AFN.Store.GetSelectedBot(); if b then AFN.Transport.SendDotCommand(".af hunt " .. b .. " cancel", "hunt_cancel", b, true) end end },
-        { label = "Dungeon List",  fn = function() AFN.Transport.SendDotCommand(".af dungeon list", "dungeon_list", "", false) end },
+        { label = "Nearby Quests", fn = function()
+            local b = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+            if b then AFN.Transport.SendDotCommand(".af quests " .. b .. " nearby", "quests_nearby", b, false)
+            else AFN.Store.AddNotification("warn", "adventure", AFN.L("ERR_NO_BOT_SELECTED")) end
+        end },
+        { label = "Accept All", fn = function()
+            local b = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+            if b then
+                AFN.Widgets.Confirm("Accept All Quests", "Order '" .. b .. "' to accept all nearby quests?", function()
+                    AFN.Transport.SendDotCommand(".af quests " .. b .. " accept_all", "quests_accept", b, true)
+                end)
+            else
+                AFN.Store.AddNotification("warn", "adventure", AFN.L("ERR_NO_BOT_SELECTED"))
+            end
+        end },
+        { label = "Hunt Status", fn = function()
+            local b = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+            if b then AFN.Transport.SendDotCommand(".af hunt " .. b .. " status", "hunt_status", b, false)
+            else AFN.Store.AddNotification("warn", "adventure", AFN.L("ERR_NO_BOT_SELECTED")) end
+        end },
+        { label = "Hunt Cancel", fn = function()
+            local b = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+            if b then AFN.Transport.SendDotCommand(".af hunt " .. b .. " cancel", "hunt_cancel", b, true)
+            else AFN.Store.AddNotification("warn", "adventure", AFN.L("ERR_NO_BOT_SELECTED")) end
+        end },
+        { label = "Dungeon List", fn = function() AFN.Transport.SendDotCommand(".af dungeon list", "dungeon_list", "", false) end },
     }
     local i
     for i = 1, table.getn(btns) do

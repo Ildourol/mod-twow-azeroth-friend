@@ -65,10 +65,16 @@ function CommandPalette.Search(query, includeAdmin)
 end
 
 function CommandPalette.ResolveCommand(template, botName)
-    local bot = botName or AFN.Store.GetSelectedBot() or ""
-    if string.find(template, "<bot>", 1, true) and bot == "" then
-        return nil, AFN.L("ERR_NO_BOT_SELECTED")
+    local bot = AFN.Compat.Trim(tostring(botName or AFN.Store.GetSelectedBot() or ""))
+    if string.find(template, "<bot>", 1, true) then
+        if bot == "" then
+            return nil, AFN.L("ERR_NO_BOT_SELECTED")
+        end
+        if string.find(bot, "[%s%c]") then
+            return nil, "invalid_bot_name"
+        end
     end
-    local resolved = string.gsub(template, "<bot>", bot)
+    local safeBot = string.gsub(bot, "%%", "%%%%")
+    local resolved = string.gsub(template, "<bot>", safeBot)
     return resolved, nil
 end

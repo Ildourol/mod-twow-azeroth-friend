@@ -27,6 +27,15 @@ function HUD.Ensure()
     end)
     f:SetScript("OnDragStop", function()
         this:StopMovingOrSizing()
+        local point, _, relPoint, x, y = this:GetPoint(1)
+        if point then
+            AFN.Persistence.GetAccount().ui.hudPos = {
+                point = point,
+                relPoint = relPoint or point,
+                x = x or 0,
+                y = y or 0,
+            }
+        end
     end)
     AFN.Theme.ApplyBackdrop(f, AFN.Theme.COLORS.bg, AFN.Theme.COLORS.accent)
 
@@ -43,6 +52,11 @@ function HUD.Ensure()
     b4:SetPoint("LEFT", b3, "RIGHT", 4, 0)
 
     f:Hide()
+    local pos = AFN.Persistence.GetAccount().ui.hudPos
+    if type(pos) == "table" and pos.point then
+        f:ClearAllPoints()
+        f:SetPoint(pos.point, UIParent, pos.relPoint or pos.point, pos.x or 0, pos.y or 0)
+    end
     HUD.frame = f
     return f
 end

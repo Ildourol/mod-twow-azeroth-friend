@@ -8,9 +8,9 @@ local function Build(panel)
 
     local db = AFN.Persistence.GetAccount()
     local btns = {
-        { label = "Lock/Unlock", fn = function() db.ui.locked = not db.ui.locked; AFN.WindowManager.ApplyAppearance(); Refresh() end },
-        { label = "High Contrast", fn = function() db.ui.highContrast = not db.ui.highContrast; AFN.WindowManager.ApplyAppearance(); Refresh() end },
-        { label = "Quiet Mode", fn = function() db.prefs.quietMode = not db.prefs.quietMode; Refresh() end },
+        { label = "Lock/Unlock", fn = function() db.ui.locked = not db.ui.locked; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
+        { label = "High Contrast", fn = function() db.ui.highContrast = not db.ui.highContrast; AFN.WindowManager.ApplyAppearance(); AFN.Navigation.RefreshActive() end },
+        { label = "Quiet Mode", fn = function() db.prefs.quietMode = not db.prefs.quietMode; AFN.Navigation.RefreshActive() end },
         { label = "Reset Window", fn = function() AFN.WindowManager.ResetPosition() end },
         { label = "Export Profile", fn = function()
             local txt = AFN.Persistence.ExportSettingsText()
@@ -34,14 +34,14 @@ local function Build(panel)
         local ok, msg = AFN.Persistence.ImportSettingsText(eb:GetText())
         AFN.Print((ok and "OK: " or "Rejected: ") .. tostring(msg))
         AFN.WindowManager.ApplyAppearance()
-        Refresh()
+        AFN.Navigation.RefreshActive()
     end)
     btnImport:SetPoint("LEFT", eb, "RIGHT", 8, 0)
 
     Settings._refs.info = AFN.Widgets.CreateTextArea(panel, 668, 298, 8, -130, 17)
 end
 
-function Refresh()
+local function Refresh()
     if not Settings._refs.info then return end
     local db = AFN.Persistence.GetAccount()
     local cdb = AFN.Persistence.GetChar()

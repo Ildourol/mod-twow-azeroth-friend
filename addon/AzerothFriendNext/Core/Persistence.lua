@@ -4,8 +4,9 @@
 -- Zero loadstring / eval / executable deserialization.
 
 local Persistence = {
-    SCHEMA_VERSION = 1,
+    SCHEMA_VERSION = 2,
     MAX_IMPORT_BYTES = 16384,
+    MIGRATIONS = {},
 }
 
 AFN.Persistence = Persistence
@@ -81,6 +82,19 @@ local function DefaultCharDB()
         recentCommands = {},
         companionProfiles = {},
         planningDrafts = {},
+        -- V5 additive fields (preserved seamlessly across v1 -> v2 migration).
+        dossierNotes = {},
+        dossierTags = {},
+        favorites = {},
+        recentCompanions = {},
+        playbooks = {},
+        milestones = {},
+        dialogueTemplates = {
+            "Check your bags and repair if needed.",
+            "Stay close and wait for my pull.",
+            "Let us review our active quests.",
+        },
+        dialoguePins = {},
     }
 end
 
@@ -128,7 +142,15 @@ function Persistence.Load()
     AzerothFriendNextDB = MergeDefaults(AzerothFriendNextDB, DefaultAccountDB())
     AzerothFriendNextCharDB = MergeDefaults(AzerothFriendNextCharDB, DefaultCharDB())
 
-    -- Schema migration hook for future versions.
+    -- Version-step migration loop (preserves all V4 user settings!).
+    local accVer = tonumber(AzerothFriendNextDB.schemaVersion) or 1
+    while accVer < Persistence.SCHEMA_VERSION do
+        local fn = Persistence.MIGRATIONS[accVer]
+        if type(fn) == "function" then
+            AFN.SafeCall(fn, AzerothFriendNextDB, AzerothFriendNextCharDB)
+        end
+        accVer = accVer + 1
+    end
     AzerothFriendNextDB.schemaVersion = Persistence.SCHEMA_VERSION
     AzerothFriendNextCharDB.schemaVersion = Persistence.SCHEMA_VERSION
 

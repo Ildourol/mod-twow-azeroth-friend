@@ -43,6 +43,15 @@ local function HandleSlash(msg)
 end
 
 local function BootstrapEvents()
+
+AFN.RegisterModule("RuntimeInit", {
+    Disable = function()
+        AFN.Events.OffOwner("RuntimeInit")
+    end,
+    Dispose = function()
+        AFN.Events.OffOwner("RuntimeInit")
+    end,
+})
     AFN.Events.RegisterWoWEvent("VARIABLES_LOADED")
     AFN.Events.RegisterWoWEvent("PLAYER_LOGIN")
     AFN.Events.RegisterWoWEvent("PLAYER_LOGOUT")
@@ -60,6 +69,13 @@ local function BootstrapEvents()
         AFN.Persistence.Load()
         AFN.EnableAll()
         AFN.Store.RefreshObserved()
+        if AFN.Persistence.GetAccount().ui.showHud and AFN.HUD then
+            local hf = AFN.HUD.Ensure()
+            if hf then
+                hf:Show()
+                AFN.HUD.Refresh()
+            end
+        end
         AFN.SessionRecorder.Record("login", "Player logged in")
         AFN.Compat.RegisterSlash("AZEROTHFRIENDNEXT", { "/afn", "/azerothfriendnext" }, HandleSlash)
         AFN.Print("Loaded v" .. AFN.VERSION .. " - type /afn to open.")
@@ -104,3 +120,12 @@ local function BootstrapEvents()
 end
 
 BootstrapEvents()
+
+AFN.RegisterModule("RuntimeInit", {
+    Disable = function()
+        AFN.Events.OffOwner("RuntimeInit")
+    end,
+    Dispose = function()
+        AFN.Events.OffOwner("RuntimeInit")
+    end,
+})

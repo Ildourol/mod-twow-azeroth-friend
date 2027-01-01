@@ -19,22 +19,26 @@ local function Build(panel)
                 ts = AFN.Compat.DateStr(),
             })
             eb:SetText("")
-            Refresh()
+            AFN.Navigation.RefreshActive()
         end
     end, "Add local goal draft (does not auto-execute on server)")
     btnAdd:SetPoint("LEFT", eb, "RIGHT", 6, 0)
 
     local btnSuggest = AFN.Widgets.CreateButton(panel, "Server Suggest", 104, 22, function()
-        local bot = AFN.Store.GetSelectedBot()
+        local bot = AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
         if bot then
             AFN.Transport.SendDotCommand(".af suggest " .. bot .. " both", "suggest", bot, false)
+        else
+            AFN.Store.AddNotification("warn", "goals", AFN.L("ERR_NO_BOT_SELECTED"))
         end
     end, ".af suggest <bot> both")
     btnSuggest:SetPoint("LEFT", btnAdd, "RIGHT", 6, 0)
 
     local btnClear = AFN.Widgets.CreateButton(panel, "Clear Drafts", 88, 22, function()
-        AFN.Persistence.GetChar().localGoals = {}
-        Refresh()
+        AFN.Widgets.Confirm("Clear Drafts", "Clear all local goal drafts?", function()
+            AFN.Persistence.GetChar().localGoals = {}
+            AFN.Navigation.RefreshActive()
+        end)
     end)
     btnClear:SetPoint("LEFT", btnSuggest, "RIGHT", 6, 0)
 
@@ -42,7 +46,7 @@ local function Build(panel)
     Goals._refs.list = AFN.Widgets.CreateTextArea(panel, 668, 344, 8, -88, 20)
 end
 
-function Refresh()
+local function Refresh()
     if not Goals._refs.list then return end
     local lines = { AFN.Theme.HEX.GOLD .. "Local Goal Drafts (User-Authored)" .. AFN.Theme.HEX.RESET }
     local list = AFN.Persistence.GetChar().localGoals or {}

@@ -3,6 +3,7 @@
 
 local Integrations = {
     _detected = {},
+    _scanned = false,
 }
 
 AFN.Integrations = Integrations
@@ -22,11 +23,12 @@ function Integrations.Scan()
         pfQuestTurtle = { loaded = IsLoaded("pfQuest-turtle"), desc = "Optional Turtle WoW quest data coexistence" },
         TortoiseBotsManager = { loaded = IsLoaded("TortoiseBotsManager"), desc = "Optional TortoiseBots UI coexistence" },
     }
+    Integrations._scanned = true
     return Integrations._detected
 end
 
 function Integrations.GetStatus()
-    if not Integrations._detected.pfUI then
+    if not Integrations._scanned then
         Integrations.Scan()
     end
     return Integrations._detected

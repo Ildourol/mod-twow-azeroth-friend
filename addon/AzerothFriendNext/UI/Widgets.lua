@@ -122,3 +122,26 @@ function Widgets.CreateTextArea(parent, width, height, x, y, maxLines)
     end
     return card
 end
+
+-- Reusable confirmation dialog for destructive/bulk actions (no accidental clicks).
+function Widgets.Confirm(title, message, onConfirm)
+    if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
+        StaticPopupDialogs["AFN_CONFIRM_DIALOG"] = {
+            text = tostring(title or "Confirm") .. "\n\n" .. tostring(message or ""),
+            button1 = "Confirm",
+            button2 = "Cancel",
+            OnAccept = function()
+                if type(onConfirm) == "function" then
+                    AFN.SafeCall(onConfirm)
+                end
+            end,
+            timeout = 0,
+            whileDead = 1,
+            hideOnEscape = 1,
+        }
+        StaticPopup_Show("AFN_CONFIRM_DIALOG")
+        return
+    end
+    -- Non-WoW fallback: do NOT auto-execute silently.
+    AFN.Print("Confirmation required: " .. tostring(title or "") .. " - " .. tostring(message or ""))
+end

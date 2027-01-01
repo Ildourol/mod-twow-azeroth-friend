@@ -7,27 +7,27 @@ local function Build(panel)
 
     local eb = AFN.Widgets.CreateEditBox(panel, 420, 22, function(val)
         Help._query = AFN.Compat.Trim(val)
-        Refresh()
+        AFN.Navigation.RefreshActive()
     end)
     eb:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -36)
 
     local btnSearch = AFN.Widgets.CreateButton(panel, "Filter", 76, 22, function()
         Help._query = AFN.Compat.Trim(eb:GetText())
-        Refresh()
+        AFN.Navigation.RefreshActive()
     end)
     btnSearch:SetPoint("LEFT", eb, "RIGHT", 6, 0)
 
     local btnReset = AFN.Widgets.CreateButton(panel, "Show All", 76, 22, function()
         Help._query = ""
         eb:SetText("")
-        Refresh()
+        AFN.Navigation.RefreshActive()
     end)
     btnReset:SetPoint("LEFT", btnSearch, "RIGHT", 6, 0)
 
     Help._refs.list = AFN.Widgets.CreateTextArea(panel, 668, 356, 8, -72, 21)
 end
 
-function Refresh()
+local function Refresh()
     if not Help._refs.list then return end
     local rows = AFN.CommandPalette.Search(Help._query, AFN.Permissions.IsDeveloper())
     local lines = { AFN.Theme.HEX.CYAN .. "Slash Commands: /afn, /afn hud, /afn brain, /afn reset, /afn diag" .. AFN.Theme.HEX.RESET }

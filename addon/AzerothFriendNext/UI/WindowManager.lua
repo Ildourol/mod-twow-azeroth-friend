@@ -74,6 +74,15 @@ function WM.EnsureMainWindow()
     end)
     f:SetScript("OnDragStop", function()
         this:StopMovingOrSizing()
+        local point, _, relPoint, x, y = this:GetPoint(1)
+        if point then
+            AFN.Persistence.GetAccount().ui.windowPos = {
+                point = point,
+                relPoint = relPoint or point,
+                x = x or 0,
+                y = y or 0,
+            }
+        end
     end)
     f:Hide()
     AFN.Theme.ApplyBackdrop(f, AFN.Theme.COLORS.bg, AFN.Theme.COLORS.border)
@@ -133,6 +142,11 @@ function WM.EnsureMainWindow()
     WM.content = content
 
     WM.frame = f
+    local pos = AFN.Persistence.GetAccount().ui.windowPos
+    if type(pos) == "table" and pos.point then
+        f:ClearAllPoints()
+        f:SetPoint(pos.point, UIParent, pos.relPoint or pos.point, pos.x or 0, pos.y or 0)
+    end
     WM.ApplyAppearance()
     if AFN.Navigation and AFN.Navigation.Build then
         AFN.Navigation.Build(sb, content)

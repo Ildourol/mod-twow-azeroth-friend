@@ -34,7 +34,7 @@ local function Build(panel)
         if item ~= "" then
             table.insert(AFN.Persistence.GetChar().shoppingList, AFN.Compat.EscapeSingleLine(item, 80))
             eb:SetText("")
-            Refresh()
+            AFN.Navigation.RefreshActive()
         end
     end)
     btnAdd:SetPoint("LEFT", eb, "RIGHT", 6, 0)
@@ -42,14 +42,22 @@ local function Build(panel)
     Character._refs.body = AFN.Widgets.CreateTextArea(panel, 668, 326, 8, -102, 19)
 end
 
-function Refresh()
+local function Refresh()
     if not Character._refs.body then return end
     local lines = {
         "Note: Server inspection responses arrive via [AF1] FRIEND_GEAR / FRIEND_BAGS / FRIEND_CRAFT / FRIEND_CHOICES.",
         "Automatic purchases / destructive item actions remain disabled without explicit confirmation.",
-        "",
-        AFN.Theme.HEX.CYAN .. "Local Shopping List" .. AFN.Theme.HEX.RESET,
     }
+    local ins = AFN.Store.server.inspections or {}
+    local tagKey
+    for _, tagKey in ipairs({ "FRIEND_GEAR", "FRIEND_BAGS", "FRIEND_CRAFT", "FRIEND_CHOICES" }) do
+        local rec = ins[tagKey]
+        if rec then
+            table.insert(lines, "[" .. rec.ts .. "] " .. tagKey .. " (" .. tostring(rec.bot) .. "): " .. tostring(rec.body))
+        end
+    end
+    table.insert(lines, "")
+    table.insert(lines, AFN.Theme.HEX.CYAN .. "Local Shopping List" .. AFN.Theme.HEX.RESET)
     local list = AFN.Persistence.GetChar().shoppingList or {}
     local i
     for i = 1, table.getn(list) do

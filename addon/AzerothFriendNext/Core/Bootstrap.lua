@@ -5,8 +5,8 @@
 AzerothFriendNext = {
     NAME = "AzerothFriendNext",
     TITLE = "Azeroth Friend Next",
-    VERSION = "1.0.0",
-    SCHEMA_VERSION = 1,
+    VERSION = "1.1.0",
+    SCHEMA_VERSION = 2,
     INTERFACE = 11200,
     MODULES = {},
     MODULE_ORDER = {},
@@ -65,8 +65,13 @@ function AFN.InitializeAll()
         local name = AFN.MODULE_ORDER[i]
         local mod = AFN.MODULES[name]
         if mod and not mod._initialized and type(mod.Initialize) == "function" then
-            AFN.SafeCall(mod.Initialize, mod)
-            mod._initialized = true
+            local ok = AFN.SafeCall(mod.Initialize, mod)
+            if ok then
+                mod._initialized = true
+                mod._failed = false
+            else
+                mod._failed = true
+            end
         end
     end
     AFN.STATE.initialized = true
@@ -79,8 +84,13 @@ function AFN.EnableAll()
         local name = AFN.MODULE_ORDER[i]
         local mod = AFN.MODULES[name]
         if mod and not mod._enabled and type(mod.Enable) == "function" then
-            AFN.SafeCall(mod.Enable, mod)
-            mod._enabled = true
+            local ok = AFN.SafeCall(mod.Enable, mod)
+            if ok then
+                mod._enabled = true
+                mod._failed = false
+            else
+                mod._failed = true
+            end
         end
     end
     AFN.STATE.enabled = true

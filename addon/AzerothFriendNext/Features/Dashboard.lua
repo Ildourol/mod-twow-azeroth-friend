@@ -23,15 +23,17 @@ local function Build(panel)
     local i
     for i = 1, table.getn(actions) do
         local a = actions[i]
-        local b = AFN.Widgets.CreateButton(panel, a.label, 80, 24, a.fn, a.tip)
-        b:SetPoint("TOPLEFT", panel, "TOPLEFT", 8 + (i - 1) * 84, rowY)
+        local row = (i <= 4) and 0 or 1
+        local col = math.mod(i - 1, 4)
+        local b = AFN.Widgets.CreateButton(panel, a.label, 158, 22, a.fn, a.tip)
+        b:SetPoint("TOPLEFT", panel, "TOPLEFT", 8 + col * 164, rowY - row * 26)
     end
 
-    AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_HEAD, "Recent Action Timeline (Local & Server)", "TOPLEFT", panel, "TOPLEFT", 8, -176)
-    Dashboard._refs.actions = AFN.Widgets.CreateTextArea(panel, 330, 240, 8, -196, 14)
+    AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_HEAD, "Recent Action Timeline (Local & Server)", "TOPLEFT", panel, "TOPLEFT", 8, -198)
+    Dashboard._refs.actions = AFN.Widgets.CreateTextArea(panel, 330, 218, 8, -218, 13)
 
-    AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_HEAD, "Notifications", "TOPLEFT", panel, "TOPLEFT", 346, -176)
-    Dashboard._refs.alerts = AFN.Widgets.CreateTextArea(panel, 330, 240, 346, -196, 14)
+    AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_HEAD, "Notifications", "TOPLEFT", panel, "TOPLEFT", 346, -198)
+    Dashboard._refs.alerts = AFN.Widgets.CreateTextArea(panel, 330, 218, 346, -218, 13)
 end
 
 local function Refresh()

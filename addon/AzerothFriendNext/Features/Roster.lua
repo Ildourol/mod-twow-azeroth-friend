@@ -7,25 +7,29 @@ local function Build(panel)
     AFN.Widgets.CreateLabel(panel, AFN.Theme.FONT_TITLE, AFN.Theme.HEX.GOLD .. "Companion Roster" .. AFN.Theme.HEX.RESET, "TOPLEFT", panel, "TOPLEFT", 8, -8)
 
     local eb = AFN.Widgets.CreateEditBox(panel, 180, 22, function(val)
-        local name = AFN.Compat.Trim(val)
-        if name ~= "" then
+        local name = AFN.Transport.SanitizeBotName(val)
+        if name then
             AFN.Store.SetSelectedBot(name)
             AFN.Persistence.GetChar().selectedBot = name
             AFN.Store.UpsertBot(name, {})
             AFN.Print("Selected companion: " .. name)
-            Refresh()
+            AFN.Navigation.RefreshActive()
+        else
+            AFN.Store.AddNotification("warn", "roster", "Invalid companion name (single token, no spaces/symbols).")
         end
     end)
     eb:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -36)
     Roster._refs.input = eb
 
     local btnSelect = AFN.Widgets.CreateButton(panel, "Select", 68, 22, function()
-        local name = AFN.Compat.Trim(eb:GetText())
-        if name ~= "" then
+        local name = AFN.Transport.SanitizeBotName(eb:GetText())
+        if name then
             AFN.Store.SetSelectedBot(name)
             AFN.Persistence.GetChar().selectedBot = name
             AFN.Store.UpsertBot(name, {})
             AFN.Navigation.RefreshActive()
+        else
+            AFN.Store.AddNotification("warn", "roster", "Invalid companion name (single token, no spaces/symbols).")
         end
     end, "Set active companion name")
     btnSelect:SetPoint("LEFT", eb, "RIGHT", 6, 0)
@@ -36,19 +40,23 @@ local function Build(panel)
     btnSync:SetPoint("LEFT", btnSelect, "RIGHT", 6, 0)
 
     local btnClaim = AFN.Widgets.CreateButton(panel, "Claim", 66, 22, function()
-        local bot = AFN.Compat.Trim(eb:GetText())
-        if bot == "" then bot = AFN.Store.GetSelectedBot() or "" end
-        if bot ~= "" then
+        local bot = AFN.Transport.SanitizeBotName(eb:GetText()) or AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+        if bot then
             AFN.Transport.SendDotCommand(".af claim " .. bot, "claim", bot, true)
+        else
+            AFN.Store.AddNotification("warn", "roster", AFN.L("ERR_NO_BOT_SELECTED"))
         end
     end, "Claim companion (.af claim <bot>)")
     btnClaim:SetPoint("LEFT", btnSync, "RIGHT", 6, 0)
 
     local btnRelease = AFN.Widgets.CreateButton(panel, "Release", 66, 22, function()
-        local bot = AFN.Compat.Trim(eb:GetText())
-        if bot == "" then bot = AFN.Store.GetSelectedBot() or "" end
-        if bot ~= "" then
-            AFN.Transport.SendDotCommand(".af release " .. bot, "release", bot, true)
+        local bot = AFN.Transport.SanitizeBotName(eb:GetText()) or AFN.Transport.SanitizeBotName(AFN.Store.GetSelectedBot())
+        if bot then
+            AFN.Widgets.Confirm("Release Companion", "Release '" .. bot .. "'?", function()
+                AFN.Transport.SendDotCommand(".af release " .. bot, "release", bot, true)
+            end)
+        else
+            AFN.Store.AddNotification("warn", "roster", AFN.L("ERR_NO_BOT_SELECTED"))
         end
     end, "Release companion (.af release <bot>)")
     btnRelease:SetPoint("LEFT", btnClaim, "RIGHT", 6, 0)
@@ -57,7 +65,7 @@ local function Build(panel)
     Roster._refs.list = AFN.Widgets.CreateTextArea(panel, 668, 344, 8, -88, 20)
 end
 
-function Refresh()
+local function Refresh()
     if not Roster._refs.list then return end
     local bots = AFN.Store.GetBotList()
     local selected = AFN.Store.GetSelectedBot()

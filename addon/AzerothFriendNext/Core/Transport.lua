@@ -5,12 +5,27 @@
 
 local Transport = {
     MIN_SEND_INTERVAL_SEC = 0.25,
+    MAX_SEND_QUEUE = 12,
+    MAX_AFUI_BYTES = 200,
     _lastSendAt = 0,
     _nextIntentId = 1,
+    _queue = {},
     _initialized = false,
 }
 
 AFN.Transport = Transport
+
+function Transport.SanitizeBotName(raw)
+    local name = AFN.Compat.Trim(tostring(raw or ""))
+    if name == "" or string.len(name) > 32 then
+        return nil
+    end
+    -- Reject whitespace, control chars, pipes, or injection characters.
+    if string.find(name, "[%s%c|;\"']") then
+        return nil
+    end
+    return name
+end
 
 local function CanSendNow()
     local now = AFN.Compat.Now()
@@ -18,6 +33,23 @@ local function CanSendNow()
         return false
     end
     return true
+end
+
+local function DrainQueue()
+    if table.getn(Transport._queue) == 0 then
+        return
+    end
+    if not CanSendNow() then
+        AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
+        return
+    end
+    local nextItem = table.remove(Transport._queue, 1)
+    if nextItem then
+        Transport.SendDotCommand(nextItem.cmd, nextItem.kind, nextItem.botName, nextItem.isMutation)
+    end
+    if table.getn(Transport._queue) > 0 then
+        AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
+    end
 end
 
 function Transport.SendDotCommand(rawCmd, kind, botName, isMutation)
@@ -29,8 +61,15 @@ function Transport.SendDotCommand(rawCmd, kind, botName, isMutation)
         return false, "command_too_long"
     end
     if not CanSendNow() then
-        AFN.Store.AddNotification("warn", "transport", "Request throttled; wait briefly before resending.")
-        return false, "throttled"
+        if table.getn(Transport._queue) < Transport.MAX_SEND_QUEUE then
+            table.insert(Transport._queue, { cmd = cmd, kind = kind, botName = botName, isMutation = isMutation })
+            if AFN.Scheduler then
+                AFN.Scheduler.After(Transport.MIN_SEND_INTERVAL_SEC, DrainQueue, "transport_drain")
+            end
+            return true, "queued"
+        end
+        AFN.Store.AddNotification("warn", "transport", "Request queue full; wait briefly before resending.")
+        return false, "queue_full"
     end
 
     local ok, err = AFN.Compat.SendChat(cmd, "SAY")
@@ -55,10 +94,18 @@ end
 
 function Transport.SendAfui(subcommand)
     local payload = AFN.Compat.Trim(tostring(subcommand or ""))
-    if payload == "" then
-        return false, "empty_payload"
+    if payload == "" or string.len(payload) > Transport.MAX_AFUI_BYTES then
+        return false, "invalid_payload"
     end
-    local ok, err = AFN.Compat.SendAddon("AFUI", payload, "GUILD")
+    local channel = "GUILD"
+    if type(IsInGuild) == "function" and not IsInGuild() then
+        if AFN.Store.observed.inRaid then
+            channel = "RAID"
+        elseif AFN.Store.observed.inGroup then
+            channel = "PARTY"
+        end
+    end
+    local ok, err = AFN.Compat.SendAddon("AFUI", payload, channel)
     if ok and AFN.Diagnostics then
         AFN.Diagnostics.MarkRequestSent()
     end
@@ -79,8 +126,8 @@ function Transport.RequestRoster()
 end
 
 function Transport.RequestBrain(botName)
-    local bot = botName or AFN.Store.GetSelectedBot()
-    if not bot or bot == "" then
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    if not bot then
         AFN.Store.AddNotification("warn", "brain", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
     end
@@ -88,16 +135,16 @@ function Transport.RequestBrain(botName)
 end
 
 function Transport.RequestRelationships(botName)
-    local bot = botName or AFN.Store.GetSelectedBot()
-    if not bot or bot == "" then
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    if not bot then
         return false, "no_bot"
     end
     return Transport.SendDotCommand(".af aimmo relationship " .. bot, "rel_sync", bot, false)
 end
 
 function Transport.RequestDiary(botName, filter)
-    local bot = botName or AFN.Store.GetSelectedBot()
-    if not bot or bot == "" then
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    if not bot then
         return false, "no_bot"
     end
     local cmd = ".af aimmo diary " .. bot
@@ -108,8 +155,9 @@ function Transport.RequestDiary(botName, filter)
 end
 
 function Transport.SetAutonomyLevel(botName, level)
-    local bot = botName or AFN.Store.GetSelectedBot()
-    if not bot or bot == "" then
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    if not bot then
+        AFN.Store.AddNotification("warn", "brain", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
     end
     local lvl = tostring(level or "")
@@ -117,14 +165,15 @@ function Transport.SetAutonomyLevel(botName, level)
 end
 
 function Transport.QuickAction(action, botName)
-    local bot = botName or AFN.Store.GetSelectedBot()
-    if not bot or bot == "" then
+    local bot = Transport.SanitizeBotName(botName or AFN.Store.GetSelectedBot())
+    if action == "regroup" then
+        return Transport.SendDotCommand(".af order @all follow", "regroup", "@all", true)
+    end
+    if not bot then
         AFN.Store.AddNotification("warn", "command", AFN.L("ERR_NO_BOT_SELECTED"))
         return false, "no_bot"
     end
-    if action == "regroup" then
-        return Transport.SendDotCommand(".af order @all follow", "regroup", "@all", true)
-    elseif action == "stop" then
+    if action == "stop" then
         return Transport.SendDotCommand(".af cancel " .. bot .. " all", "emergency_stop", bot, true)
     elseif action == "follow" or action == "stay" or action == "attack" or action == "status" then
         return Transport.SendDotCommand(".af bot " .. bot .. " " .. action, "quick_" .. action, bot, action ~= "status")
@@ -146,6 +195,17 @@ function Transport.OnSystemMessage(msg)
                 AFN.Store.RecordAction("server_error", botName or "", body, "error", "server")
             elseif tag == "FRIEND_THOUGHT" then
                 AFN.Store.AddDialogue(botName or "Companion", "thought", body, "event", botName)
+            elseif tag == "FRIEND_GEAR" or tag == "FRIEND_BAGS" or tag == "FRIEND_CRAFT" or tag == "FRIEND_CHOICES" then
+                AFN.Store.server.inspections = AFN.Store.server.inspections or {}
+                AFN.Store.server.inspections[tag] = {
+                    bot = botName or "",
+                    body = AFN.Compat.EscapeSingleLine(body, 600),
+                    ts = AFN.Compat.TimestampStr(),
+                }
+                AFN.Store.MarkDirty("character")
+            elseif tag == "FRIEND_ORDER_RESULT" then
+                AFN.Store.RecordAction("order_result", botName or "", body, "confirmed", "server")
+                AFN.Store.AddNotification("info", "order", AFN.Compat.EscapeSingleLine(body, 180))
             else
                 AFN.Events.Emit("TELEMETRY_" .. tostring(tag), botGuid, botName, body)
             end
@@ -172,6 +232,10 @@ end
 function Transport.Disable()
     AFN.Events.OffOwner(Transport)
     AFN.Protocol.ResetBuffers()
+    Transport._queue = {}
+    if AFN.Scheduler then
+        AFN.Scheduler.CancelByKey("transport_drain")
+    end
 end
 
 AFN.RegisterModule("Transport", {

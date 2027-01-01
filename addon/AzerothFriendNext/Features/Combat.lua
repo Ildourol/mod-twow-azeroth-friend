@@ -18,7 +18,13 @@ local function Build(panel)
     for i = 1, table.getn(btns) do
         local b = btns[i]
         local w = AFN.Widgets.CreateButton(panel, b.label, 104, 24, function()
-            AFN.Transport.SendDotCommand(b.cmd, "party_cmd", "@all", b.isMut)
+            if b.label == "Cancel All" then
+                AFN.Widgets.Confirm("Cancel All Actions", "Cancel all queued/active AI actions for @all?", function()
+                    AFN.Transport.SendDotCommand(b.cmd, "party_cmd", "@all", b.isMut)
+                end)
+            else
+                AFN.Transport.SendDotCommand(b.cmd, "party_cmd", "@all", b.isMut)
+            end
         end, b.cmd)
         w:SetPoint("TOPLEFT", panel, "TOPLEFT", 8 + (i - 1) * 110, -36)
     end
