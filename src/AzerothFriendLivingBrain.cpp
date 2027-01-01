@@ -664,6 +664,24 @@ std::vector<BrainMemoryEntry> LivingBrainRuntime::QueryMemories(uint64_t botGuid
     return out;
 }
 
+std::vector<BrainMemoryEntry> LivingBrainRuntime::GetAllMemories(uint64_t botGuid,
+                                                                 std::size_t maxCount) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<BrainMemoryEntry> out;
+    auto it = m_memories.find(botGuid);
+    if (it == m_memories.end())
+        return out;
+
+    for (auto rit = it->second.rbegin(); rit != it->second.rend(); ++rit)
+    {
+        out.push_back(*rit);
+        if (out.size() >= maxCount)
+            break;
+    }
+    return out;
+}
+
 TacticalExperience LivingBrainRuntime::RecordTacticalOutcome(uint64_t botGuid,
                                                              std::string_view contextKey,
                                                              bool succeeded,

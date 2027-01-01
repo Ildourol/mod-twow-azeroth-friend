@@ -28,6 +28,7 @@
 
 #if HAVE_TORTOISEBOTS
 #include "Objects/Item.h"
+#include "brain/CompanionActivity.h"
 #include "ai/playerbot/strategy/values/ItemUsageValue.h"
 #endif
 
@@ -695,6 +696,16 @@ CancelOrderResult CancelOwnerOrders(Player* issuer, std::string const& targetSpe
                     results.push_back("craft cancelled");
             }
             AzerothFriendNavHops::ClearBot(botGuid);
+#if HAVE_TORTOISEBOTS
+            TortoiseBots::Brain::CancelCompanionTravel(*bot);
+            if (PlayerbotAI* ai = PlayerbotAIStorage::Instance().GetAI(bot))
+            {
+                const size_t dropped = ai->DropQueuedMovementOrders();
+                ai->StopMoving();
+                if (dropped > 0)
+                    results.push_back("movement orders dropped (" + std::to_string(dropped) + ")");
+            }
+#endif
         }
 
         outcome.cancelledAnything = !results.empty();

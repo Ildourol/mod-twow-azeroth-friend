@@ -353,6 +353,9 @@ public:
                                                 MemoryCategory category = MemoryCategory::Episodic,
                                                 std::size_t maxCount = 16,
                                                 uint64_t nowMs = 0) const;
+    // Returns all non-expired memories across every peer (used by DB persistence).
+    std::vector<BrainMemoryEntry> GetAllMemories(uint64_t botGuid,
+                                                 std::size_t maxCount = kMaxMemoriesPerBot) const;
 
     // Tactical learning from verified outcomes
     TacticalExperience RecordTacticalOutcome(uint64_t botGuid,

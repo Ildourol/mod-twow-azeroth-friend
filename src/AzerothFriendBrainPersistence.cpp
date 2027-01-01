@@ -437,7 +437,12 @@ void SaveGlobalState()
         if (!hasBudget && !hasMarket && !hasHourly)
             return;
 
-        CharacterDatabase.BeginTransaction();
+        if (!CharacterDatabase.BeginTransaction())
+        {
+            sLog.outError("[AzerothFriend] BrainPersistence::SaveGlobalState: BeginTransaction failed.");
+            return;
+        }
+        bool committed = false;
 
         if (hasBudget)
         {
@@ -458,7 +463,8 @@ void SaveGlobalState()
             rows.reserve(items.size());
             for (const auto& kv : items)
             {
-                const int16_t biasPct = static_cast<int16_t>(std::lround(std::clamp(kv.second, -100.0, 100.0)));
+                const double safeBias = std::isfinite(kv.second) ? std::clamp(kv.second, -100.0, 100.0) : 0.0;
+                const int16_t biasPct = static_cast<int16_t>(std::lround(safeBias));
                 rows.push_back("(" + std::to_string(kv.first) + "," + FormatFloat(kv.second, 6) + "," +
                                std::to_string(biasPct) + ")");
             }
@@ -532,14 +538,18 @@ void SaveGlobalState()
             }
         }
 
-        CharacterDatabase.CommitTransaction();
+        committed = CharacterDatabase.CommitTransaction();
+        if (!committed)
+            sLog.outError("[AzerothFriend] BrainPersistence::SaveGlobalState: CommitTransaction failed.");
     }
     catch (std::exception const& ex)
     {
+        CharacterDatabase.RollbackTransaction();
         sLog.outError("[AzerothFriend] BrainPersistence::SaveGlobalState exception: %s", ex.what());
     }
     catch (...)
     {
+        CharacterDatabase.RollbackTransaction();
         sLog.outError("[AzerothFriend] BrainPersistence::SaveGlobalState unknown exception.");
     }
 }
@@ -857,7 +867,12 @@ void SaveBotState(uint64_t botGuid)
             !hasAmbitions && !hasDrives && !hasReceipts && !hasDiary)
             return;
 
-        CharacterDatabase.BeginTransaction();
+        if (!CharacterDatabase.BeginTransaction())
+        {
+            sLog.outError("[AzerothFriend] BrainPersistence::SaveBotState(%u): BeginTransaction failed.", lowGuid);
+            return;
+        }
+        bool committed = false;
 
         // 1. azeroth_friend_personality
         if (hasPersonality)
@@ -966,9 +981,8 @@ void SaveBotState(uint64_t botGuid)
                 "DELETE FROM azeroth_friend_brain_memories WHERE bot_guid=" + std::to_string(lowGuid);
             CharacterDatabase.Execute(delSql.c_str());
 
-            const auto mems = brain.QueryMemories(
-                botGuid, 0ULL, false, LivingBrain::MemoryCategory::Episodic,
-                LivingBrain::LivingBrainRuntime::kMaxMemoriesPerBot, 0ULL);
+            const auto mems = brain.GetAllMemories(
+                botGuid, LivingBrain::LivingBrainRuntime::kMaxMemoriesPerBot);
             std::vector<std::string> rows;
             rows.reserve(mems.size());
             // QueryMemories returns newest-first; insert oldest-first so auto IDs preserve order.
@@ -1178,14 +1192,18 @@ void SaveBotState(uint64_t botGuid)
                 rows);
         }
 
-        CharacterDatabase.CommitTransaction();
+        committed = CharacterDatabase.CommitTransaction();
+        if (!committed)
+            sLog.outError("[AzerothFriend] BrainPersistence::SaveBotState(%u): CommitTransaction failed.", lowGuid);
     }
     catch (std::exception const& ex)
     {
+        CharacterDatabase.RollbackTransaction();
         sLog.outError("[AzerothFriend] BrainPersistence::SaveBotState(%u) exception: %s", lowGuid, ex.what());
     }
     catch (...)
     {
+        CharacterDatabase.RollbackTransaction();
         sLog.outError("[AzerothFriend] BrainPersistence::SaveBotState(%u) unknown exception.", lowGuid);
     }
 }
