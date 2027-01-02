@@ -13,6 +13,9 @@
 #include "AzerothFriendLivingBrain.h"
 #include "AzerothFriendNavHops.h"
 #include "AzerothFriendPlayerbotActions.h"
+#if HAVE_TORTOISEBOTS
+#include "PlayerbotAI.h"
+#endif
 #if AZEROTH_FRIEND_HAS_COMPANION_BRAIN
 #include "brain/CompanionActivity.h"
 #include "brain/DriveEngine.h"
@@ -3498,6 +3501,21 @@ void NativeProviderService::ScheduleNextPlans(uint32 diffMs)
             AzerothFriendProfessions::HasActiveErrand(rec.botGuid) ||
             AzerothFriendHunt::HasActiveHunt(rec.botGuid))
             continue;
+
+#if HAVE_TORTOISEBOTS
+        // Do not interrupt TortoiseBots autonomous city roam/RPG/travel with re-plans when no owner command is pending.
+        if (!state.hasPendingOwnerCommand)
+        {
+            if (PlayerbotAI* tbAi = PlayerbotAIStorage::Instance().GetAI(bot))
+            {
+                if (tbAi->HasStrategy("free", BotState::BOT_STATE_NON_COMBAT) &&
+                    (tbAi->HasStrategy("rpg", BotState::BOT_STATE_NON_COMBAT) ||
+                     tbAi->HasStrategy("explore", BotState::BOT_STATE_NON_COMBAT) ||
+                     tbAi->HasStrategy("travel", BotState::BOT_STATE_NON_COMBAT)))
+                    continue;
+            }
+        }
+#endif
 
         if (explicitLocal && state.hasPendingOwnerCommand && !HasRecentOwnerCommand(state.recentChat, std::time(nullptr)))
             state.hasPendingOwnerCommand = false;

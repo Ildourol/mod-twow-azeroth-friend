@@ -2219,7 +2219,7 @@ namespace
             }
         }
 
-        if (parsedAction == "wander" || parsedAction == "roam_nearby" || parsedAction == "free")
+        if (parsedAction == "wander" || parsedAction == "roam_nearby" || parsedAction == "roam_explore" || parsedAction == "free")
         {
             outKind = "explore";
             return true;
@@ -2900,7 +2900,7 @@ namespace
             ApplyChatDirectiveToLiveState(botGuid, channel, msg, ToLowerCopy(msg), parsed.action, parsed.arg,
                                           ok || combatDirection);
             if (sAFNativeProvider)
-                sAFNativeProvider->NotifyChatHeard(botGuid, channel, from->GetName(), msg, true);
+                sAFNativeProvider->NotifyChatHeard(botGuid, channel, from->GetName(), msg, routedToThinking);
             (void)routedToThinking;
             if (ok)
                 anySucceeded = true;

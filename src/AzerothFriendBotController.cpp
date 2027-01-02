@@ -5930,7 +5930,8 @@ namespace AzerothFriendBotController
         }
         else
         {
-            moved = MoveTo(bot, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 3.0f);
+            // Use AzerothFriendMovement directly so autonomyFreeRoam doesn't strip -follow.
+            moved = AzerothFriendMovement::MoveTo(ai, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), false);
         }
 
         outMessage = moved ? ("follow_target: following " + std::string(target->GetName()) + ".")

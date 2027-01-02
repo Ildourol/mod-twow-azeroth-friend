@@ -3236,13 +3236,23 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
 
     if (actionType == "roam_explore" || actionType == "wander")
     {
-        ai->ChangeStrategy("+rpg,+rpg explore,+travel,+free,-follow,-guard,-stay,-passive", BotState::BOT_STATE_NON_COMBAT);
-        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_COMBAT);
-        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_REACTION);
+        uint32 const botGuid = bot->GetObjectGuid().GetCounter();
+        AzerothFriendBotController::CancelPendingNpcInteraction(botGuid);
+        AzerothFriendAiControl::ClearNpcHold(bot, "roam_explore");
+        AzerothFriendHunt::CancelHuntForOrder(bot, "roam_explore", false);
+        ai->DropQueuedMovementOrders();
         ai->SetMovementStrategy("free");
-        std::string roamNote;
-        AzerothFriendBotController::RoamNearby(bot, 24.0f, true, roamNote);
-        outMessage = "Now roaming and exploring autonomously (rpg + explore + travel + free).";
+        // Clear stale RPG/travel target state so TortoiseBots picks a fresh city errand/route.
+        if (auto* ctx = ai->GetAiObjectContext())
+        {
+            if (auto* v = ctx->GetValue<ai::GuidPosition>("rpg target"))
+                v->Reset();
+            if (auto* v = ctx->GetValue<std::string>("next rpg action"))
+                v->Reset();
+        }
+        // Enable both "explore" (TravelDestinationPurpose::Explore) and "rpg" (auto-cascades quest/vendor/explore/maintenance).
+        ai->ChangeStrategy("+rpg,+rpg explore,+explore,+travel", BotState::BOT_STATE_NON_COMBAT);
+        outMessage = "Now roaming and exploring autonomously (free + rpg + explore + travel).";
         return true;
     }
 
@@ -3275,9 +3285,8 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             return false;
         }
 
-        ai->ChangeStrategy("+wander,-follow,-guard,-stay,-passive", BotState::BOT_STATE_NON_COMBAT);
-        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_COMBAT);
-        ai->ChangeStrategy("-follow,-guard,-stay,-passive", BotState::BOT_STATE_REACTION);
+        // Use "free" instead of "+wander" (in TortoiseBots, wander is loose master-follow).
+        ai->SetMovementStrategy("free");
         return AzerothFriendBotController::RoamNearby(bot, radius, hasRadius, outMessage);
     }
 
@@ -4959,7 +4968,7 @@ bool AzerothFriendActionDispatcher::ExecuteManualAction(Player* bot, std::string
             outMessage = "rpg_do_quest requires valid positive quest id.";
             return false;
         }
-        ai->ChangeStrategy("+rpg,+rpg quest", BotState::BOT_STATE_NON_COMBAT);
+        // Hand off directly to QuestDo without enabling competing autonomous RPG target picking.
         return AzerothFriendBotController::QuestDo(bot, questId, outMessage);
     }
 
